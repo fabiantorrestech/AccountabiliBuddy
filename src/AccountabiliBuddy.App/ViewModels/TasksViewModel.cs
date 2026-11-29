@@ -1162,6 +1162,9 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Midnight (<see cref="Services.DayTurnWatch"/>): the page date and today's lists move to the new day.</summary>
+    public void OnDayTurned() => Refresh();
+
     private void Refresh()
     {
         if (_refreshing)

@@ -10,8 +10,10 @@ namespace AccountabiliBuddy.App.Views;
 /// The Goals page's view (round 2 R5.1): wires the splitter (a drag's end, a key or a double-click is remembered), the list's collapse
 /// to icons (from the panes' own width), the Options menu under its button, and the goal menu at a row or at the detail's ⋮.
 /// </summary>
-public partial class GoalsView : UserControl
+public partial class GoalsView : UserControl, Controls.IHasPageHeader
 {
+    public Controls.PageHeader Header => GoalsHeader;
+
     private GoalsViewModel? _subscribed;
 
     public GoalsView()

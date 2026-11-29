@@ -110,6 +110,8 @@ public partial class App : Application
     // Which layout Tasks shows around a session ("Ended · switches next time"); read by the title bar's session control.
     private AccountabiliBuddy.App.Services.Tasks.SessionLayoutService? _sessionLayout;
 
+    private AccountabiliBuddy.App.Services.DayTurnWatch? _dayTurn;
+
     // Round 2: how the PC's Today page is arranged ("today.layout", device-local; Settings › Today).
     private AccountabiliBuddy.App.Services.Today.TodayLayoutService? _todayLayout;
     private StepsMovedCardViewModel? _stepsMovedCard;
@@ -2193,6 +2195,15 @@ public partial class App : Application
             }
         };
         mainViewModel.Goals = goalsPage;
+        // The page dates ("Sunday, Nov 29th") and today's lists turn over at midnight, not on the next task change (owner 2026-11-29);
+        // the header on screen greets the new date with a short glow (Controls/PageHeader).
+        _dayTurn = new AccountabiliBuddy.App.Services.DayTurnWatch(time);
+        _dayTurn.DayTurned += (_, _) =>
+        {
+            mainViewModel.Tasks?.OnDayTurned();
+            goalsPage.MarkChanged();
+        };
+        _dayTurn.Start();
         // Today's goals on the sidebar (board B-PC-Idle): the tick circle and Log run the goal menu's own quick-log actions; "Goals ›" opens the page.
         if (sessionViewModel.TodayGoals is { } todayGoals)
         {

@@ -33,7 +33,7 @@
     </UserControl.Styles>
     <Border x:Name="GoalsCard" Classes="card" Padding="0" ClipToBounds="True">
         <DockPanel>
-            <controls:PageHeader x:Name="GoalsHeader" DockPanel.Dock="Top" Margin="26,20,16,0" Title="Goals" Date="{Binding DateText}"
+            <controls:PageHeader x:Name="GoalsHeader" DockPanel.Dock="Top" Margin="22,18,16,0" Title="Goals" Date="{Binding DateText}"
                                  OptionsRequested="OnOptionsRequested">
                 <controls:PageHeader.Actions>
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -55,7 +55,7 @@
 
             <!-- The area chips (boards Goals-PC, Goals-PC-Small; owner 2026-11-14, Q395 reversed): "+" opens Areas, All, then each area
                  with a goal; a pick shows that area alone for this visit. They wrap, so nothing scrolls sideways in a small window. -->
-            <Grid x:Name="AreaChips" DockPanel.Dock="Top" Margin="26,10,16,0" ColumnDefinitions="Auto,*" ColumnSpacing="6" IsVisible="{Binding IsReady}">
+            <Grid x:Name="AreaChips" DockPanel.Dock="Top" Margin="22,10,16,0" ColumnDefinitions="Auto,*" ColumnSpacing="6" IsVisible="{Binding IsReady}">
                 <Button Classes="areaChip" Padding="7,5" VerticalAlignment="Top" Command="{Binding ShowAreasCommand}" ToolTip.Tip="Areas: add, rename, pick icons, reorder"
                         AutomationProperties.Name="Areas">
                     <mi:MaterialIcon Kind="Plus" Width="14" Height="14" />
@@ -80,12 +80,12 @@
                 </ItemsControl>
             </Grid>
 
-            <Border DockPanel.Dock="Top" Margin="26,9,16,0" Padding="14,10" CornerRadius="{DynamicResource Ab.PanelRadius}" Background="{DynamicResource Ab.InfoBg}"
+            <Border DockPanel.Dock="Top" Margin="22,9,16,0" Padding="14,10" CornerRadius="{DynamicResource Ab.PanelRadius}" Background="{DynamicResource Ab.InfoBg}"
                     IsVisible="{Binding !IsReady}">
                 <TextBlock Text="{Binding NotReadyText}" TextWrapping="Wrap" Foreground="{DynamicResource Ab.InfoInk}" />
             </Border>
 
-            <controls:SplitPanesPanel x:Name="Panes" Margin="26,9,16,16" IsVisible="{Binding IsReady}"
+            <controls:SplitPanesPanel x:Name="Panes" Margin="22,9,16,16" IsVisible="{Binding IsReady}"
                                       ListWidth="{Binding #Splitter.Value}" MinListWidth="360" KeepDetailWidth="760" CollapseDetailBelow="480" CollapsedListWidth="60">
                 <views:GoalListView x:Name="ListPane" DataContext="{Binding List}" />
                 <controls:PaneSplitter x:Name="Splitter" Width="16" Value="{Binding ListWidth}" Minimum="360" Maximum="560" DefaultValue="470" KeyStep="10"

@@ -7,7 +7,8 @@
          ("Tuesday · Nov 24", 16 px Ink2; it shortens with an ellipsis first), then at the right the page's search (if any), its own controls
          (labelled primary buttons, icon-only secondary controls with tooltips: Button.abHeaderIcon), then the one bordered Options (tune)
          button, always last. No gear: the Options menu's last row opens the page's settings. Styles: Themes/AbStyles.axaml. -->
-    <controls:PageHeaderRow x:Name="Row" Spacing="10">
+    <!-- 36 tall on every page (the search box's height), so the title sits at the same height on each (owner 2026-11-29). -->
+    <controls:PageHeaderRow x:Name="Row" Spacing="10" MinHeight="36">
         <TextBlock x:Name="TitleText" Classes="abPageTitle" />
         <TextBlock x:Name="DateText" Classes="abPageDate" />
         <ContentControl x:Name="SearchHost" VerticalAlignment="Center" MinWidth="140" MaxWidth="300" HorizontalContentAlignment="Stretch" />

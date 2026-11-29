@@ -156,8 +156,11 @@ public sealed class Motion
         return track;
     });
 
-    /// <summary>A page coming into view: a short fade and a lift of a few pixels.</summary>
-    public async void Enter(Control page)
+    /// <summary>
+    /// A page coming into view: a short fade and a lift of a few pixels. <paramref name="still"/> (the page's header, owner 2026-11-29)
+    /// is held in place while the rest lifts, so it fades without moving.
+    /// </summary>
+    public async void Enter(Control page, Control? still = null)
     {
         if (!IsOn)
         {
@@ -167,17 +170,30 @@ public sealed class Motion
 
         var lift = page.RenderTransform as TranslateTransform ?? new TranslateTransform();
         page.RenderTransform = lift;
+        TranslateTransform? hold = null;
+        if (still is not null)
+        {
+            hold = still.RenderTransform as TranslateTransform ?? new TranslateTransform();
+            still.RenderTransform = hold;
+        }
+
         try
         {
+            // The hold runs the lift backwards on the same clock, so the two cancel out frame by frame.
             await Task.WhenAll(
                 Fade(Visual.OpacityProperty, 0.0, 1.0).RunAsync(page),
-                Fade(TranslateTransform.YProperty, 10.0, 0.0).RunAsync(lift));
+                Fade(TranslateTransform.YProperty, 10.0, 0.0).RunAsync(lift),
+                hold is null ? Task.CompletedTask : Fade(TranslateTransform.YProperty, -10.0, 0.0).RunAsync(hold));
         }
         catch (Exception)
         {
             // Never leave a page half-faded.
             page.Opacity = 1;
             lift.Y = 0;
+            if (hold is not null)
+            {
+                hold.Y = 0;
+            }
         }
     }
 

@@ -1,7 +1,12 @@
+using AccountabiliBuddy.App.Services;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace AccountabiliBuddy.App.Controls;
 
@@ -9,7 +14,9 @@ namespace AccountabiliBuddy.App.Controls;
 /// The shared page header (round 2, brief §3.3; Tasks redesign 4a): <see cref="Title"/> and <see cref="Date"/>, then at the right the
 /// page's <see cref="Search"/> (if any), its own controls (<see cref="Actions"/>) and the bordered Options (tune) button, on one line
 /// (<see cref="PageHeaderRow"/>: the date shortens first, then the search narrows). A click on Options raises <see cref="OptionsRequested"/>; the page
-/// opens its Options menu under <see cref="OptionsAnchor"/> and calls <see cref="SetOptionsOpen"/> while it is open.
+/// opens its Options menu under <see cref="OptionsAnchor"/> and calls <see cref="SetOptionsOpen"/> while it is open. When the date changes
+/// while the header is on screen (a new day), the old date fades out and the new one fades in lit in the accent colour with a soft glow,
+/// then settles back over a few seconds (owner 2026-11-29; with Animations Off it just changes).
 /// </summary>
 public partial class PageHeader : UserControl
 {
@@ -34,10 +41,28 @@ public partial class PageHeader : UserControl
 
     private const string IdleFadeClass = "idleFade";
 
+    // The new day's date: lit in the accent colour (Themes/AbStyles.axaml) while it glows.
+    private const string NewDayClass = "newDay";
+
+    private static readonly TimeSpan NewDayOut = TimeSpan.FromMilliseconds(160);
+    private static readonly TimeSpan NewDayIn = TimeSpan.FromMilliseconds(450);
+    private static readonly TimeSpan NewDayLit = TimeSpan.FromMilliseconds(1200);
+    private static readonly TimeSpan NewDaySettle = TimeSpan.FromMilliseconds(3000);
+    private const double GlowOpacity = 0.85;
+
+    private CancellationTokenSource? _newDay;
+
+    /// <summary>
+    /// The pages whose header lines up (owner 2026-11-29): the title, the date and the row's height match on each, so switching tabs
+    /// leaves them in place. Plan gets its own header in its redesign.
+    /// </summary>
+    public static readonly IReadOnlyList<string> AlignedTitles = ["Today", "Tasks", "Goals"];
+
     public PageHeader()
     {
         InitializeComponent();
         Row.TitlePart = TitleText;
+        Row.AlignedTitles = AlignedTitles;
         Row.DatePart = DateText;
         Row.SearchPart = SearchHost;
         Row.ActionsPart = ActionsHost;
@@ -90,6 +115,12 @@ public partial class PageHeader : UserControl
     /// <summary>The Options button: the page's Options menu opens under it, aligned to its right edge.</summary>
     public Control OptionsAnchor => OptionsButton;
 
+    /// <summary>The page's name as drawn (a tab switch fades it, <see cref="PageTitleSwap"/>).</summary>
+    public TextBlock TitleBlock => TitleText;
+
+    /// <summary>The date as drawn.</summary>
+    public TextBlock DateBlock => DateText;
+
     /// <summary>The Options button looks pressed while its menu is open.</summary>
     public void SetOptionsOpen(bool open)
     {
@@ -100,8 +131,14 @@ public partial class PageHeader : UserControl
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == TitleProperty || change.Property == DateProperty)
+        if (change.Property == DateProperty && change.OldValue is string { Length: > 0 } before && Date.Length > 0 && before != Date
+            && IsEffectivelyVisible && Motion.Current is { IsOn: true } motion)
         {
+            GreetNewDay(motion);
+        }
+        else if (change.Property == TitleProperty || change.Property == DateProperty)
+        {
+            EndNewDay();
             ShowTitle();
         }
         else if (change.Property == ActionsProperty)
@@ -131,6 +168,91 @@ public partial class PageHeader : UserControl
         string name = Title.Length > 0 ? Title + " options" : "Options";
         AutomationProperties.SetName(OptionsButton, name);
     }
+
+    // The date changed on screen: the old one fades out, the new one fades in lit and glowing, stays lit a moment, then settles.
+    private async void GreetNewDay(Motion motion)
+    {
+        EndNewDay();
+        var run = new CancellationTokenSource();
+        _newDay = run;
+        CancellationToken token = run.Token;
+        var glow = new DropShadowEffect { OffsetX = 0, OffsetY = 0, BlurRadius = 14, Color = AccentColor(), Opacity = 0 };
+        try
+        {
+            DateText.Opacity = 0;
+            await Fade(Visual.OpacityProperty, 1, 0, motion.Scale(NewDayOut)).RunAsync(DateText, token);
+            token.ThrowIfCancellationRequested();
+
+            ShowTitle();
+            DateText.Classes.Set(NewDayClass, true);
+            DateText.Effect = glow;
+            DateText.Opacity = 1;
+            glow.Opacity = GlowOpacity;
+            TimeSpan fadeIn = motion.Scale(NewDayIn);
+            await Task.WhenAll(
+                Fade(Visual.OpacityProperty, 0, 1, fadeIn).RunAsync(DateText, token),
+                Fade(DropShadowEffect.OpacityProperty, 0, GlowOpacity, fadeIn).RunAsync(glow, token));
+            token.ThrowIfCancellationRequested();
+            await Task.Delay(motion.Scale(NewDayLit), token);
+
+            // Back to the usual colour, the glow fading with it.
+            TimeSpan settle = motion.Scale(NewDaySettle);
+            DateText.Transitions = [new BrushTransition { Property = TextBlock.ForegroundProperty, Duration = settle, Easing = new SineEaseInOut() }];
+            DateText.Classes.Set(NewDayClass, false);
+            glow.Opacity = 0;
+            await Fade(DropShadowEffect.OpacityProperty, GlowOpacity, 0, settle).RunAsync(glow, token);
+        }
+        catch (Exception)
+        {
+            // Cut short (another change, the header hidden): the date shows as usual at once.
+        }
+        finally
+        {
+            if (_newDay == run)
+            {
+                _newDay = null;
+                ClearNewDay();
+            }
+        }
+    }
+
+    // Stops a new-day greeting under way; the date shows as usual.
+    private void EndNewDay()
+    {
+        if (_newDay is { } run)
+        {
+            _newDay = null;
+            run.Cancel();
+            ClearNewDay();
+        }
+    }
+
+    private void ClearNewDay()
+    {
+        DateText.Transitions = null;
+        DateText.Classes.Set(NewDayClass, false);
+        DateText.Effect = null;
+        DateText.Opacity = 1;
+        if (DateText.Text != Date)
+        {
+            ShowTitle();
+        }
+    }
+
+    private Color AccentColor() =>
+        this.TryFindResource("Ab.Accent", ActualThemeVariant, out object? value) && value is ISolidColorBrush brush ? brush.Color : Colors.Transparent;
+
+    private static Animation Fade(AvaloniaProperty property, double from, double to, TimeSpan duration) => new()
+    {
+        Duration = duration,
+        Easing = new CubicEaseOut(),
+        FillMode = FillMode.None,
+        Children =
+        {
+            new KeyFrame { Cue = new Cue(0), Setters = { new Setter(property, from) } },
+            new KeyFrame { Cue = new Cue(1), Setters = { new Setter(property, to) } },
+        },
+    };
 
     private void OnOptionsClick(object? sender, RoutedEventArgs e)
     {

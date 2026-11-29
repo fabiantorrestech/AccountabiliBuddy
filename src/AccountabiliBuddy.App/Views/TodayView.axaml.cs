@@ -8,8 +8,10 @@ using Avalonia.VisualTree;
 
 namespace AccountabiliBuddy.App.Views;
 
-public partial class TodayView : UserControl
+public partial class TodayView : UserControl, Controls.IHasPageHeader
 {
+    public Controls.PageHeader Header => TodayHeader;
+
     private SessionViewModel? _subscribed;
     private TodayCardState? _shownState;
 

@@ -127,7 +127,7 @@
     <Grid RowDefinitions="Auto,*,Auto" Container.Name="TodayRoot" Container.Sizing="Width">
         <!-- The page header (round 2, brief §3.3): "Today · Wed 11/11", Expand / collapse all (icon only), then the bordered Options
              (tune), last; its last row opens Settings › Today. -->
-        <controls:PageHeader x:Name="TodayHeader" Margin="27,21,44,9" Title="Today" DataContext="{Binding TaskPage}" x:DataType="vm:TasksViewModel"
+        <controls:PageHeader x:Name="TodayHeader" Margin="23,19,44,9" Title="Today" DataContext="{Binding TaskPage}" x:DataType="vm:TasksViewModel"
                              Date="{Binding TodayDateText, FallbackValue={x:Null}}" OptionsRequested="OnTodayOptionsRequested">
             <controls:PageHeader.Actions>
                 <Button Classes="abHeaderIcon" Command="{Binding TodayTabPanel.ToggleExpandCommand, FallbackValue={x:Null}}"
@@ -141,7 +141,7 @@
         <Panel Grid.Row="1">
             <!-- The page scrolls as one; 30 DIP on the right are the sidebar rail's (reserved, so the rail never covers a row). -->
             <ScrollViewer x:Name="PageScroll" HorizontalScrollBarVisibility="Disabled" Margin="0,0,30,0">
-                <Grid x:Name="Columns" ColumnDefinitions="340,*" ColumnSpacing="20" Margin="26,0,14,16">
+                <Grid x:Name="Columns" ColumnDefinitions="340,*" ColumnSpacing="20" Margin="23,0,14,16">
 
                     <!-- ===== Left: the session card (same slot in and out of a session), then the day's notices and the fold. ===== -->
                     <StackPanel x:Name="CardColumn" Spacing="14" VerticalAlignment="Top">

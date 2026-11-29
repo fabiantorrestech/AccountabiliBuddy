@@ -61,6 +61,8 @@ public partial class MainWindow : Window
 
     private int _shownTab;
 
+    private PageTitleSwap? _titleSwap;
+
     /// <summary>Files dropped on the window (sync files or pictures of sync codes, ADR 22), by their local paths.</summary>
     public event EventHandler<IReadOnlyList<string>>? FilesDropped;
 
@@ -741,25 +743,41 @@ public partial class MainWindow : Window
             return;
         }
 
+        PageHeader? outgoing = HeaderOn(_shownTab);
         _shownTab = selected;
         // Back / forward: the tab really shown is where the user went (a back / forward move isn't recorded again).
         viewModel.RecordPlace();
 
-        for (int i = 0; i < Pages.Children.Count; i++)
+        void ShowSelected()
         {
-            Pages.Children[i].IsVisible = i == selected;
+            for (int i = 0; i < Pages.Children.Count; i++)
+            {
+                Pages.Children[i].IsVisible = i == selected;
+            }
         }
 
-        // The page coming into view fades and lifts in (Settings → Animations); a back / forward move slides it in itself.
+        // The page coming into view fades and lifts in (Settings → Animations); a back / forward move slides it in itself. Its header
+        // stays in place: the old title and date fade out, then the new ones fade in (owner 2026-11-29).
         if (!_historyMoving)
         {
-            AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab]);
+            PageHeader? incoming = HeaderOn(selected);
+            _titleSwap ??= new PageTitleSwap(TitleSwapLayer, TitleSwapTitle, TitleSwapDate);
+            _titleSwap.Switch(outgoing, incoming, ShowSelected);
+            AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab], incoming);
+        }
+        else
+        {
+            ShowSelected();
         }
 
         // Search highlights follow the page showing.
         Highlights.Page = Pages.Children[_shownTab];
         Dispatcher.UIThread.Post(Highlights.RecountNow, DispatcherPriority.Background);
     }
+
+    // The shared header of the page at this tab, if it has one (Today, Tasks, Goals).
+    private PageHeader? HeaderOn(int tab) =>
+        tab >= 0 && tab < Pages.Children.Count && Pages.Children[tab] is IHasPageHeader page ? page.Header : null;
 
     /// <summary>
     /// Lays out each hidden page once (and each Settings row), one at a time while the app is idle, so even the first

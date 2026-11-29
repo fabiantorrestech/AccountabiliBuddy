@@ -405,6 +405,11 @@
                             <views:ActivityView DataContext="{Binding Activity}" IsVisible="False" />
                             <views:GoalsView DataContext="{Binding Goals}" IsVisible="False" />
                         </Panel>
+                        <!-- The old page's title and date fading out over the new page on a tab switch (Controls/PageTitleSwap). -->
+                        <Canvas x:Name="TitleSwapLayer" IsVisible="False" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                            <TextBlock x:Name="TitleSwapTitle" Classes="abPageTitle" />
+                            <TextBlock x:Name="TitleSwapDate" Classes="abPageDate" Margin="0" />
+                        </Canvas>
                         <!-- Search matches on the page showing, drawn over it without taking clicks. -->
                         <controls:SearchHighlightLayer x:Name="Highlights" />
                         <!-- The swipe bubble (NAV2): over the page at its left (back) or right (forward) edge, clipped to the page area. -->

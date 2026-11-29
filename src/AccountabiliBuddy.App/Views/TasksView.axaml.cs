@@ -15,8 +15,10 @@ namespace AccountabiliBuddy.App.Views;
 /// row's box taking the keyboard when a picker asks for it, the dialogs the rows and menus ask for (Rename one by one, Changed on both
 /// devices; Delete (N) acts at once since Tasks redesign 8a), and the right-click menu of the Shelf's rows (<see cref="TaskContextMenuLayer"/>). The open task's editor is the popup (<see cref="TaskEditorView"/>), with its own code-behind.
 /// </summary>
-public partial class TasksView : UserControl
+public partial class TasksView : UserControl, Controls.IHasPageHeader
 {
+    public Controls.PageHeader Header => TasksHeader;
+
     /// <summary>True → 1, false → 0: the reset button keeps its slot while hidden.</summary>
     public static readonly Avalonia.Data.Converters.IValueConverter ShownOpacity =
         new Avalonia.Data.Converters.FuncValueConverter<bool, double>(shown => shown ? 1 : 0);

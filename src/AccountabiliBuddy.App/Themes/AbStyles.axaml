@@ -386,6 +386,10 @@
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         <Setter Property="TextWrapping" Value="NoWrap" />
     </Style>
+    <!-- A new day's date, lit for a few seconds as it comes in (Controls/PageHeader, owner 2026-11-29). -->
+    <Style Selector="TextBlock.abPageDate.newDay">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+    </Style>
     <!-- An icon-only secondary header control (Views, Expand/collapse all, History): quiet, 34 square, a tooltip and a name. -->
     <Style Selector="Button.abHeaderIcon">
         <Setter Property="Width" Value="34" />

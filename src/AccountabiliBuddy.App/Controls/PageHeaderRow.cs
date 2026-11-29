@@ -10,12 +10,14 @@ namespace AccountabiliBuddy.App.Controls;
 /// search (if it has one), its own controls and Options, <see cref="Spacing"/> apart and vertically centred. It never wraps. When the
 /// line runs out of room the date shortens first, with an ellipsis, down to <see cref="DateMinText"/> ("Tuesday · …"); only then does
 /// the search narrow, from its MaxWidth to its MinWidth; after that the date gives up the rest. The parts are set by
-/// <see cref="PageHeader"/>; any of them may be hidden.
+/// <see cref="PageHeader"/>; any of them may be hidden. The title takes the width of the widest of <see cref="AlignedTitles"/>, so the date
+/// starts at the same place on every page that lines up (owner 2026-11-29: Today, Tasks and Goals).
 /// </summary>
 public sealed class PageHeaderRow : Panel
 {
     public static readonly StyledProperty<double> SpacingProperty = AvaloniaProperty.Register<PageHeaderRow, double>(nameof(Spacing), 10);
 
+    private double _titleWidth;
     private double _dateWidth;
     private double _searchWidth;
 
@@ -30,7 +32,10 @@ public sealed class PageHeaderRow : Panel
         set => SetValue(SpacingProperty, value);
     }
 
-    public Control? TitlePart { get; set; }
+    public TextBlock? TitlePart { get; set; }
+
+    /// <summary>The page names whose headers line up: the title's slot is as wide as the widest of them, in the title's own font.</summary>
+    public IReadOnlyList<string> AlignedTitles { get; set; } = [];
 
     public TextBlock? DatePart { get; set; }
 
@@ -47,7 +52,8 @@ public sealed class PageHeaderRow : Panel
     protected override Size MeasureOverride(Size availableSize)
     {
         var infinite = new Size(double.PositiveInfinity, double.PositiveInfinity);
-        double title = MeasureNatural(TitlePart, infinite);
+        double title = Math.Max(MeasureNatural(TitlePart, infinite), Shows(TitlePart) ? AlignedTitleWidth() : 0);
+        _titleWidth = title;
         double actions = MeasureNatural(ActionsPart, infinite);
         double options = MeasureNatural(OptionsPart, infinite);
         double dateFull = MeasureNatural(DatePart, infinite);
@@ -99,7 +105,7 @@ public sealed class PageHeaderRow : Panel
     {
         double height = finalSize.Height;
         double left = 0;
-        left = ArrangeFromLeft(TitlePart, left, TitlePart?.DesiredSize.Width ?? 0, height);
+        left = ArrangeFromLeft(TitlePart, left, _titleWidth, height);
         ArrangeFromLeft(DatePart, left, _dateWidth, height);
 
         double right = finalSize.Width;
@@ -144,6 +150,36 @@ public sealed class PageHeaderRow : Panel
 
         part!.Arrange(new Rect(Math.Max(0, right - width), 0, width, height));
         return right - width - Spacing;
+    }
+
+    private (string Text, Typeface Typeface, double Size, double Spacing, double Width)? _alignedTitleWidth;
+
+    // The width the widest aligned page name takes in the title's own font (letter spacing included), plus its margin and padding.
+    private double AlignedTitleWidth()
+    {
+        if (TitlePart is not TextBlock title || AlignedTitles.Count == 0)
+        {
+            return 0;
+        }
+
+        var typeface = new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch);
+        string key = string.Join('|', AlignedTitles);
+        // Measured once per (names, font, size, spacing), not on every measure pass.
+        if (_alignedTitleWidth is not { } cached || cached.Text != key || cached.Typeface != typeface || cached.Size != title.FontSize
+            || cached.Spacing != title.LetterSpacing)
+        {
+            double widest = 0;
+            foreach (string name in AlignedTitles)
+            {
+                using var layout = new TextLayout(name, typeface, title.FontSize, null, letterSpacing: title.LetterSpacing);
+                widest = Math.Max(widest, Math.Ceiling(layout.WidthIncludingTrailingWhitespace));
+            }
+
+            cached = (key, typeface, title.FontSize, title.LetterSpacing, widest);
+            _alignedTitleWidth = cached;
+        }
+
+        return cached.Width + title.Margin.Left + title.Margin.Right + title.Padding.Left + title.Padding.Right;
     }
 
     private (string Text, Typeface Typeface, double Size, double Width)? _dateTextWidth;
