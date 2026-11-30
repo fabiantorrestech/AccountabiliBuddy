@@ -27,6 +27,11 @@ public sealed class TaskMenuFlyout : MenuFlyout
             if (_presenter is not null)
             {
                 _presenter.MaxHeight = PanelLook ? RoomBelow(Target) : TaskPopover.MaxHeightFor(Target);
+                if (!PanelLook)
+                {
+                    // The panel look keeps its fixed 290; the others grow to their widest row, up to the window's width.
+                    _presenter.MaxWidth = TaskPopover.MaxWidthFor(Target);
+                }
             }
         };
         Opened += (_, _) => Dispatcher.UIThread.Post(TakeKeyboard, DispatcherPriority.Input);
