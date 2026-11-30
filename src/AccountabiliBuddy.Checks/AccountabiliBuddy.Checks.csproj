@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Console checks of Core's rules, no test framework. Run: dotnet run (project src/AccountabiliBuddy.Checks), with the switches
+       area NAME (repeatable, "tasks" picks every tasks-... area), list-results FILE and list-areas after the double dash (see RunOptions).
+       References Core only; made-up data, no files, no network. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountabiliBuddy.Core\AccountabiliBuddy.Core.csproj" />
+  </ItemGroup>
+
+</Project>
