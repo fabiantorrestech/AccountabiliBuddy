@@ -1,4 +1,5 @@
 using AccountabiliBuddy.AppChecks.Calendar;
+using AccountabiliBuddy.AppChecks.Goals;
 using AccountabiliBuddy.AppChecks.Settings;
 using AccountabiliBuddy.Checks.Shared;
 
@@ -17,5 +18,11 @@ internal static class AppCheckAreas
 
         // Calendar: the task export to Google Calendar (ADR 78).
         new("calendar-export", () => TaskCalendarExportChecks.RunAsync().GetAwaiter().GetResult()),
+
+        // Goals: the goals model and maths (Core), its parity cases for the phone, the task goal link, at-most goals and Beeminder readings.
+        new("goals-maths", GoalMathsChecks.Run),
+        new("goals-parity", () => GoalParityChecks.Run(GoalsWorld.Report)),
+        new("goals-task-links", () => GoalTaskLinkMathsChecks.Run(GoalsWorld.Report)),
+        new("goals-at-most-beeminder", () => GoalAtMostAndBeeminderChecks.Run(GoalsWorld.Report)),
     ];
 }
