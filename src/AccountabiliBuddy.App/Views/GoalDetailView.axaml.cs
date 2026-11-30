@@ -1,5 +1,6 @@
 using AccountabiliBuddy.App.ViewModels;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 
 namespace AccountabiliBuddy.App.Views;
 
@@ -21,6 +22,26 @@ public partial class GoalDetailView : UserControl
 
     /// <summary>GS5: scrolls the Tasks card into view ("Open its tasks").</summary>
     public void ShowTasksCard() => TasksCard.BringIntoView();
+
+    /// <summary>
+    /// "Log a value…" / "Add time by hand…": scrolls today's day panel (its editor open) into view and puts the keyboard in its value box.
+    /// The menu has just closed and given the focus back, so the box takes it after that.
+    /// </summary>
+    public void ShowDayEditor()
+    {
+        UpdateLayout();
+        DayPanel.BringIntoView();
+        // The spin box's own text box takes the keyboard (focusing the spin box itself leaves it on the box's frame), its number selected.
+        TextBox? field = DayEditBox.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
+        if (field is null)
+        {
+            DayEditBox.Focus();
+            return;
+        }
+
+        field.Focus();
+        field.SelectAll();
+    }
 
     private void ReportHeatmapWidth(double width)
     {

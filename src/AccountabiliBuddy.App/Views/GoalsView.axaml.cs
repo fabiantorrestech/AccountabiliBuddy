@@ -40,6 +40,7 @@ public partial class GoalsView : UserControl, Controls.IHasPageHeader
             _subscribed.DetailMenuRequested -= OnDetailMenuRequested;
             _subscribed.BringIntoViewRequested -= OnBringIntoViewRequested;
             _subscribed.TasksCardRequested -= OnTasksCardRequested;
+            _subscribed.DayEditorRequested -= OnDayEditorRequested;
             _subscribed.ConfirmRequested -= OnConfirmRequested;
         }
 
@@ -49,6 +50,7 @@ public partial class GoalsView : UserControl, Controls.IHasPageHeader
             _subscribed.DetailMenuRequested += OnDetailMenuRequested;
             _subscribed.BringIntoViewRequested += OnBringIntoViewRequested;
             _subscribed.TasksCardRequested += OnTasksCardRequested;
+            _subscribed.DayEditorRequested += OnDayEditorRequested;
             _subscribed.ConfirmRequested += OnConfirmRequested;
         }
     }
@@ -70,6 +72,11 @@ public partial class GoalsView : UserControl, Controls.IHasPageHeader
     private void OnTasksCardRequested(object? sender, EventArgs e)
     {
         Dispatcher.UIThread.Post(DetailPane.ShowTasksCard, DispatcherPriority.Background);
+    }
+
+    private void OnDayEditorRequested(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(DetailPane.ShowDayEditor, DispatcherPriority.Background);
     }
 
     private void OnBringIntoViewRequested(object? sender, Guid id)

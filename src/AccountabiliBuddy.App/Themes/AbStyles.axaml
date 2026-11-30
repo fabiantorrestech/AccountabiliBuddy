@@ -666,9 +666,10 @@
         <Setter Property="FontSize" Value="13.5" />
         <Setter Property="Padding" Value="10,0" />
     </Style>
-    <!-- The template's submenu chevron is hidden here, so its column takes no room and the full-width rows reach the panel's edge;
-         Sort › and Views › draw their own › after their value (TaskMenuEntry.OpensMore). -->
-    <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem /template/ Path#PART_ChevronPath">
+    <!-- The template's submenu chevron is hidden for every entry TaskMenus builds (menus, panels and submenus alike), so its column takes
+         no room, the full-width panel rows reach the edge, and an entry never shows two arrows: HeaderOf draws the one › after the
+         entry's value, for a submenu as for a panel or page (TaskMenuEntry.Children, OpensMore). -->
+    <Style Selector="MenuItem.abMenuItem /template/ Path#PART_ChevronPath">
         <Setter Property="IsVisible" Value="False" />
     </Style>
     <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem /template/ TextBlock#PART_InputGestureText">
