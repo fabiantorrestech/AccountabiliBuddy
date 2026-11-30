@@ -56,6 +56,17 @@ public static class TaskPopover
     }
 
     /// <summary>
+    /// The widest a menu over <paramref name="anchor"/>'s window may be: the window's width less <see cref="WindowMargin"/>, in place of the
+    /// theme's 456 cap, so a row with its choices inline at its right (Goals › Options) shows them whole rather than cut at the menu's edge.
+    /// </summary>
+    public static double MaxWidthFor(Visual? anchor)
+    {
+        return anchor is not null && TopLevel.GetTopLevel(anchor) is { } top
+            ? Math.Max(MinMaxHeight, top.ClientSize.Width - WindowMargin)
+            : double.PositiveInfinity;
+    }
+
+    /// <summary>
     /// A menu item's submenu follows the same rules: in the overlay layer (inside the window), the shared look, and at most the
     /// window's height less 16 (its own scroll takes the rest).
     /// </summary>
