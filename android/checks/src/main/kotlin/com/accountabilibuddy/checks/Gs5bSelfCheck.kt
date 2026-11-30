@@ -366,7 +366,7 @@ object Gs5bSelfCheck {
 
     private val app = "../app/src/main/java/com/accountabilibuddy/companion"
 
-    private fun source(path: String): String = java.io.File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: ""
+    private fun source(path: String): String = java.io.File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: SourceFiles.notFound(path).orEmpty()
 
     private fun wiring(report: CheckReport) {
         val name = "gs5b/wiring"

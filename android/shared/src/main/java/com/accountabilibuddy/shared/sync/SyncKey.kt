@@ -1,6 +1,5 @@
 package com.accountabilibuddy.shared.sync
 
-import android.util.Base64
 import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -39,7 +38,7 @@ class SyncKey(val key: ByteArray, val groupId: String, private val relayRoot: By
     fun relayTokenFor(relayIdentity: String): String {
         requireRelayRoot()
         val auth = hkdf(relayRoot, "relay-auth|$relayIdentity".toByteArray(Charsets.UTF_8), RELAY_TOKEN_BYTES)
-        val token = Base64.encodeToString(auth, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val token = Base64CodecHolder.codec.encodeUrlSafeNoPadding(auth)
         auth.fill(0)
         return token
     }

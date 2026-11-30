@@ -264,7 +264,7 @@ object Fx1aSelfCheck {
             Regex("""ofPattern\("[^"]*\ba\b[^"]*"\)""").containsMatchIn(text) || (path == "stats/StatsFormat.kt" && text.contains("\"h:mm a\", locale)"))
         }
         report.check("fx1a/clock: no 12-hour pattern of the phone takes the system's locale", loose.isEmpty(), "$loose")
-        val watch = File("../shared/src/main/java/com/accountabilibuddy/shared/WatchText.kt").takeIf { it.isFile }?.readText().orEmpty()
+        val watch = File("../shared/src/main/java/com/accountabilibuddy/shared/WatchText.kt").let { it.takeIf { f -> f.isFile }?.readText() ?: SourceFiles.notFound(it.path).orEmpty() }
         report.check("fx1a/clock: the watch's twelve-hour text is fixed too", watch.contains("ofPattern(\"h:mm a\", java.util.Locale.US)"))
     }
 

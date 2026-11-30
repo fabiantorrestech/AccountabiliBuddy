@@ -161,7 +161,7 @@ object Lu1cSelfCheck {
         report.check("lu1c: an older phone's snapshot (no mark) reads as not allowed", !older.containsKey("discardAllowed") && WatchSnapshotJson.read(WatchSnapshotJson.write(snapshot(olderLunch)))?.lunch?.discardAllowed == false)
     }
 
-    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: ""
+    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: SourceFiles.notFound(path).orEmpty()
 
     private fun sourceChecks(report: CheckReport) {
         val store = source("../app/src/main/java/com/accountabilibuddy/companion/lunch/LunchStore.kt")

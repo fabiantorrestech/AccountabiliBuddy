@@ -250,7 +250,7 @@ object Ps6aSelfCheck {
         report.check("ps6a/sources (B2): the card rides with Today's banner on the phone and the tablet",
             pane != null && pane.contains("{ banner(); NightHandoverCard() }") && pane.contains("syncLight, shownBanner, actions") && pane.contains("banner = shownBanner"))
         report.check("ps6a/sources (B2): the notification buttons have their receiver in the manifest",
-            Sync1cCheck.appSource("../../../AndroidManifest.xml")?.contains(".essentials.NightHandoverReceiver") == true ||
+            Sync1cCheck.appSourceOrNull("../../../AndroidManifest.xml")?.contains(".essentials.NightHandoverReceiver") == true ||
                 java.io.File("app/src/main/AndroidManifest.xml").takeIf { it.isFile }?.readText()?.contains(".essentials.NightHandoverReceiver") == true ||
                 java.io.File("../app/src/main/AndroidManifest.xml").takeIf { it.isFile }?.readText()?.contains(".essentials.NightHandoverReceiver") == true)
     }

@@ -1,5 +1,6 @@
 package com.accountabilibuddy.checks
 
+import com.accountabilibuddy.shared.sync.Base64CodecHolder
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -208,6 +209,8 @@ private val checks: List<FixtureCheck> = listOf(
  * fixture checks. Round 2 R6a: the phone goals store's rules.
  */
 private val selfChecks: List<Pair<String, (CheckReport) -> Unit>> = listOf(
+    // Cleanup A0.2: :shared reaches Base64 only through the installed codec; its text is the old stand-in's, byte for byte.
+    "base64-codec" to Base64CodecSelfCheck::run,
     // lmp-lock (ADR 73-75): the hold, looser-change wait, capability memory, redirect and signing rules of the phone lock.
     "lmp-lock" to ::lmpLockSelfCheck,
     // ADR 92: a phone's noise player and its play/pause commands in its file, and who gets play/pause.
@@ -301,14 +304,19 @@ private val fullyCheckedAreas = listOf("goals", "goals-ui", "gs0", "gs1a", "gs1b
 /**
  * Runs each check over its fixture file. A check whose file is missing fails (the C# checks didn't write it), so a broken
  * pipeline can't pass quietly. Exit code 0 only when everything passed.
- * Arguments: `--fixtures <dir>` (default %TEMP%\claude\round2-fixtures), `--area <name>` to run one area only.
+ * Arguments: `--fixtures <dir>` (default `<repo root>/fixtures/parity`), `--area <name>` to run one area only, `--self-only` to run the
+ * self-checks alone (no fixture checks, no "every fixture file has a check" pass), `--list-results <file>` to write one `PASS|FAIL <name>`
+ * line per result so two runs can be diffed name by name.
  */
 fun main(args: Array<String>) {
-    val root = File(option(args, "--fixtures") ?: File(System.getProperty("java.io.tmpdir"), "claude/round2-fixtures").path)
+    // :shared has no Base64 of its own; the checks' JVM codec stands in for the phone's android.util.Base64 (what the old stand-in file did).
+    Base64CodecHolder.install(JvmBase64Codec)
+    val selfOnly = "--self-only" in args
+    val root = File(option(args, "--fixtures") ?: defaultFixtureFolder())
     val onlyArea = option(args, "--area")
-    println("fixtures: ${root.absolutePath}")
+    println(if (selfOnly) "fixtures: skipped (--self-only)" else "fixtures: ${root.absolutePath}")
     val report = CheckReport()
-    for (check in checks.filter { onlyArea == null || it.area == onlyArea }) {
+    for (check in checks.filter { !selfOnly && (onlyArea == null || it.area == onlyArea) }) {
         val fixture = FixtureFile.readArea(root, check.area).firstOrNull { it.name == check.name }
         if (fixture == null) {
             report.check("${check.area}/${check.name}: fixture file present", false, "run the C# checks first (they write ${check.area}/${check.name}.json)")
@@ -319,7 +327,7 @@ fun main(args: Array<String>) {
         check.run(fixture, report)
     }
 
-    for (area in fullyCheckedAreas.filter { onlyArea == null || it == onlyArea }) {
+    for (area in fullyCheckedAreas.filter { !selfOnly && (onlyArea == null || it == onlyArea) }) {
         val unchecked = FixtureFile.readArea(root, area).map { it.name }.filter { file -> checks.none { it.area == area && it.name == file } }
         report.check("$area: every fixture file has a check", unchecked.isEmpty(), "unchecked: $unchecked")
     }
@@ -329,7 +337,14 @@ fun main(args: Array<String>) {
     }
 
     report.printTotal()
+    option(args, "--list-results")?.let { File(it).writeText(report.resultLines().joinToString("\n", postfix = "\n")) }
     exitProcess(if (report.allPassed) 0 else 1)
+}
+
+/** `<repo root>/fixtures/parity`; the repo root comes from the Gradle run task (system property checks.repoRoot), not from the working directory. */
+internal fun defaultFixtureFolder(): String {
+    val repoRoot = System.getProperty("checks.repoRoot") ?: File("../..").absolutePath
+    return File(repoRoot, "fixtures/parity").path
 }
 
 private fun option(args: Array<String>, name: String): String? = args.indexOf(name).takeIf { it >= 0 && it + 1 < args.size }?.let { args[it + 1] }

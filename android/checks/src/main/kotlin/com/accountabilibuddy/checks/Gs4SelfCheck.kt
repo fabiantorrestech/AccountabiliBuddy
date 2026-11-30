@@ -236,7 +236,7 @@ object Gs4SelfCheck {
         val self = GoalPhoneSync.applied(lists, weekly, parts, true, T0, e, 120.0)!!
         report.check("gs4/in: a phone's own file merged back changes nothing", self.weekly == weekly && self.lists.goals.map { it.id } == lists.goals.map { it.id } && self.lists.entries.size == 2)
         // Round trip with the PC's own files: apply each PC fixture file into the phone's empty-seeded lists, write, re-read, apply again.
-        val fixtures = java.io.File(System.getProperty("java.io.tmpdir"), "claude/round2-fixtures/gs1a/parts.json")
+        val fixtures = java.io.File(defaultFixtureFolder(), "gs1a/parts.json")
         if (fixtures.exists()) {
             var cases = 0
             var failures = 0

@@ -105,7 +105,7 @@ object Lu1aSelfCheck {
         // every read that decides "is lunch running" reads TrustedTime itself (whatever time a caller passes is ignored), no lunch read or the
         // over alarm uses the wall clock, and the alarm counts on the elapsed-realtime clock.
         val store = File("../app/src/main/java/com/accountabilibuddy/companion/lunch/LunchStore.kt")
-        val source = if (store.exists()) store.readText().replace("\r\n", "\n") else ""
+        val source = if (store.exists()) store.readText().replace("\r\n", "\n") else SourceFiles.notFound(store.path).orEmpty()
         val body = { signature: String -> source.substringAfter(signature, "").substringBefore("\n\n") }
         val wallClock = Regex("""(Instant|System)\.(now|currentTimeMillis)\(|RTC_WAKEUP""")
         val code = source.lines().filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") || it.trimStart().startsWith("/*") }.joinToString("\n")

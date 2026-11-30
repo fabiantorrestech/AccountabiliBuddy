@@ -267,7 +267,7 @@ object Ar1cSelfCheck {
         report.check("ar1c: a backup with no part reads as no notes", SessionNotesBackup.read(null).isEmpty())
     }
 
-    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: ""
+    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: SourceFiles.notFound(path).orEmpty()
 
     private val app = "../app/src/main/java/com/accountabilibuddy/companion"
 

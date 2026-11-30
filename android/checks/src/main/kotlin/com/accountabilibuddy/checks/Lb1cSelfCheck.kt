@@ -358,7 +358,7 @@ object Lb1cSelfCheck {
 
     private val app = "../app/src/main/java/com/accountabilibuddy/companion"
 
-    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: ""
+    private fun source(path: String): String = File(path).takeIf { it.exists() }?.readText()?.replace("\r\n", "\n") ?: SourceFiles.notFound(path).orEmpty()
 
     private fun sourceChecks(report: CheckReport) {
         val host = source("$app/ui/tasks/page/TasksPageHost.kt")

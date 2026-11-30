@@ -415,7 +415,7 @@ object Ps3aSelfCheck {
 
     private fun app(path: String): String? =
         listOf(java.io.File("app/src/main/java/com/accountabilibuddy/companion/$path"), java.io.File("../app/src/main/java/com/accountabilibuddy/companion/$path"))
-            .firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n")?.let(Sync1cCheck::code)
+            .firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n")?.let(Sync1cCheck::code) ?: SourceFiles.notFound(path)
 
     private fun sources(report: CheckReport) {
         val newUi = listOf("ui/today/StartSheet.kt", "ui/today/EndPhoneSessionSheet.kt", "ui/today/OwnSessionView.kt", "ui/today/OwnSessionMenuSheet.kt", "ui/today/GroupLive.kt", "ui/today/TodayActionBar.kt", "ui/PhoneSessionSetupPage.kt")
