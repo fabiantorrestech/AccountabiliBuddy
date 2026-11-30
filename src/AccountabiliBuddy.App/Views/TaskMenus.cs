@@ -148,6 +148,12 @@ public static class TaskMenus
         return null;
     }
 
+    /// <summary>
+    /// The class of every entry built here. The template's own submenu chevron is hidden for it (Themes/AbStyles.axaml): <see cref="HeaderOf"/>
+    /// draws the one ›, for an entry with a submenu as for one that opens a panel or page, so no entry shows two arrows.
+    /// </summary>
+    private const string MenuItemClass = "abMenuItem";
+
     private static IEnumerable<Control> Build(IEnumerable<TaskMenuEntry> entries, Action<TaskMenuEntry>? viewAction)
     {
         foreach (TaskMenuEntry entry in entries)
@@ -171,6 +177,7 @@ public static class TaskMenus
             }
 
             var item = new MenuItem { Header = HeaderOf(entry), Command = entry.Command, Tag = entry };
+            item.Classes.Add(MenuItemClass);
             AutomationProperties.SetName(item, AccessibleName(entry));
             if (entry.IsHeading)
             {
@@ -351,7 +358,8 @@ public static class TaskMenus
     // when there is nothing else. The keys that run an entry (TaskMenuEntry.Shortcut) are never drawn.
     private static object HeaderOf(TaskMenuEntry entry)
     {
-        bool hasRight = entry.Value is { Length: > 0 } || entry.IsChecked || entry.OpensMore;
+        bool leadsOn = entry.OpensMore || entry.Children is { Count: > 0 };
+        bool hasRight = entry.Value is { Length: > 0 } || entry.IsChecked || leadsOn;
         if (entry.Dot is null && !hasRight && !entry.Indented && !entry.IsHeading && !entry.IsDanger && entry.Note is null)
         {
             return entry.Header;
@@ -371,7 +379,7 @@ public static class TaskMenus
                 right.Children.Add(Text("✓", "abMenuCheck"));
             }
 
-            if (entry.OpensMore)
+            if (leadsOn)
             {
                 right.Children.Add(Text("›", "abMenuMore"));
             }

@@ -113,6 +113,9 @@ public sealed partial class GoalsViewModel : ObservableObject
     /// <summary>GS5: "Open its tasks" showed the goal; the page scrolls its Tasks card into view.</summary>
     public event EventHandler? TasksCardRequested;
 
+    /// <summary>"Log a value…" / "Add time by hand…" opened today's editor; the page brings the day panel into view and puts the keyboard in its value box.</summary>
+    public event EventHandler? DayEditorRequested;
+
     /// <summary>Stats, for the goal shown (set by the app; Stats can't filter by goal yet, so it opens Stats).</summary>
     public Action<Guid?>? OpenStats { get; set; }
 
@@ -356,14 +359,19 @@ public sealed partial class GoalsViewModel : ObservableObject
         return await _goals.SaveEntryAsync(entry, this);
     }
 
-    /// <summary>The goal menu's Log a value… / Add time by hand…: the goal is shown with today's day panel open on Edit.</summary>
+    /// <summary>The goal menu's Log a value… / Add time by hand…: the goal is shown with today's day panel open on Edit, in view with its box focused.</summary>
     public void LogToday(Guid id)
     {
         Select(id);
         Detail.ShowToday();
-        if (Detail.DayPanel is { CanEdit: true, IsEditing: false } panel)
+        if (Detail.DayPanel is { CanEdit: true } panel)
         {
-            panel.EditCommand.Execute(null);
+            if (!panel.IsEditing)
+            {
+                panel.EditCommand.Execute(null);
+            }
+
+            DayEditorRequested?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -444,12 +452,24 @@ public sealed partial class GoalsViewModel : ObservableObject
                 }
 
                 case GoalKind.Amount:
-                    yield return new TaskMenuEntry("Log a value…", new RelayCommand(() => LogToday(id)), Icon: MaterialIconKind.PencilOutline, OpensMore: true);
-                    break;
                 case GoalKind.Time:
-                    yield return new TaskMenuEntry("Add time by hand…", new RelayCommand(() => LogToday(id)), Icon: MaterialIconKind.TimerOutline,
-                        Note: "Counts for the goal, never for a guard", OpensMore: true);
+                {
+                    bool time = goal.Kind == GoalKind.Time;
+                    string text = time ? "Add time by hand…" : "Log a value…";
+                    MaterialIconKind icon = time ? MaterialIconKind.TimerOutline : MaterialIconKind.PencilOutline;
+                    // Today takes no entry before the goal starts: the day panel offers no Edit then, so the entry says so rather than doing nothing.
+                    if (GoalCounting.Day(goal, _data.Current, today, today).Status == GoalDayStatus.NotDue)
+                    {
+                        yield return new TaskMenuEntry(text, Icon: icon, Note: "Not due today: nothing to log");
+                    }
+                    else
+                    {
+                        yield return new TaskMenuEntry(text, new RelayCommand(() => LogToday(id)), Icon: icon,
+                            Note: time ? "Counts for the goal, never for a guard" : null, OpensMore: true);
+                    }
+
                     break;
+                }
                 default:
                 {
                     int linked = (_data.Current.TaskLinks ?? []).Count(link => link.GoalId == id);
