@@ -1,3 +1,4 @@
+using AccountabiliBuddy.AppChecks.Calendar;
 using AccountabiliBuddy.AppChecks.Settings;
 using AccountabiliBuddy.Checks.Shared;
 
@@ -13,5 +14,8 @@ internal static class AppCheckAreas
     [
         // Settings: the account's Tasks settings in sync.
         new("settings-account", () => TaskAccountSettingsChecks.RunAsync().GetAwaiter().GetResult()),
+
+        // Calendar: the task export to Google Calendar (ADR 78).
+        new("calendar-export", () => TaskCalendarExportChecks.RunAsync().GetAwaiter().GetResult()),
     ];
 }
