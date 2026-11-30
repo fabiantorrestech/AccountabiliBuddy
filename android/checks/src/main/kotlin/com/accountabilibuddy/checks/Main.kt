@@ -1,5 +1,6 @@
 package com.accountabilibuddy.checks
 
+import com.accountabilibuddy.shared.sync.Base64CodecHolder
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -208,6 +209,8 @@ private val checks: List<FixtureCheck> = listOf(
  * fixture checks. Round 2 R6a: the phone goals store's rules.
  */
 private val selfChecks: List<Pair<String, (CheckReport) -> Unit>> = listOf(
+    // Cleanup A0.2: :shared reaches Base64 only through the installed codec; its text is the old stand-in's, byte for byte.
+    "base64-codec" to Base64CodecSelfCheck::run,
     // lmp-lock (ADR 73-75): the hold, looser-change wait, capability memory, redirect and signing rules of the phone lock.
     "lmp-lock" to ::lmpLockSelfCheck,
     // ADR 92: a phone's noise player and its play/pause commands in its file, and who gets play/pause.
@@ -306,6 +309,8 @@ private val fullyCheckedAreas = listOf("goals", "goals-ui", "gs0", "gs1a", "gs1b
  * line per result so two runs can be diffed name by name.
  */
 fun main(args: Array<String>) {
+    // :shared has no Base64 of its own; the checks' JVM codec stands in for the phone's android.util.Base64 (what the old stand-in file did).
+    Base64CodecHolder.install(JvmBase64Codec)
     val selfOnly = "--self-only" in args
     val root = File(option(args, "--fixtures") ?: defaultFixtureFolder())
     val onlyArea = option(args, "--area")

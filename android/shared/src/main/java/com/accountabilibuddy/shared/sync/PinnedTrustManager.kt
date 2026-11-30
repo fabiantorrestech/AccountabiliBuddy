@@ -1,6 +1,5 @@
 package com.accountabilibuddy.shared.sync
 
-import android.util.Base64
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -17,7 +16,7 @@ class PinnedTrustManager(private val fingerprint: String) : X509TrustManager {
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
         val certificate = chain.firstOrNull() ?: throw CertificateException("The server sent no certificate.")
         val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
-        val actual = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val actual = Base64CodecHolder.codec.encodeUrlSafeNoPadding(digest)
         if (!MessageDigest.isEqual(actual.toByteArray(), fingerprint.toByteArray())) {
             throw CertificateException("This isn't the pinned server (its certificate doesn't match).")
         }

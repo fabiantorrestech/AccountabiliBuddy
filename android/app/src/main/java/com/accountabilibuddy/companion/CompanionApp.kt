@@ -500,6 +500,9 @@ class CompanionApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun attachBaseContext(base: android.content.Context) {
+        // :shared is pure Kotlin; its relay token and certificate pin need this encoder, so it is installed before anything else runs.
+        // (attachBaseContext runs before every ContentProvider and before onCreate.)
+        com.accountabilibuddy.shared.sync.Base64CodecHolder.install(com.accountabilibuddy.companion.sync.AndroidBase64Codec)
         super.attachBaseContext(base)
         // "Start from scratch" (ADR 54) clears the app here, before any content provider, store or loop has opened a file.
         com.accountabilibuddy.companion.setup.StartOver.runPending(this)

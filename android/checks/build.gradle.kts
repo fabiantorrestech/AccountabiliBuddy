@@ -25,11 +25,10 @@ val sharedSources = listOf(
     "com/accountabilibuddy/shared/session/*.kt",
 )
 
-// Files of the packages above that use Android APIs (the Keystore, android.util.Base64), and the ones built on them. SyncKey and
-// SyncFileCodec are NOT excluded any more (GS4 review): SyncKey's only Android call is android.util.Base64 for a relay token, which the
-// checks' own stand-in (src/main/kotlin/android/util/Base64.kt) answers, so the phone's history codec opens the PC's sealed files here.
+// Files of the packages above that are not compiled here (PinnedTrustManager and the Rekey files). :shared has no Android import any
+// more (TokenVault lives in :app). SyncKey and SyncFileCodec are compiled (GS4 review): SyncKey's relay token goes through the
+// Base64Codec that main() installs (Base64Codec checks, JvmBase64Codec), so the phone's history codec opens the PC's sealed files here.
 val sharedExcluded = listOf(
-    "com/accountabilibuddy/shared/TokenVault.kt",
     "com/accountabilibuddy/shared/sync/PinnedTrustManager.kt",
     "com/accountabilibuddy/shared/sync/RekeyBuilder.kt",
     "com/accountabilibuddy/shared/sync/RekeyCodec.kt",
