@@ -341,7 +341,7 @@ object Ps2cSelfCheck {
         report.check("ps2c/sources (N4): the usage is read off the controller's lock and saved set-once; a test session never gets one",
             runtime != null && runtime.contains("if (!record.isTest) recordUsageLater(record)") && runtime.contains("scope.launch { runCatching { controller.recordUsage(record.id, PhoneSessionUsage.read(app, record, end)) } }"))
         report.check("ps2c/sources (R14): the summary stays on the phone: the sync writer, the file's pieces and the own-device file never mention it",
-            listOf("session/PhoneSessionSyncWriter.kt", "session/PhoneSessionFiles.kt").all { path -> (code(path) ?: sharedSource(path))?.let { !it.contains("usage", ignoreCase = true) } == true } && (sharedSource("sync/SessionPieces.kt")?.let { !it.contains("usage", ignoreCase = true) } == true))
+            listOf("session/PhoneSessionSyncWriter.kt", "session/PhoneSessionFiles.kt").all { path -> (Sync1cCheck.appSourceOrNull(path)?.replace("\r\n", "\n")?.let(Sync1cCheck::code) ?: sharedSource(path))?.let { !it.contains("usage", ignoreCase = true) } == true } && (sharedSource("sync/SessionPieces.kt")?.let { !it.contains("usage", ignoreCase = true) } == true))
         report.check("ps2c/sources (R12): the new session code reads no wall clock", listOfNotNull(usage, profiles).all { !it.contains("Instant.now()") && !it.contains("System.currentTimeMillis") && !it.contains("LocalDateTime.now") })
     }
 
@@ -351,5 +351,5 @@ object Ps2cSelfCheck {
 
     private fun sharedSource(path: String): String? =
         listOf(java.io.File("shared/src/main/java/com/accountabilibuddy/shared/$path"), java.io.File("../shared/src/main/java/com/accountabilibuddy/shared/$path"))
-            .firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n")?.let(Sync1cCheck::code)
+            .firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n")?.let(Sync1cCheck::code) ?: SourceFiles.notFound("shared/src/main/java/com/accountabilibuddy/shared/$path")
 }

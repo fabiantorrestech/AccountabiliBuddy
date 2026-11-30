@@ -452,7 +452,10 @@ object Sync1cCheck {
 
     // ---- structure: what the sources do and never do (read from the app's source, as the receipts check reads DeviceBackups)
 
-    internal fun appSource(path: String): String? =
+    internal fun appSource(path: String): String? = appSourceOrNull(path) ?: SourceFiles.notFound("app/src/main/java/com/accountabilibuddy/companion/$path")
+
+    /** The same lookup without the FAIL line, for a caller that has another place to look next. */
+    internal fun appSourceOrNull(path: String): String? =
         listOf(File("app/src/main/java/com/accountabilibuddy/companion/$path"), File("../app/src/main/java/com/accountabilibuddy/companion/$path"), File("../../app/src/main/java/com/accountabilibuddy/companion/$path"))
             .firstOrNull { it.isFile }?.readText()
 

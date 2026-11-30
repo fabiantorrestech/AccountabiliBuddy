@@ -122,7 +122,7 @@ object St3SelfCheck {
         report.check("st3/devices: a rule made on a PC with no list counts there only", GoalScreenTimeDerived.counting(listOf(goal(other)), PHONE).isEmpty())
         report.check("st3/devices: the flag lets other devices be ticked (ADR 79 accepted)", GoalScreenTimeEditor.OTHER_DEVICES_ENABLED)
         // S2: other devices are ticked only while goals sync is on and the phone is in a group (the sheet reads both; scanned, it is Compose).
-        val sheet = File("../app/src/main/java/com/accountabilibuddy/companion/ui/goals/ScreenTimeSourceSheet.kt").takeIf { it.exists() }?.readText().orEmpty()
+        val sheet = File("../app/src/main/java/com/accountabilibuddy/companion/ui/goals/ScreenTimeSourceSheet.kt").let { it.takeIf { f -> f.exists() }?.readText() ?: SourceFiles.notFound(it.path).orEmpty() }
         report.check("st3/devices: the sheet greys other devices without Sync task lists or a group", sheet.contains("shareTaskLists && groupKey != null") && sheet.contains("OTHER_DEVICES_ENABLED && syncOn"))
     }
 
@@ -176,7 +176,7 @@ object St3SelfCheck {
 
         // The new app code logs nothing and sends no text: scanned from the sources (they are not on the JVM).
         val files = listOf("goals/PhoneScreenTime.kt", "goals/PhoneGoalDerived.kt", "ui/goals/ScreenTimeSourceSheet.kt", "ui/ScreenTimeSetupPage.kt")
-        val text = files.associateWith { File("../app/src/main/java/com/accountabilibuddy/companion/$it").takeIf { f -> f.exists() }?.readText().orEmpty() }
+        val text = files.associateWith { File("../app/src/main/java/com/accountabilibuddy/companion/$it").let { f -> f.takeIf { x -> x.exists() }?.readText() ?: SourceFiles.notFound(f.path).orEmpty() } }
         report.check("st3/names: the screen-time files were found", text.values.all { it.isNotEmpty() })
         val logging = Regex("""\b(Log\.[dievw]\(|println\(|Timber\.|printStackTrace)""")
         report.check("st3/names: none of them logs", text.values.none { logging.containsMatchIn(it) })

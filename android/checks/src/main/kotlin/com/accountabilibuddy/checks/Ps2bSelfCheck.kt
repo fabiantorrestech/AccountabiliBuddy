@@ -622,7 +622,7 @@ object Ps2bSelfCheck {
             app != null && app.substringAfter("private suspend fun runOwnFilePasses()").substringBefore("\n    }").let { it.contains("folderSource.syncNow()") && it.contains("driveSource.syncNow()") && it.contains("relaySource.syncNow()") })
 
         // R12, B1: the writer and the counting never read a wall clock or a caller's clock for the session.
-        val shared = listOf("session/PhoneSessionSyncWriter.kt", "session/PhoneSessionFiles.kt").map { it to (code(it) ?: sharedSource(it)) }
+        val shared = listOf("session/PhoneSessionSyncWriter.kt", "session/PhoneSessionFiles.kt").map { it to (Sync1cCheck.appSourceOrNull(it)?.let(Sync1cCheck::code) ?: sharedSource(it)) }
         report.check("ps2b/sources (R14): nothing that names a lock, Curbox, an app package, a pickup or a reason is in the writer or the own-device file",
             shared.all { (_, text) -> text != null && !Regex("""(?i)lmp|curbox|packageName|distract|pickup|reason|profileId""").containsMatchIn(Sync1cCheck.code(text)) }, shared.map { it.first to (it.second != null) }.toString())
 
@@ -678,5 +678,5 @@ object Ps2bSelfCheck {
     }
 
     private fun sharedSource(path: String): String? =
-        listOf(java.io.File("shared/src/main/java/com/accountabilibuddy/shared/$path"), java.io.File("../shared/src/main/java/com/accountabilibuddy/shared/$path")).firstOrNull { it.isFile }?.readText()
+        listOf(java.io.File("shared/src/main/java/com/accountabilibuddy/shared/$path"), java.io.File("../shared/src/main/java/com/accountabilibuddy/shared/$path")).firstOrNull { it.isFile }?.readText() ?: SourceFiles.notFound("shared/src/main/java/com/accountabilibuddy/shared/$path")
 }

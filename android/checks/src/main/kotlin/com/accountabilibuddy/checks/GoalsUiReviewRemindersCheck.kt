@@ -267,7 +267,7 @@ object GoalsUiReviewRemindersCheck {
         ).map { File(app, it) }
         val clockReaders = others.filter { file -> !file.exists() || Regex("""(Instant|OffsetDateTime|LocalDate|LocalDateTime|ZonedDateTime|LocalTime)\.now\(|System\.currentTimeMillis\(""").containsMatchIn(file.readText()) }
         report.check("$name: the other goal files that decide a time read no wall clock", clockReaders.isEmpty(), "reads a clock or missing: ${clockReaders.map { it.name }}")
-        val alarm = File(app, "notify/GoalReminders.kt").takeIf { it.exists() }?.readText().orEmpty()
+        val alarm = File(app, "notify/GoalReminders.kt").let { it.takeIf { f -> f.exists() }?.readText() ?: SourceFiles.notFound(it.path).orEmpty() }
         report.check("$name: the alarm's one wall-clock read is the distance from trusted time", Regex("""System\.currentTimeMillis\(""").findAll(alarm).count() == 1 && alarm.contains("Duration.between(now, next)"))
     }
 }

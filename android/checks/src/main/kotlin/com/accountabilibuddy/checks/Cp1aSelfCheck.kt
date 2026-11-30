@@ -11,7 +11,7 @@ object Cp1aSelfCheck {
     private const val RELEASE_ID = "com.accountabilibuddy.companion"
     private val ANDROID_ROOTS = listOf("", "../", "../../")
 
-    private fun file(path: String): String? = ANDROID_ROOTS.map { File(it + path) }.firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n")
+    private fun file(path: String): String? = ANDROID_ROOTS.map { File(it + path) }.firstOrNull { it.isFile }?.readText()?.replace("\r\n", "\n") ?: SourceFiles.notFound(path)
 
     /** The code of a Gradle file: comment lines left out. */
     private fun code(text: String): String = text.lines().filterNot { it.trim().startsWith("//") || it.trim().startsWith("*") || it.trim().startsWith("/*") }.joinToString("\n")

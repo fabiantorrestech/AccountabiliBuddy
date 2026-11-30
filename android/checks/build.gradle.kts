@@ -1,6 +1,6 @@
 // Round 2 parity checks (plan §3b item 9): a plain JVM program, not part of any app. It compiles selected pure files of
 // :shared by source path and runs them against JSON fixtures the C# checks write (the PC's inputs and outputs), printing
-// PASS/FAIL. Run: ./gradlew :checks:run (fixtures from %TEMP%\claude\round2-fixtures, or --args="--fixtures <dir>").
+// PASS/FAIL. Run: ./gradlew :checks:run (fixtures from <repo>/fixtures/parity, or --args="--fixtures <dir>"; --args="--self-only" runs the Kotlin self-checks alone).
 // Nothing new is downloaded: Kotlin's JVM plugin comes from the Kotlin Gradle plugin already on the build classpath (AGP's
 // built-in Kotlin and the Compose plugin), `application` is Gradle's own, and kotlinx.serialization.json is :shared's own.
 plugins {
@@ -131,4 +131,9 @@ configurations.matching { it.name.startsWith("kotlinCompilerPluginClasspath") }.
 
 application {
     mainClass.set("com.accountabilibuddy.checks.MainKt")
+}
+
+// The repo root (android/ sits directly under it), so the default fixture folder <root>/fixtures/parity doesn't depend on the working directory.
+tasks.named<JavaExec>("run") {
+    systemProperty("checks.repoRoot", rootProject.projectDir.parentFile.absolutePath)
 }
