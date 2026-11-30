@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The App checks (src/AccountabiliBuddy.AppChecks) reuse the runner and report helpers. -->
+    <InternalsVisibleTo Include="AccountabiliBuddy.AppChecks" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AccountabiliBuddy.Core\AccountabiliBuddy.Core.csproj" />
   </ItemGroup>
 
