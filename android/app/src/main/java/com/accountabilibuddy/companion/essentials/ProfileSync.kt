@@ -52,6 +52,6 @@ object ProfileSync {
             .putExtra("order", orderJson(essentials))
         runCatching { context.sendBroadcast(intent) }
             .onSuccess { Log.i(TAG, "sent ${essentials.apps.size} ${kind.name.lowercase()} essentials to LockMyPhone-Extended") }
-            .onFailure { Log.w(TAG, "LockMyPhone-Extended not reached", it) }
+            .onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${it.javaClass.simpleName})") }
     }
 }

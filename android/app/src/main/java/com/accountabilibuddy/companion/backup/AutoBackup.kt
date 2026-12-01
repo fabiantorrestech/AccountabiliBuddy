@@ -62,7 +62,7 @@ class AutoBackup(private val context: Context, private val appVersion: String) {
             backups(tree).sortedByDescending { it.second }.drop(KEEP).forEach { (uri, _) -> runCatching { DocumentsContract.deleteDocument(resolver, uri) } }
             report("Backed up ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMM d, h:mm a"))} ($why)")
         } catch (e: Exception) {
-            Log.w("AutoBackup", "backup failed", e)
+            Log.w("AutoBackup", "backup failed (${e.javaClass.simpleName})")
             report("Backup failed: ${e.message}")
         }
     }

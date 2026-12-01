@@ -52,7 +52,7 @@ object EssentialsLaunch {
             app.emergency.isActive(now) -> EssentialsKind.Focus
             else -> null
         }
-        Log.d(TAG, "unlock: ${kind ?: "no"} essentials (emergency ${app.emergency.isActive(now)}, session $session, night $night)")
+        Log.d(TAG, "Essentials unlock evaluated")
         // In a session with LockMyPhone-Extended set up, that app's lock is the screen, not this one.
         if (kind == EssentialsKind.Focus && session && !app.emergency.isActive(now) && startLockMyPhoneForSession(context, now)) return
         // A real PC session with the placement guard on: the "Phone down" screen instead of the essentials screen.
@@ -84,8 +84,8 @@ object EssentialsLaunch {
         val minutes = Duration.between(now, wake).toMinutes()
         if (minutes <= 0) return
         val intent = Intent(LMP_START).setPackage(LMP_PACKAGE).putExtra("profile", profile).putExtra("duration_min", minutes.toInt())
-        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached", it) }
-        Log.i(TAG, "bedtime: asked LockMyPhone-Extended for '$profile' until ${night.end}")
+        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${it.javaClass.simpleName})") }
+        Log.i(TAG, "Bedtime lock requested from LockMyPhone Extended")
     }
 
     /** A session started on another device: asks LockMyPhone-Extended to start the hardcore profile, once per session. */
@@ -105,8 +105,8 @@ object EssentialsLaunch {
         val intent = Intent(LMP_START).setPackage(LMP_PACKAGE).putExtra("profile", profile)
         // Rounded up, so a 1-minute test asked a moment after it started still gets its minute.
         endsAt?.let { end -> ceilMinutes(Duration.between(now, end)).takeIf { it > 0 }?.let { intent.putExtra("duration_min", it.toInt()) } }
-        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached", it) }
-        Log.i(TAG, "hardcore: asked LockMyPhone-Extended for '$profile' until $endsAt")
+        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${it.javaClass.simpleName})") }
+        Log.i(TAG, "Hardcore lock requested from LockMyPhone Extended")
     }
 
     /**
@@ -123,7 +123,7 @@ object EssentialsLaunch {
         if (LunchLockLift.liftingNow(context, now)) return true
         if (!sendSessionLock(context, profile, endsAt, now)) return false
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SESSION_LOCK_FOR, start.toString()).apply()
-        Log.i(TAG, "unlock in a session: asked LockMyPhone-Extended for '$profile' until $endsAt")
+        Log.i(TAG, "Session lock requested from LockMyPhone Extended")
         return true
     }
 
@@ -141,10 +141,10 @@ object EssentialsLaunch {
     /** Starts a LockMyPhone-Extended lock with [profile] for [minutes] (Settings → Essentials → try it for 1 minute). */
     fun startTestLock(context: Context, profile: String, minutes: Int = 1) {
         val intent = Intent(LMP_START).setPackage(LMP_PACKAGE).putExtra("profile", profile).putExtra("duration_min", minutes)
-        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached", it) }
+        runCatching { context.sendBroadcast(intent) }.onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${it.javaClass.simpleName})") }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_TEST_LOCK_UNTIL, Instant.now().plus(Duration.ofMinutes(minutes.toLong())).toEpochMilli()).apply()
-        Log.i(TAG, "test: asked LockMyPhone-Extended for '$profile' for $minutes min")
+        Log.i(TAG, "Test lock requested from LockMyPhone Extended")
     }
 
     /** True when LockMyPhone-Extended is installed. */

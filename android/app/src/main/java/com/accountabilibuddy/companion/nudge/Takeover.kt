@@ -133,14 +133,14 @@ object Takeover {
         val inFront = appInFront(context, now)
         // Lunch (from any device) is a break: no card, as on the PC.
         if (app.emergency.isActive(now) || app.essentialsOnScreen || app.lunch.isOnLunch(now) || (inFront != null && (app.essentials.isAllowed(inFront.first, inFront.second) || isDialerOrClock(context, inFront.first)))) {
-            Log.d(TAG, "not shown: emergency, lunch, allowed app, dialer or clock ($inFront)")
+            Log.d(TAG, "Not shown: emergency, lunch or allowed app")
             return
         }
 
         val bonus = GoalBonus.of(focus, now, zone)
         val repeat = GoalBonus.repeatMinutes(focus, WorkStartNudge.repeatMinutes(context), now)
         if (!NudgeRules.due(state, stretch != null, stretch, now, LocalDate.now(zone), repeat)) {
-            Log.d(TAG, "not due: inWork=${stretch != null} last=${state.lastShown}")
+            Log.d(TAG, "Not due: inWork=${stretch != null}")
             return
         }
 
@@ -198,7 +198,7 @@ object Takeover {
     }
 
     private fun start(context: Context, intent: Intent) {
-        runCatching { context.startActivity(intent) }.onFailure { Log.w(TAG, "work card not opened", it) }
+        runCatching { context.startActivity(intent) }.onFailure { Log.w(TAG, "work card not opened (${it.javaClass.simpleName})") }
     }
 
     private const val TAG = "Takeover"

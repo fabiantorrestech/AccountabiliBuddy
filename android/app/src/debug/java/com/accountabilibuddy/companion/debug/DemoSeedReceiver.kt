@@ -25,7 +25,7 @@ class DemoSeedReceiver : BroadcastReceiver() {
                 val app = context.applicationContext as CompanionApp
                 Log.i(TAG, DemoSeeder(app).run(mode))
             } catch (e: Exception) {
-                Log.e(TAG, "failed", e)
+                Log.e(TAG, "failed (${e.javaClass.simpleName})")
             } finally {
                 pending.finish()
             }

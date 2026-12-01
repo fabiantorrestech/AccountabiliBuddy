@@ -92,7 +92,7 @@ app.UseRateLimit(new RequestRateLimiter(), limits);
 app.UseInFlightLimit(limits);
 new RelayEndpoints(store, broadcaster, limits, admission).Map(app);
 
-Console.WriteLine($"{DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ} relay starting on {options.Urls}, data in {options.DataDirectory}");
+Console.WriteLine($"{DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ} relay starting on configured endpoints");
 app.Run();
 return 0;
 

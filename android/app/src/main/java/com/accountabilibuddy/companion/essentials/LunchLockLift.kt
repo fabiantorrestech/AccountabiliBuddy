@@ -78,7 +78,7 @@ object LunchLockLift {
             val profile = app.essentials.hardcoreProfile
             if (profile != null && app.essentials.useLockMyPhone && !EssentialsLaunch.sessionOnBreak(app, now)) {
                 EssentialsLaunch.sendSessionLock(context, profile, session.second, now)
-                Log.i(TAG, "lunch over: asked LockMyPhone-Extended for '$profile' again until ${session.second}")
+                Log.i(TAG, "Session lock requested again after lunch")
             }
         }
     }
