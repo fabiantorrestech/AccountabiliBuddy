@@ -911,6 +911,11 @@ public sealed partial class AddBoxViewModel : ObservableObject
         {
             Destination = _presetDestination;
         }
+        else
+        {
+            // The main box: a bin picked in Details (or a past add) holds for one add only; back to This session or To sort.
+            FollowSession();
+        }
 
         RebuildChips();
     }
