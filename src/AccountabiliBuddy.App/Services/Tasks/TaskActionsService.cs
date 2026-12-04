@@ -583,9 +583,9 @@ public sealed class TaskActionsService
     }
 
     /// <summary>Shows a toast for something another service did (the tidy-up's "Tidied 4 of 5 tasks").</summary>
-    public void Announce(string text, bool canUndo, bool explains = false)
+    public void Announce(string text, bool canUndo, bool explains = false, Guid? taskId = null)
     {
-        Toast?.Invoke(this, new TaskToastEventArgs(text, canUndo, explains));
+        Toast?.Invoke(this, new TaskToastEventArgs(text, canUndo, explains, taskId));
     }
 
     // Runs a pure action over the lists; when it changed something, keeps it on the undo stack and raises its toast (or
@@ -610,7 +610,9 @@ public sealed class TaskActionsService
         TaskActionKind recorded = count > 1 && kind is TaskActionKind.Edit or TaskActionKind.Delete or TaskActionKind.Move ? TaskActionKind.Bulk : kind;
         string text = toast ?? result.Toast;
         _undo.Push(TaskUndoRules.Capture(before, result.Affected, recorded, text, result.Lists, at));
-        Announce(text, canUndo: true);
+        // A single add's toast can take the user to the new task.
+        Guid? added = kind == TaskActionKind.Add && result.Affected.Count == 1 ? result.Affected[0] : null;
+        Announce(text, canUndo: true, taskId: added);
         return true;
     }
 

@@ -29,6 +29,31 @@
             <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
             <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
         </Style>
+        <!-- The text is a flat button when the toast can jump to its task; otherwise it only looks like plain text. -->
+        <Style Selector="Button.toastText">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="Button.toastText /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.toastText:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.toastText:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.toastText:pointerover:not(:disabled) TextBlock">
+            <Setter Property="TextDecorations" Value="Underline" />
+        </Style>
         <Style Selector="Button.toastClose">
             <Setter Property="Width" Value="30" />
             <Setter Property="Height" Value="30" />
@@ -56,8 +81,12 @@
             CornerRadius="12" BoxShadow="{DynamicResource Ab.Shadow}" ClipToBounds="True">
         <Panel>
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12" Margin="16,8,8,8">
-                <TextBlock Text="{Binding Text}" FontSize="13.5" Foreground="{DynamicResource Ab.Ink}" TextWrapping="Wrap" VerticalAlignment="Center"
-                           AutomationProperties.LiveSetting="Polite" />
+                <Button Classes="toastText" Command="{Binding JumpCommand}" Focusable="{Binding CanJump}" ToolTip.Tip="{Binding JumpTip}">
+                    <TextBlock Text="{Binding Text}" FontSize="13.5" Foreground="{DynamicResource Ab.Ink}" TextWrapping="Wrap" VerticalAlignment="Center"
+                               AutomationProperties.LiveSetting="Polite" />
+                </Button>
+                <Button Grid.Column="1" Classes="toastUndo" Content="{Binding ActionText}" Command="{Binding RunActionCommand}" IsVisible="{Binding HasAction}"
+                        AutomationProperties.Name="{Binding ActionText}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" IsVisible="{Binding HasUndo}">
                     <Button Classes="toastUndo" Content="Undo" Command="{Binding UndoCommand}" AutomationProperties.Name="Undo" ToolTip.Tip="Undo (Ctrl+Z)" />
                     <TextBlock Classes="muted" Text="Ctrl+Z" FontFamily="{DynamicResource Ab.NumeralFont}" FontSize="11" FontWeight="Medium"

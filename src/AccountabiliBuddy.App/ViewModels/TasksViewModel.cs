@@ -71,6 +71,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         _time = time;
         _layout = layout;
         Toasts = new TaskToastViewModel(tasks);
+        Toasts.UseJump(GoToTaskById, ShowAndGoToTask);
         TodayTabPanel = new TaskSectionsPanelViewModel("todaytab", layout);
         Shelf = new ShelfViewModel(new TaskSectionsPanelViewModel("shelf", layout));
         TodayStrip = new TodayStripViewModel(DropOnTodayAsync, () => OpenTodayRequested?.Invoke(this, EventArgs.Empty));
