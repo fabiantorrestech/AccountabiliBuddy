@@ -28,8 +28,9 @@ public sealed partial class AddBoxViewModel : ObservableObject
     // The "@" list's longest length (it floats under the box and never pushes the rows).
     private const int MaxLabelSuggestions = 10;
 
-    private static readonly Regex Typing = new(@"(^|\s)([@#])([\w-]*)$", RegexOptions.Compiled);
-    private static readonly Regex Finished = new(@"(^|\s)([@#])([\w-]+)\s$", RegexOptions.Compiled);
+    // A "#tag" is one word. An "@label" may hold spaces, so it is read by TaskLabelMentions instead.
+    private static readonly Regex TypingTag = new(@"(^|\s)(#)([\w-]*)$", RegexOptions.Compiled);
+    private static readonly Regex FinishedTag = new(@"(^|\s)(#)([\w-]+)\s$", RegexOptions.Compiled);
 
     private readonly IAddBoxHost _host;
     private readonly TaskBin _presetDestination;
@@ -256,33 +257,78 @@ public sealed partial class AddBoxViewModel : ObservableObject
         }
     }
 
-    /// <summary>The text or the caret changed: a finished "@name " or "#tag " becomes a chip, and the "@" / "#" list follows the word at the caret.</summary>
+    /// <summary>The text or the caret changed: a finished "@label " or "#tag " becomes a chip, and the "@" / "#" list follows the word at the caret.</summary>
     public void Typed(int caret)
     {
         caret = Math.Clamp(caret, 0, Text.Length);
         string before = Text[..caret];
-        Match finished = Finished.Match(before);
-        if (finished.Success && TryChip(finished.Groups[2].Value[0], finished.Groups[3].Value))
+        Match typingTag = TypingTag.Match(before);
+        int at = TaskLabelMentions.LastMentionStart(before);
+        bool tagIsLatest = typingTag.Success && typingTag.Index + typingTag.Groups[1].Length > at;
+
+        if (!tagIsLatest && TryChipLabel(before, at))
         {
-            // The word leaves the text; the space before it stays (or none at the start).
-            int start = finished.Index + finished.Groups[1].Length;
-            string kept = Text[..start] + Text[caret..].TrimStart();
-            Text = kept;
-            DismissSuggestions();
-            CaretRequested?.Invoke(this, start);
             return;
         }
 
-        Match typing = Typing.Match(before);
-        if (!typing.Success)
+        Match finishedTag = FinishedTag.Match(before);
+        if (finishedTag.Success && finishedTag.Index + finishedTag.Groups[1].Length > at)
+        {
+            AddTag(finishedTag.Groups[3].Value);
+            RebuildChips();
+            ReplaceTyped(before, finishedTag.Index + finishedTag.Groups[1].Length, before.Length);
+            return;
+        }
+
+        if (tagIsLatest)
+        {
+            _suggestStart = typingTag.Index + typingTag.Groups[1].Length;
+            _suggestEnd = caret;
+            FillSuggestions('#', typingTag.Groups[3].Value);
+            return;
+        }
+
+        if (at < 0 || !TaskLabelMentions.KeepsListOpen(before[(at + 1)..], _host.Labels))
         {
             DismissSuggestions();
             return;
         }
 
-        _suggestStart = typing.Index + typing.Groups[1].Length;
+        _suggestStart = at;
         _suggestEnd = caret;
-        FillSuggestions(typing.Groups[2].Value[0], typing.Groups[3].Value);
+        FillSuggestions('@', before[(at + 1)..]);
+    }
+
+    // The "@" word is a finished mention of an existing label: the longest existing name at the "@", followed by whitespace (or ", ")
+    // and not the start of a longer label's name ("@Work " stays open while "Work - ePT" exists). It becomes the chip and leaves the text.
+    private bool TryChipLabel(string before, int at)
+    {
+        if (at < 0 || TaskLabelMentions.IsPrefixOfLabel(before[(at + 1)..], _host.Labels))
+        {
+            return false;
+        }
+
+        TaskLabelMention? mention = TaskLabelMentions.Match(before, at, _host.Labels);
+        if (mention is null || mention.End >= before.Length || !char.IsWhiteSpace(before[mention.End]))
+        {
+            return false;
+        }
+
+        _labelId = mention.Label.Id;
+        RebuildChips();
+        ReplaceTyped(before, mention.Start, mention.End);
+        return true;
+    }
+
+    // The chipped word leaves the text: the space before it stays (or none at the start), the spaces after it go, and the caret lands
+    // after what was typed past it (nothing at the end, as when typing).
+    private void ReplaceTyped(string before, int start, int end)
+    {
+        string typedAfter = before[end..].TrimStart();
+        string after = Text[before.Length..];
+        Text = before[..start] + typedAfter + (typedAfter.Length == 0 ? after.TrimStart() : after);
+        DismissSuggestions();
+        CaretRequested?.Invoke(this, start + typedAfter.Length);
     }
 
     /// <summary>↑/↓ in the "@" / "#" list; false when it isn't open.</summary>
@@ -723,12 +769,14 @@ public sealed partial class AddBoxViewModel : ObservableObject
             SuggestionHead = "Labels";
             FillLabelSuggestions(query, groups);
 
-            if (query.Length > 0 && !_host.Labels.Any(label => string.Equals(label.Name, query, StringComparison.OrdinalIgnoreCase)))
+            // The name may hold spaces (the list decides when it ends, TaskLabelMentions.KeepsListOpen); a trailing space is not part of it.
+            string name = query.TrimEnd();
+            if (name.Length > 0 && !_host.Labels.Any(label => string.Equals(label.Name, name, StringComparison.OrdinalIgnoreCase)))
             {
-                Suggestions.Add(new AddBoxSuggestionViewModel(query, "Create label “" + query + "”", "Enter", Brushes.Transparent, isTag: false, creates: true, Pick));
+                Suggestions.Add(new AddBoxSuggestionViewModel(name, "Create label “" + name + "”", "Enter", Brushes.Transparent, isTag: false, creates: true, Pick));
                 if (groups)
                 {
-                    Suggestions.Add(new AddBoxSuggestionViewModel(query, "Create “" + query + "”", "this device", Brushes.Transparent, isTag: false, creates: true, Pick) { OnlyHere = true });
+                    Suggestions.Add(new AddBoxSuggestionViewModel(name, "Create “" + name + "”", "this device", Brushes.Transparent, isTag: false, creates: true, Pick) { OnlyHere = true });
                 }
             }
         }
@@ -760,7 +808,9 @@ public sealed partial class AddBoxViewModel : ObservableObject
 
         if (Suggestions.Count > 0)
         {
-            Suggestions[0].IsSelected = true;
+            // An existing label named exactly as typed comes first for Enter and Tab ("@Work " when "Work - ePT" exists too).
+            string typed = query.TrimEnd();
+            (Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && string.Equals(item.Name, typed, StringComparison.OrdinalIgnoreCase)) ?? Suggestions[0]).IsSelected = true;
         }
 
         OnPropertyChanged(nameof(HasSuggestions));
@@ -845,27 +895,6 @@ public sealed partial class AddBoxViewModel : ObservableObject
 
         RebuildChips();
         FocusRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    // "@name " with a known label, or "#tag ": a chip. An unknown "@word" stays text.
-    private bool TryChip(char kind, string name)
-    {
-        if (kind == '#')
-        {
-            AddTag(name);
-            RebuildChips();
-            return true;
-        }
-
-        TaskLabel? label = _host.Labels.FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (label is null)
-        {
-            return false;
-        }
-
-        _labelId = label.Id;
-        RebuildChips();
-        return true;
     }
 
     private void AddTag(string tag)
