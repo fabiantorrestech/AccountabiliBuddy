@@ -44,6 +44,10 @@ public sealed partial class LabelColorEditorViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsColorBad { get; set; }
 
+    /// <summary>The colour wheel's colour: the draft without its opacity.</summary>
+    [ObservableProperty]
+    public partial Color WheelColor { get; set; }
+
     /// <summary>Opacity in percent, 20 to 100.</summary>
     [ObservableProperty]
     public partial double OpacityPercent { get; set; }
@@ -89,6 +93,7 @@ public sealed partial class LabelColorEditorViewModel : ObservableObject
         }
 
         OpacityPercent = Math.Round(TaskLabelColors.OpacityOf(color) * 100.0);
+        WheelColor = Color.Parse(TaskLabelColors.Opaque(color));
         _quiet = false;
         IsColorBad = false;
         foreach (ColorPresetViewModel swatch in Swatches)
@@ -112,6 +117,17 @@ public sealed partial class LabelColorEditorViewModel : ObservableObject
         {
             IsColorBad = true;
         }
+    }
+
+    partial void OnWheelColorChanged(Color value)
+    {
+        if (_quiet)
+        {
+            return;
+        }
+
+        string hex = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"#{value.R:X2}{value.G:X2}{value.B:X2}");
+        Show(TaskLabelColors.WithOpacity(hex, OpacityPercent / 100.0));
     }
 
     partial void OnOpacityPercentChanged(double value)
