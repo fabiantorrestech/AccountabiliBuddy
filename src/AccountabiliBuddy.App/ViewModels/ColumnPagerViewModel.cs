@@ -69,6 +69,10 @@ public sealed partial class ColumnPagerViewModel : ObservableObject
     [ObservableProperty]
     public partial IReadOnlyList<double> SlotWidths { get; set; } = [];
 
+    /// <summary>How far the page's columns start from the left (all rails: the panel's right end); the bands follow it.</summary>
+    [ObservableProperty]
+    public partial double LeadingOffset { get; set; }
+
     public int PageCount => Sizes is { } sizes ? sizes.Count : TaskColumnPaging.PageCount(_keys.Count, _perPage);
 
     /// <summary>The page showing now, 0-based.</summary>

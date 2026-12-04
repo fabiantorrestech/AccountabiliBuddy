@@ -23,13 +23,17 @@ public sealed class TaskBandsPanel : Panel
     public static readonly StyledProperty<IReadOnlyList<double>?> ColumnWidthsProperty =
         AvaloniaProperty.Register<TaskBandsPanel, IReadOnlyList<double>?>(nameof(ColumnWidths));
 
+    /// <summary>How far the columns under the bands start from the left (all rails sit at the right end); the bands start there too.</summary>
+    public static readonly StyledProperty<double> LeadingOffsetProperty =
+        AvaloniaProperty.Register<TaskBandsPanel, double>(nameof(LeadingOffset));
+
     /// <summary>How many columns a band spans.</summary>
     public static readonly AttachedProperty<int> SpanProperty =
         AvaloniaProperty.RegisterAttached<TaskBandsPanel, Control, int>("Span", 1);
 
     static TaskBandsPanel()
     {
-        AffectsMeasure<TaskBandsPanel>(ColumnWidthProperty, SpacingProperty, ColumnWidthsProperty);
+        AffectsMeasure<TaskBandsPanel>(ColumnWidthProperty, SpacingProperty, ColumnWidthsProperty, LeadingOffsetProperty);
         AffectsParentMeasure<TaskBandsPanel>(SpanProperty);
     }
 
@@ -43,6 +47,12 @@ public sealed class TaskBandsPanel : Panel
     {
         get => GetValue(ColumnWidthsProperty);
         set => SetValue(ColumnWidthsProperty, value);
+    }
+
+    public double LeadingOffset
+    {
+        get => GetValue(LeadingOffsetProperty);
+        set => SetValue(LeadingOffsetProperty, value);
     }
 
     public double Spacing
@@ -72,7 +82,7 @@ public sealed class TaskBandsPanel : Panel
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        double x = 0;
+        double x = LeadingOffset;
         foreach ((Control child, double width) in Widths(finalSize.Width))
         {
             // 0.1.154: a band cut down to a sliver by the pager (the rails' band at a page's right end) is not drawn at all.
@@ -89,7 +99,7 @@ public sealed class TaskBandsPanel : Panel
     {
         var widths = new List<(Control, double)>();
         IReadOnlyList<double>? columns = ColumnWidths;
-        double x = 0;
+        double x = LeadingOffset;
         int column = 0;
         foreach (Control child in Children.Where(item => item.IsVisible))
         {
