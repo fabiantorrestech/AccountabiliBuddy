@@ -87,7 +87,7 @@
     </UserControl.Styles>
 
     <StackPanel Opacity="{Binding Fade}" Classes.compact="{Binding IsCompact}" Spacing="2" Margin="0,4,0,2">
-        <Grid Classes="abHoverHost" ColumnDefinitions="*,Auto" IsVisible="{Binding $parent[views:TaskSectionView].ShowsHeader}">
+        <Grid Classes="abHoverHost" Background="Transparent" ColumnDefinitions="*,Auto" IsVisible="{Binding $parent[views:TaskSectionView].ShowsHeader}">
             <Button Classes="sectionHeader" Command="{Binding ToggleCommand}" ContextRequested="OnHeaderContextRequested"
                     AutomationProperties.Name="{Binding Title}" ToolTip.Tip="Click to fold or unfold · right-click for Expand all, Collapse all and Pinned open">
                 <StackPanel Classes.quiet="{Binding IsQuiet}" Classes.session="{Binding IsSessionSection}" Orientation="Horizontal" Spacing="6">

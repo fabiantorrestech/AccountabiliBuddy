@@ -270,7 +270,7 @@
                 <!-- The pinned header. -->
                 <Panel DockPanel.Dock="Top" Margin="14,12,10,6">
                     <!-- A bin (and None's list): icon + title (a click folds it), count, ★, then "Newest first" or the grip and "+". -->
-                    <Grid Classes="abHoverHost" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8" IsVisible="{Binding ShowsBinHeader}">
+                    <Grid Classes="abHoverHost" Background="Transparent" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8" IsVisible="{Binding ShowsBinHeader}">
                         <Button x:Name="HeaderButton" Classes="columnHeader" Command="{Binding ToggleCommand}" KeyDown="OnHeaderKeyDown"
                                 ContextRequested="OnHeaderContextRequested" AutomationProperties.Name="{Binding FoldName}" ToolTip.Tip="{Binding HeaderTip}">
                             <StackPanel Orientation="Horizontal" Spacing="8">
