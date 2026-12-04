@@ -71,9 +71,10 @@ public sealed class TaskActionsService
     /// are added anyway (the reason is kept for the review, as "Add anyway" always did). The room check is skipped only for an add that
     /// is recorded as over the limit: with no session running, a task that doesn't fit This session's draft records the reason here
     /// (the session add records it itself when no action is free at all); a reason that is too short adds nothing. Not on the undo
-    /// stack: a place in a session is the session's to take back.
+    /// stack: a place in a session is the session's to take back. <paramref name="jumpTaskId"/> (a single add's new task) makes the one
+    /// "1 task → This session" toast carry that id, so a click on it jumps to the task's row.
     /// </summary>
-    public async Task<TaskMoveOutcome> MoveToSessionAsync(IReadOnlyList<Guid> ids, string? overLimitReason = null)
+    public async Task<TaskMoveOutcome> MoveToSessionAsync(IReadOnlyList<Guid> ids, string? overLimitReason = null, Guid? jumpTaskId = null)
     {
         if (_session is null)
         {
@@ -158,7 +159,7 @@ public sealed class TaskActionsService
 
         if (moved > 0)
         {
-            Announce(moved == 1 ? "1 task → This session" : moved + " tasks → This session", canUndo: false);
+            Announce(moved == 1 ? "1 task → This session" : moved + " tasks → This session", canUndo: false, taskId: moved == 1 ? jumpTaskId : null);
         }
 
         return new TaskMoveOutcome(moved, needsRoom);

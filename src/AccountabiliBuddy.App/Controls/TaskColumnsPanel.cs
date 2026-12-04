@@ -52,6 +52,13 @@ public sealed class TaskColumnsPanel : Panel
     public static readonly StyledProperty<double> SplitProperty =
         AvaloniaProperty.Register<TaskColumnsPanel, double>(nameof(Split), 0.58);
 
+    /// <summary>
+    /// Room kept free at the right when every column is a rail and they sit at the right end: Group by Labels' pager takes the band row's
+    /// right end, so the rails stop where the bands do (the bands then label every rail).
+    /// </summary>
+    public static readonly StyledProperty<double> RightReserveProperty =
+        AvaloniaProperty.Register<TaskColumnsPanel, double>(nameof(RightReserve));
+
     public static readonly StyledProperty<double> RailWidthProperty =
         AvaloniaProperty.Register<TaskColumnsPanel, double>(nameof(RailWidth), 62);
 
@@ -84,10 +91,10 @@ public sealed class TaskColumnsPanel : Panel
     public static readonly DirectProperty<TaskColumnsPanel, IReadOnlyList<int>?> PageSizesProperty =
         AvaloniaProperty.RegisterDirect<TaskColumnsPanel, IReadOnlyList<int>?>(nameof(PageSizes), panel => panel.PageSizes);
 
-    /// <summary>0.1.154: the widths of the page's columns as drawn, left to right (the Labels view's bands span them).</summary>
     public static readonly DirectProperty<TaskColumnsPanel, double> LeadingOffsetProperty =
         AvaloniaProperty.RegisterDirect<TaskColumnsPanel, double>(nameof(LeadingOffset), panel => panel.LeadingOffset);
 
+    /// <summary>0.1.154: the widths of the page's columns as drawn, left to right (the Labels view's bands span them).</summary>
     public static readonly DirectProperty<TaskColumnsPanel, IReadOnlyList<double>> SlotWidthsProperty =
         AvaloniaProperty.RegisterDirect<TaskColumnsPanel, IReadOnlyList<double>>(nameof(SlotWidths), panel => panel.SlotWidths);
 
@@ -101,7 +108,7 @@ public sealed class TaskColumnsPanel : Panel
     {
         AffectsMeasure<TaskColumnsPanel>(
             ViewportWidthProperty, MinColumnWidthProperty, SmallestColumnWidthProperty, SpacingProperty, FirstIndexProperty, MaxPerPageProperty,
-            SplitProperty, RailWidthProperty);
+            SplitProperty, RailWidthProperty, RightReserveProperty);
         AffectsParentMeasure<TaskColumnsPanel>(WeightProperty, IsRailProperty, SplitRoleProperty, SlotProperty);
     }
 
@@ -163,6 +170,12 @@ public sealed class TaskColumnsPanel : Panel
     {
         get => GetValue(SplitProperty);
         set => SetValue(SplitProperty, value);
+    }
+
+    public double RightReserve
+    {
+        get => GetValue(RightReserveProperty);
+        set => SetValue(RightReserveProperty, value);
     }
 
     public double RailWidth
@@ -323,7 +336,7 @@ public sealed class TaskColumnsPanel : Panel
         }
 
         double used = plan.Widths.Sum() + (plan.Widths.Length - 1) * Spacing;
-        return Math.Max(0, room - used);
+        return Math.Max(0, room - RightReserve - used);
     }
 
     // The lead and trail columns side by side, both open (not rails).

@@ -174,7 +174,7 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:LabelBandViewModel">
-                        <Border Classes="labelBand">
+                        <Border Classes="labelBand" ClipToBounds="True">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <mi:MaterialIcon Kind="{Binding Icon}" Width="16" Height="16" Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource Ab.Ink2}" VerticalAlignment="Center"

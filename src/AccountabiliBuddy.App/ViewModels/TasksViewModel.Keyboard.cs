@@ -219,7 +219,8 @@ public sealed partial class TasksViewModel
 
     private bool IsLiveTask(Guid id)
     {
-        return _store is not null && _store.Lists.Tasks.Any(item => item.Id == id && item.Task.IsLive);
+        // A task a running session took has no list copy any more (it is held with the session): it lives in the checklist.
+        return _store is not null && (_store.Lists.Tasks.Any(item => item.Id == id && item.Task.IsLive) || _tasks.IsInChecklist(id));
     }
 
     // The Shelf's columns are not on screen (hidden during a session) or the task's column is on another page of them.
@@ -245,14 +246,19 @@ public sealed partial class TasksViewModel
             return;
         }
 
-        int page = Shelf.Pager.PageOfKey(section.Key);
-        if (page >= 0)
-        {
-            Shelf.Pager.GoToPage(page);
-        }
-
         OpenRequested?.Invoke(this, EventArgs.Empty);
-        FocusRowRequested?.Invoke(this, row.Key);
+        // An unfolded rail changes how the columns split into pages only at the next layout pass: the page is turned (and the row asked for)
+        // after it, from the pager's page sizes as the panel then measured them.
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            int page = Shelf.Pager.PageOfKey(section.Key);
+            if (page >= 0)
+            {
+                Shelf.Pager.GoToPage(page);
+            }
+
+            FocusRowRequested?.Invoke(this, row.Key);
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     // The Shelf shows (hidden during a session: Ctrl+G shows it, as Show the Shelf does), and the section is unfolded.
