@@ -410,6 +410,14 @@ public sealed partial class AddBoxViewModel : ObservableObject
         FocusRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>The box's x: the text, the chips and a picked bin all go in one reset, and the box keeps the keyboard.</summary>
+    [RelayCommand]
+    private void ClearAll()
+    {
+        Reset();
+        FocusRequested?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>Opens the box and gives it the keyboard (Ctrl+J, the jot's pill, a Shelf bin's "+").</summary>
     [RelayCommand]
     public void Open()

@@ -212,7 +212,11 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <TextBox x:Name="Box" Classes="addEntry" Classes.leftover="{Binding IsLeftover}" Text="{Binding Text}"
-                             PlaceholderText="Add a task" AutomationProperties.Name="Add a task" />
+                             PlaceholderText="Add a task" AutomationProperties.Name="Add a task">
+                        <TextBox.InnerRightContent>
+                            <controls:ClearTextButton Tip="Clear" ShowsAlso="{Binding HasChips}" Command="{Binding ClearAllCommand}" />
+                        </TextBox.InnerRightContent>
+                    </TextBox>
                     <Panel VerticalAlignment="Center">
                         <!-- The keys hint, right-aligned before Details, only while adding (5.40). -->
                         <TextBlock Text="@ label · # tag · Ctrl+Enter details" FontSize="12" Foreground="{DynamicResource Ab.Muted2}"
