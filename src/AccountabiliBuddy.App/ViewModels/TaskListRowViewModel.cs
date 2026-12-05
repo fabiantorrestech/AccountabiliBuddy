@@ -75,8 +75,14 @@ public sealed partial class TaskListRowViewModel : ObservableObject, ITaskMenuSo
     /// <summary>This session's own number (shown whatever "Number the tasks" says).</summary>
     public bool HasOwnNumber => Number > 0;
 
-    /// <summary>A place in a list (shown while "Number the tasks" is on).</summary>
-    public bool HasPosition => Position > 0;
+    /// <summary>
+    /// A place in a list (shown while "Number the tasks" is on). Not on a This session task whose places are its focused steps (AB fixes
+    /// #50): its step lines carry the numbers, so a list place of its own would read as one more.
+    /// </summary>
+    public bool HasPosition => Position > 0 && !PlacesAreSteps;
+
+    /// <summary>A This session task with no number of its own whose focused steps under it hold its places.</summary>
+    public bool PlacesAreSteps => Number == 0 && StepLines.Any(line => line.IsNumbered);
 
     /// <summary>The number left of the check box: This session's own number, else the row's place in its list.</summary>
     public int ShownNumber => Number > 0 ? Number : Position;

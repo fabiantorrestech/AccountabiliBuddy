@@ -504,6 +504,15 @@
             <Setter Property="VerticalAlignment" Value="Top" />
             <Setter Property="Margin" Value="0,2,0,0" />
         </Style>
+        <!-- A This session task whose focused steps are listed under it (AB fixes #50): its box, Now and time stay on the title's line. -->
+        <Style Selector="Grid.rowGrid.stepsOpen > StackPanel.leadCell">
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="10,1,0,0" />
+        </Style>
+        <Style Selector="Grid.rowGrid.stepsOpen > StackPanel.rowEnd">
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
         <Style Selector="Grid.rowGrid.nowOpen Border.letterChip">
             <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
         </Style>
@@ -596,7 +605,7 @@
                     AutomationProperties.Name="{Binding Title}">
                 <Panel>
                 <Border Classes="focusRing" />
-                <Grid Classes="rowGrid" Classes.nowOpen="{Binding HasNowSteps}" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,4,0">
+                <Grid Classes="rowGrid" Classes.nowOpen="{Binding HasNowSteps}" Classes.stepsOpen="{Binding PlacesAreSteps}" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,4,0">
                     <StackPanel Grid.Column="0" Classes="leadCell" Orientation="Horizontal" Spacing="6" MinWidth="22">
                         <!-- Label dot "By the check box" (Tasks redesign 3.76): the 8 px dot left of the check box, in a Shelf column and on Today;
                              a column also keeps it for "Pill before". "Under the task" puts the dot on the sub-line instead. -->
@@ -625,6 +634,8 @@
                                 </MultiBinding>
                             </TextBlock.IsVisible>
                         </TextBlock>
+                        <!-- A task whose focused steps hold its places has no number: its box keeps the numbered rows' line (AB fixes #50). -->
+                        <Border Width="{Binding NumberWidth}" IsVisible="{Binding PlacesAreSteps}" />
                         <CheckBox IsChecked="{Binding ShowsTicked, Mode=OneWay}" Command="{Binding ToggleCommand}" IsVisible="{Binding ShowsDoneTick}"
                                   MinWidth="0" Padding="0" VerticalAlignment="Center" AutomationProperties.Name="{Binding MarkDoneName}"
                                   ToolTip.Tip="Finish (untick to open it again)" />
