@@ -456,6 +456,7 @@ public sealed class SessionController : IDisposable
         DateTimeOffset now = Now;
         long elapsed = _elapsedMilliseconds?.Invoke() ?? 0;
         TimeSpan sinceLastTick = _elapsedMilliseconds is null ? now - _lastTickAt : TimeSpan.FromMilliseconds(elapsed - _lastTickElapsed);
+        MoveOnByClockStep(now - _lastTickAt - sinceLastTick);
         if (State.IsRealSession && sinceLastTick >= SessionGapPolicy.ShortGap)
         {
             HandleGap(now - sinceLastTick, null);
@@ -469,5 +470,25 @@ public sealed class SessionController : IDisposable
         _lastTickAt = now;
         _lastTickElapsed = elapsed;
         Ticked?.Invoke(this, EventArgs.Empty);
+    }
+
+    // A forward step of the trusted time between ticks (a network-time correction) is never time off and never shortens the
+    // running session: it moves on by the step, with no record or notice. Small steps and backward steps are left alone.
+    private void MoveOnByClockStep(TimeSpan step)
+    {
+        if (!State.IsRealSession || step <= TrustedClock.JumpTolerance)
+        {
+            return;
+        }
+
+        IsResuming = true;
+        try
+        {
+            _engine.MoveOnBy(step);
+        }
+        finally
+        {
+            IsResuming = false;
+        }
     }
 }
