@@ -501,6 +501,15 @@ class CompanionApp : Application() {
     @Volatile
     var essentialsOnScreen: Boolean = false
 
+    /**
+     * How many "Need it for work" / "Need my phone" choosers are started (each adds one in onStart and takes it off in onStop,
+     * so one closing after the next came up never clears the other). Main thread only.
+     */
+    var chooserScreensStarted: Int = 0
+
+    /** True while a "Need it for work" or "Need my phone" chooser is showing (the Essentials return watch never covers it). */
+    val chooserOnScreen: Boolean get() = chooserScreensStarted > 0
+
     /** True while the "Phone down" screen is in front (it is not an app in use, and no other full-screen card opens over it). */
     @Volatile
     var phoneDownOnScreen: Boolean = false

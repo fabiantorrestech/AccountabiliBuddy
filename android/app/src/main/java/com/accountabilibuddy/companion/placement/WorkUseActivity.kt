@@ -32,4 +32,16 @@ class WorkUseActivity : ComponentActivity() {
             }
         }
     }
+
+    // The Essentials return watch never covers this chooser while it shows.
+    override fun onStart() {
+        super.onStart()
+        (application as CompanionApp).chooserScreensStarted++
+    }
+
+    override fun onStop() {
+        val app = application as CompanionApp
+        app.chooserScreensStarted = (app.chooserScreensStarted - 1).coerceAtLeast(0)
+        super.onStop()
+    }
 }

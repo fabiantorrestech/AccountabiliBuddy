@@ -16,6 +16,13 @@ class NightHandoverReceiver : BroadcastReceiver() {
             NightHandover.ACTION_CANCEL -> NightHandover.cancel(context)
             else -> return
         }
-        CoroutineScope(Dispatchers.Default).launch { runCatching { Refresher.refresh(context) } }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                runCatching { Refresher.refresh(context) }
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

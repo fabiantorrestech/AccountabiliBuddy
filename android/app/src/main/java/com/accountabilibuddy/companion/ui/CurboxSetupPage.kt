@@ -4,6 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -17,7 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.accountabilibuddy.companion.blocks.BlockGuard
 import com.accountabilibuddy.companion.curbox.CurboxClient
@@ -134,8 +140,17 @@ private fun label(group: CurboxFocusGroup) = if (group.exitable) "${group.name} 
 
 @Composable
 private fun CheckLine(text: String, ok: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(if (ok) "✓" else "○", color = if (ok) Ab.colors.met else Ab.colors.muted, fontWeight = FontWeight.Bold)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { stateDescription = if (ok) "Done" else "Not done" },
+    ) {
+        // The icon's shape and colour show the state; TalkBack gets it as words on the row.
+        Icon(
+            if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = if (ok) Ab.colors.met else Ab.colors.muted,
+            modifier = Modifier.size(18.dp),
+        )
         Text("  $text", style = Ab.type.bodyMedium, color = Ab.colors.ink)
     }
 }
