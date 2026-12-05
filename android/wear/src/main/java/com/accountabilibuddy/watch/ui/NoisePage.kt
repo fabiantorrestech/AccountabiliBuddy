@@ -32,7 +32,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import com.accountabilibuddy.watch.R
+import androidx.compose.ui.res.painterResource
 import androidx.wear.compose.material3.Text
 import com.accountabilibuddy.shared.NoiseRemote
 import com.accountabilibuddy.watch.link.NoiseLink
@@ -103,10 +108,14 @@ fun NoisePage(isCurrent: Boolean) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (pcs.isEmpty()) 6.dp else 3.dp)) {
             if (pcs.isNotEmpty() && target != null) {
                 // Tap to switch device.
-                Text(
-                    "⇄ ${target.deviceName}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF99F6E4),
-                    modifier = Modifier.clickable { pickNext() }.padding(horizontal = 28.dp, vertical = 2.dp),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Switch device", role = Role.Button) { pickNext() }
+                        .padding(horizontal = 28.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_swap_horiz), contentDescription = "Switch device", modifier = Modifier.size(16.dp), tint = Color(0xFF99F6E4))
+                    Text(target.deviceName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF99F6E4))
+                }
             }
             when {
                 target == null -> Text("Open the phone app once to control its noise player", fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
@@ -122,11 +131,12 @@ fun NoisePage(isCurrent: Boolean) {
                         modifier = Modifier.padding(horizontal = 28.dp),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.PREVIOUS)) }) { Text("⏮", fontSize = 18.sp) }
+                        IconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.PREVIOUS)) }) { Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = "Previous noise", modifier = Modifier.size(24.dp)) }
                         FilledIconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.TOGGLE)) }, modifier = Modifier.size(56.dp)) {
-                            Text(if (target.playing) "⏸" else "▶", fontSize = 22.sp)
+                            if (target.playing) Icon(painterResource(R.drawable.ic_pause), contentDescription = "Pause noise", modifier = Modifier.size(28.dp))
+                            else Icon(painterResource(R.drawable.ic_play_arrow), contentDescription = "Play noise", modifier = Modifier.size(28.dp))
                         }
-                        IconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.NEXT)) }) { Text("⏭", fontSize = 18.sp) }
+                        IconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.NEXT)) }) { Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Next noise", modifier = Modifier.size(24.dp)) }
                     }
                     Text(
                         target.status ?: "Crown: volume", fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,

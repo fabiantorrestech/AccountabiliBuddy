@@ -25,7 +25,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
+import com.accountabilibuddy.watch.R
+import androidx.compose.ui.res.painterResource
 import androidx.wear.compose.material3.Text
 import com.accountabilibuddy.shared.LunchRemote
 import com.accountabilibuddy.shared.WatchLunch
@@ -95,7 +98,7 @@ fun LunchPage(lunch: WatchLunch, now: State<Instant>, zone: ZoneId) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { send(LunchRemote.BACK) }) { Text("I'm back", fontSize = 13.sp) }
-                        IconButton(onClick = { asking = true }, modifier = Modifier.size(40.dp)) { Text("✕", fontSize = 14.sp) }
+                        IconButton(onClick = { asking = true }, modifier = Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_close), contentDescription = "End lunch", modifier = Modifier.size(24.dp)) }
                     }
                 }
                 done -> {

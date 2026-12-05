@@ -36,7 +36,10 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
+import com.accountabilibuddy.watch.R
+import androidx.compose.ui.res.painterResource
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
 import com.accountabilibuddy.shared.WatchText
@@ -139,10 +142,13 @@ private fun TimerRow(timer: WatchTimer, now: State<Instant>, onPauseResume: () -
             Text(if (timer.isPaused) "Paused · ${TimerText.length(timer.length)}" else TimerText.length(timer.length), fontSize = 10.sp, color = Color(0x99FFFFFF))
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (!done) {
-                    IconButton(onClick = onPauseResume, modifier = Modifier.size(32.dp)) { Text(if (timer.isPaused) "▶" else "⏸", fontSize = 13.sp) }
+                    IconButton(onClick = onPauseResume, modifier = Modifier.size(32.dp)) {
+                        if (timer.isPaused) Icon(painterResource(R.drawable.ic_play_arrow), contentDescription = "Resume timer", modifier = Modifier.size(20.dp))
+                        else Icon(painterResource(R.drawable.ic_pause), contentDescription = "Pause timer", modifier = Modifier.size(20.dp))
+                    }
                 }
                 IconButton(onClick = onPlusMinute, modifier = Modifier.size(32.dp)) { Text("+1", fontSize = 12.sp) }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) { Text("✕", fontSize = 13.sp) }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove timer", modifier = Modifier.size(20.dp)) }
             }
         }
     }
@@ -187,13 +193,13 @@ private fun CustomLength(isCurrent: Boolean, onStart: (Int) -> Unit, onCancel: (
     ) {
         Text("Custom timer", fontSize = 13.sp, color = Color(TIMER_COLOR))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { minutes = (minutes - 1).coerceAtLeast(1) }, modifier = Modifier.size(40.dp)) { Text("−", fontSize = 18.sp) }
+            IconButton(onClick = { minutes = (minutes - 1).coerceAtLeast(1) }, modifier = Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_remove), contentDescription = "Decrease minutes", modifier = Modifier.size(24.dp)) }
             Text(WatchText.duration(minutes), fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             IconButton(onClick = { minutes = (minutes + 1).coerceAtMost(MAX_MINUTES) }, modifier = Modifier.size(40.dp)) { Text("+", fontSize = 18.sp) }
         }
         Text("Crown: minutes", fontSize = 10.sp, color = Color(0x99FFFFFF))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) { Text("✕", fontSize = 14.sp) }
+            IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Cancel", modifier = Modifier.size(24.dp)) }
             Button(onClick = { onStart(minutes) }) { Text("Start", fontSize = 13.sp) }
         }
     }
