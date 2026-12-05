@@ -136,6 +136,7 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
     private async Task RefreshDevicesAsync()
     {
         IReadOnlyList<BluetoothAudioDevice> paired = await _service.ListBluetoothAsync();
+        CommitNicknames();
         IReadOnlyList<BluetoothAudioDevice> chosen = _service.Current.Devices;
         List<BluetoothAudioDevice> all = [.. paired, .. chosen.Where(device => paired.All(other => other.Id != device.Id))];
         _loading = true;
@@ -164,6 +165,15 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         if (Bluetooth)
         {
             _ = RefreshDevicesAsync();
+        }
+    }
+
+    // A name typed in the last half second is saved before its box goes (the debounce would commit to a detached object).
+    private void CommitNicknames()
+    {
+        foreach (HeadphoneChoiceViewModel device in Devices.ToList())
+        {
+            device.CommitNickname();
         }
     }
 

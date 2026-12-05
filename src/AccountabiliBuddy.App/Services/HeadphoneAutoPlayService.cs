@@ -56,9 +56,9 @@ public sealed class HeadphoneAutoPlayService : IDisposable
 
     /// <summary>
     /// ADR 96: true when another device already plays on these multipoint headphones and keeps them (<see cref="HeadphoneTakeover"/>), so
-    /// auto-play skips. Set by the app.
+    /// auto-play skips. Takes the connecting Bluetooth headphones' address (null for wired). Set by the app.
     /// </summary>
-    public Func<bool>? OthersHaveThem { get; set; }
+    public Func<string?, bool>? OthersHaveThem { get; set; }
 
     /// <summary>The plan's categories, for the settings picker.</summary>
     public IReadOnlyList<DayCategory> PlanCategories => (PlanProvider?.Invoke() ?? DayPlan.Default).Categories;
@@ -88,6 +88,29 @@ public sealed class HeadphoneAutoPlayService : IDisposable
         }
 
         WatchIfOn();
+    }
+
+    /// <summary>
+    /// "Say the headphones' name first" is on in this mode's copy or the other mode's (ADR 69), for the setup entry: a mode switch
+    /// doesn't make it pending again. The other copy is read from the store (a copy not made yet counts as off).
+    /// </summary>
+    public bool AnnouncesNameInEitherMode()
+    {
+        if (Current.AnnounceName || Modes is null)
+        {
+            return Current.AnnounceName;
+        }
+
+        GuidanceMode other = Modes.Mode == GuidanceMode.Companion ? GuidanceMode.Guarding : GuidanceMode.Companion;
+        string key = ModeSettings.KeyFor(DocumentKey, other);
+        try
+        {
+            return Task.Run(() => _store.LoadAsync<HeadphoneSettings>(key)).GetAwaiter().GetResult()?.AnnounceName == true;
+        }
+        catch (Exception ex) when (ex is SqliteException or System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     public async Task SaveAsync(HeadphoneSettings settings)
@@ -142,26 +165,7 @@ public sealed class HeadphoneAutoPlayService : IDisposable
 
         if (change.Connected)
         {
-            if (!SchedulePermitsNow())
-            {
-                return;
-            }
-
-            await Task.Delay(SettleDelay);
-            // Checked once settled, so a file that came meanwhile counts (ADR 96).
-            if (OthersHaveThem?.Invoke() == true)
-            {
-                return;
-            }
-
-            if (Current.AnnounceName && !_noise.IsPlaying && _noise.HasFiles)
-            {
-                await AnnounceThenPlayAsync(change);
-                return;
-            }
-
-            // The noise player's headphone lock still applies inside PlayNow.
-            _noise.PlayNow();
+            await ConnectedAsync(change);
         }
         else
         {
@@ -175,23 +179,66 @@ public sealed class HeadphoneAutoPlayService : IDisposable
         }
     }
 
-    // "Say the headphones' name first": once Windows' sound goes to them, says "Noise on <name>" (at most SpeechTimeout), then plays
+    // Auto-play on connect. Registered before the settle wait, so headphones that go meanwhile cancel it (the noise never starts after).
+    // With "Say the headphones' name first": once Windows' sound goes to them, says "Noise on <name>" (at most SpeechTimeout), then plays
     // unless they went, another device took them (ADR 96) or the schedule ended meanwhile. When the sound never reaches them, nothing is
     // said and the noise player decides as before (its lock refuses without headphones).
-    private async Task AnnounceThenPlayAsync(HeadphoneEvent change)
+    private async Task ConnectedAsync(HeadphoneEvent change)
     {
+        if (!SchedulePermitsNow())
+        {
+            return;
+        }
+
         string key = KeyOf(change);
         if (_announcing.Remove(key, out CancellationTokenSource? older))
         {
             older.Cancel();
         }
 
-        var announcing = new CancellationTokenSource();
-        _announcing[key] = announcing;
-        CancellationToken gone = announcing.Token;
+        var connecting = new CancellationTokenSource();
+        _announcing[key] = connecting;
+        CancellationToken gone = connecting.Token;
         try
         {
-            if (await WaitForRouteAsync(change, gone))
+            await Task.Delay(SettleDelay);
+            // Checked once settled, so a file that came meanwhile counts (ADR 96).
+            if (gone.IsCancellationRequested || OthersHave(change))
+            {
+                return;
+            }
+
+            if (Current.AnnounceName && !_noise.IsPlaying && _noise.HasFiles)
+            {
+                await SayNameAsync(change, gone);
+                if (gone.IsCancellationRequested || OthersHave(change) || !SchedulePermitsNow())
+                {
+                    return;
+                }
+            }
+
+            // The noise player's headphone lock still applies inside PlayNow.
+            _noise.PlayNow();
+        }
+        finally
+        {
+            // Each connect disposes its own source (cancelling one elsewhere never disposes it).
+            if (_announcing.TryGetValue(key, out CancellationTokenSource? current) && ReferenceEquals(current, connecting))
+            {
+                _announcing.Remove(key);
+            }
+
+            connecting.Dispose();
+        }
+    }
+
+    // Says "Noise on <name>" once the sound reaches the headphones, unless another device keeps them by then (the route can lag the
+    // claim after a Bluetooth blip, so it is asked again here).
+    private async Task SayNameAsync(HeadphoneEvent change, CancellationToken gone)
+    {
+        try
+        {
+            if (await WaitForRouteAsync(change, gone) && !OthersHave(change))
             {
                 using var said = CancellationTokenSource.CreateLinkedTokenSource(gone);
                 said.CancelAfter(SpeechTimeout);
@@ -200,26 +247,11 @@ public sealed class HeadphoneAutoPlayService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            // Went while waiting.
+            // Went while waiting, or the name took too long.
         }
-        finally
-        {
-            if (_announcing.TryGetValue(key, out CancellationTokenSource? current) && ReferenceEquals(current, announcing))
-            {
-                _announcing.Remove(key);
-            }
-        }
-
-        // Each announcement disposes its own source (cancelling one elsewhere never disposes it).
-        bool wentAway = announcing.IsCancellationRequested;
-        announcing.Dispose();
-        if (wentAway || OthersHaveThem?.Invoke() == true || !SchedulePermitsNow())
-        {
-            return;
-        }
-
-        _noise.PlayNow();
     }
+
+    private bool OthersHave(HeadphoneEvent change) => OthersHaveThem?.Invoke(change.IsBluetooth ? change.Address : null) == true;
 
     // True once Windows' default output is headphones (for Bluetooth, these ones when Windows gives both addresses); false after RouteWait.
     private async Task<bool> WaitForRouteAsync(HeadphoneEvent change, CancellationToken gone)

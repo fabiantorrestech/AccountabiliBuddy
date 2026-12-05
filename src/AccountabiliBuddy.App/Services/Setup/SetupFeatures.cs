@@ -38,7 +38,7 @@ public static class SetupFeatures
             "Say the headphones' name before the noise starts",
             "When your focus headphones connect, the PC can say \"Noise on Pixel Buds\" in them before the noise starts, with a voice installed on this PC.",
             IsRelevant: () => headphones is { Current.IsOn: true },
-            IsSetUp: () => headphones is null || headphones.Current.AnnounceName,
+            IsSetUp: () => headphones is null || headphones.AnnouncesNameInEitherMode(),
             Step: ViewModels.AssistantStep.HeadphoneName),
         // ADR 94: come-backs and session notes are To sort tasks (notes are converted by themselves, nothing to do). Only with the task list in
         // use; Got it marks the page dealt with on this PC (setup.features), so it is never set up otherwise.

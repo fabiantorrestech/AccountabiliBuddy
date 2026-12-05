@@ -81,10 +81,14 @@ public sealed class HeadphoneTakeover : IDisposable
     /// <summary>Starts watching if this PC is in a sync group (otherwise once it joins one).</summary>
     public void Start() => WatchIfInGroup();
 
-    /// <summary>True when another device plays on the headphones of this PC's claim and keeps them by the rule: auto-play skips.</summary>
-    public bool OthersHaveThem()
+    /// <summary>
+    /// True when another device plays on these headphones and keeps them by the rule: auto-play skips. With the connecting headphones'
+    /// Bluetooth <paramref name="address"/> the claim is built from when this PC took them, whatever Windows' default output is yet
+    /// (after a Bluetooth blip the default output can lag behind); without it, this PC's <see cref="Claim"/>.
+    /// </summary>
+    public bool OthersHaveThem(string? address)
     {
-        SyncHeadphone? own = Claim;
+        SyncHeadphone? own = address is not null && _taken.TryGetValue(address, out DateTimeOffset at) ? ClaimFor(address, at) : Claim;
         return own is not null && HeadphoneHandover.Beaten(_identity.DeviceId, own, OtherFiles(), _time.GetUtcNow());
     }
 
@@ -276,13 +280,18 @@ public sealed class HeadphoneTakeover : IDisposable
     // The default output's headphones, if this PC knows when it took them, hashed with the group's key (ADR 96).
     private SyncHeadphone? WorkOutClaim()
     {
-        SyncKey? key = _identity.Key;
-        if (key is null || _defaultAddress is not string address || !_taken.TryGetValue(address, out DateTimeOffset at))
+        if (_defaultAddress is not string address || !_taken.TryGetValue(address, out DateTimeOffset at))
         {
             return null;
         }
 
-        return SyncHeadphoneId.Of(key.Key, address) is string id ? new SyncHeadphone(id, at) : null;
+        return ClaimFor(address, at);
+    }
+
+    private SyncHeadphone? ClaimFor(string address, DateTimeOffset at)
+    {
+        SyncKey? key = _identity.Key;
+        return key is not null && SyncHeadphoneId.Of(key.Key, address) is string id ? new SyncHeadphone(id, at) : null;
     }
 
     // Only while playing: a newer claim elsewhere pauses this PC; an older one playing elsewhere is asked to pause.
