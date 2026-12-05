@@ -469,14 +469,18 @@ private fun MoveButtons(onMove: (Int) -> Unit) {
     IconButton(onClick = { onMove(1) }) { Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", tint = Color.White) }
 }
 
-// The time left: the emergency time, else the night's wake time (bedtime list), else the session on another device
-// (from its sync file), else the phone's test session, else nothing.
+// The time left: the emergency time, else the night's wake time (bedtime list), else the phone's own session (first, as
+// EssentialsLaunch.runningSessionStart puts it), else the session on another device (from its sync file), else the phone's
+// test session, else nothing.
 private fun timeLeft(app: CompanionApp, kind: EssentialsKind, now: Instant): String? {
     app.emergency.active(now)?.let { return "Phone time · ${minutes(Duration.between(now, it.end))} left" }
     if (kind == EssentialsKind.Bedtime) {
         val night = BedtimeNight.current(app) ?: return null
         val wake = night.end.atZone(java.time.ZoneId.systemDefault()).toInstant()
         return "Up at ${night.end.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))} · ${minutes(Duration.between(now, wake))}"
+    }
+    EssentialsLaunch.ownSessionStart(app, now)?.let { (_, end) ->
+        return end?.let { "Focus · ${minutes(Duration.between(now, it))} left" } ?: "Session running"
     }
     val running = app.sync.received.value
         .filter { it.file.device.kind == com.accountabilibuddy.shared.sync.SyncDeviceCard.KIND_PC }
