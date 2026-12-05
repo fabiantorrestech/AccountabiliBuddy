@@ -135,7 +135,7 @@ class SmartBedtimeService(private val app: CompanionApp) {
         fun level(kind: NightKind) = shares[kind]?.let { share ->
             com.accountabilibuddy.shared.sync.SyncSmartLevel(
                 share.levelMinutes, share.summary.nights, share.summary.latencyMinutes,
-                share.summary.averageAsleep?.let { "%02d:%02d".format(it.hour, it.minute) }, share.summary.averageSleptMinutes,
+                share.summary.averageAsleep?.let { String.format(java.util.Locale.ROOT, "%02d:%02d", it.hour, it.minute) }, share.summary.averageSleptMinutes,
                 share.summary.madeThisWeek, share.summary.askedThisWeek,
             )
         }

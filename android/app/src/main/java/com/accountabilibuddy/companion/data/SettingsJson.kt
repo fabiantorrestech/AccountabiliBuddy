@@ -179,5 +179,5 @@ object SettingsJson {
         }
     }
 
-    private fun time(value: LocalTime): String = "%02d:%02d:%02d".format(value.hour, value.minute, value.second)
+    private fun time(value: LocalTime): String = String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", value.hour, value.minute, value.second)
 }
