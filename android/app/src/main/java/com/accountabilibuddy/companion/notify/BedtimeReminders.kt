@@ -105,12 +105,12 @@ object BedtimeReminders {
         val prefs = prefs(context, tonight?.night)
         val fired = prefs.getStringSet(KEY_FIRED, emptySet()).orEmpty().toMutableSet()
         val nowInstant = now.atZone(ZoneId.systemDefault()).toInstant()
-        val pastBedtime = tonight != null && !now.isBefore(tonight.bedtime)
         val snoozes = snoozes(context)
         snoozes.filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.forEach { (number, at) ->
             clearSnooze(context, number)
-            // Past bedtime a snooze rings only on time (within the grace), as the due reminders below: one that ended long ago stays quiet.
-            if (paused || (pastBedtime && at.isBefore(nowInstant.minus(BedtimeReminderTimes.GRACE)))) return@forEach
+            // A snooze rings only on time (within the grace), as the due reminders below: one that ended long ago (the phone was off)
+            // stays quiet, before bedtime as after it.
+            if (paused || at.isBefore(nowInstant.minus(BedtimeReminderTimes.GRACE))) return@forEach
             tonight?.due?.firstOrNull { it.number == number }?.let { show(context, clock, tonight, it, now) }
         }
         tonight?.due?.filter { it.number.toString() !in fired && !it.at.isAfter(now.plusSeconds(5)) && it.at.isAfter(now.minus(BedtimeReminderTimes.GRACE)) }
