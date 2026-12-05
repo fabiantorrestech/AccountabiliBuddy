@@ -54,6 +54,8 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Button.labelPager">
             <Setter Property="Transitions">
                 <Transitions>
                     <DoubleTransition Property="Width" Duration="0:0:0.15" />

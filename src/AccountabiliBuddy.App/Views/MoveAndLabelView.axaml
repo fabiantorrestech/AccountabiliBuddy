@@ -23,6 +23,8 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line2}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BoxShadow" Value="{DynamicResource Ab.DialogShadow}" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.mlFrame">
             <Setter Property="Transitions">
                 <Transitions>
                     <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
@@ -118,6 +120,8 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.mlRow">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.15" />
@@ -212,6 +216,8 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
             <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.mlChange">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.2" />
@@ -248,8 +254,17 @@
         <Style Selector="Border.mlChange.lit mi|MaterialIcon.mlChangeArrow">
             <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
         </Style>
+        <Style Selector=":is(Window).motionOn Grid.mlChoices">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                </Transitions>
+            </Setter>
+        </Style>
         <Style Selector="mi|MaterialIcon.mlChevron">
             <Setter Property="RenderTransform" Value="rotate(0deg)" />
+        </Style>
+        <Style Selector=":is(Window).motionOn mi|MaterialIcon.mlChevron">
             <Setter Property="Transitions">
                 <Transitions>
                     <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2" />
@@ -631,12 +646,7 @@
                     </Border>
 
                     <!-- ============ Right: the choices ============ -->
-                    <Grid Grid.Column="1" RowDefinitions="Auto,*" Opacity="{Binding ChoicesOpacity}">
-                        <Grid.Transitions>
-                            <Transitions>
-                                <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
-                            </Transitions>
-                        </Grid.Transitions>
+                    <Grid Classes="mlChoices" Grid.Column="1" RowDefinitions="Auto,*" Opacity="{Binding ChoicesOpacity}">
 
                         <!-- (1) What will change (8c.31-8c.40). -->
                         <Border Classes="mlChange" Classes.lit="{Binding IsChangeLit}" Margin="16,10,16,0">

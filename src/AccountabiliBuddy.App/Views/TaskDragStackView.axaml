@@ -15,6 +15,9 @@
         <Style Selector="Panel.stack">
             <Setter Property="RenderTransformOrigin" Value="0%,0%" />
             <Setter Property="RenderTransform" Value="scale(1)" />
+        </Style>
+        <!-- Only with Animations on: the view sits in the overlay layer, so it carries its own dsMotion class (code-behind), not the window's. -->
+        <Style Selector=":is(UserControl).dsMotion Panel.stack">
             <Setter Property="Transitions">
                 <Transitions>
                     <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" />

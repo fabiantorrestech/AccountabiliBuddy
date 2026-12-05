@@ -135,6 +135,15 @@
             <Setter Property="CornerRadius" Value="12" />
         </Style>
         <!-- A label row: 30 high, 13 px; the picked fill and border sit on the inner frame (so the row never shifts), hover under it. -->
+        <!-- Only with Animations on: the picker opens in a popover (not under the window's .motionOn), so it carries its own lpMotion class (code-behind). -->
+        <Style Selector=":is(UserControl).lpMotion Border.lpFace">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
         <Style Selector="Button.lpLabel">
             <!-- The app's focus ring (Ab.FocusRing on the presenter) only, not Fluent's adorner. -->
             <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -249,14 +258,8 @@
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate x:DataType="vm:LabelPickerItemViewModel">
                                                         <Button Classes="lpLabel" Command="{Binding PickCommand}" AutomationProperties.Name="{Binding FullName}">
-                                                            <Border MinHeight="30" Padding="10,0" CornerRadius="8" BorderThickness="1"
+                                                            <Border Classes="lpFace" MinHeight="30" Padding="10,0" CornerRadius="8" BorderThickness="1"
                                                                     Background="{Binding Fill}" BorderBrush="{Binding Line}">
-                                                                <Border.Transitions>
-                                                                    <Transitions>
-                                                                        <BrushTransition Property="Background" Duration="0:0:0.15" />
-                                                                        <BrushTransition Property="BorderBrush" Duration="0:0:0.15" />
-                                                                    </Transitions>
-                                                                </Border.Transitions>
                                                                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
                                                                     <Ellipse Width="9" Height="9" Fill="{Binding Dot}" VerticalAlignment="Center" />
                                                                     <TextBlock Grid.Column="1" Text="{Binding ShortName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />

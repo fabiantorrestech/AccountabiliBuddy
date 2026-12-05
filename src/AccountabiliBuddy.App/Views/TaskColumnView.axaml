@@ -182,6 +182,8 @@
              dashed AccentRing one (Rectangle.stackLine over it) and it fills with Accent 5%; the one under the stack gets an Accent edge with a
              1 px Accent line inside it (the 2 px solid stroke) and Accent 16%; changes over 0.15 s. -->
         <Style Selector="Border.taskColumn">
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.taskColumn">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.15" />

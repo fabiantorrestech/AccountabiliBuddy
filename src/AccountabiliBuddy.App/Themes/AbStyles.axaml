@@ -767,6 +767,9 @@
          selectors say so, so not every control of the window is matched against them (see abHoverHost above). -->
     <Style Selector=":is(Button).idleFade">
         <Setter Property="Opacity" Value="{DynamicResource Ab.IdleFadeIcon}" />
+    </Style>
+    <!-- The fades run only with Animations on (.motionOn on the main window); Off shows the change at once. -->
+    <Style Selector=":is(Window).motionOn :is(Button).idleFade">
         <Setter Property="Transitions">
             <Transitions>
                 <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
@@ -778,6 +781,8 @@
     </Style>
     <Style Selector=":is(Button).idleFade.fadeLabel">
         <Setter Property="Opacity" Value="{DynamicResource Ab.IdleFadeChip}" />
+    </Style>
+    <Style Selector=":is(Window).motionOn :is(Button).idleFade.fadeLabel">
         <Setter Property="Transitions">
             <Transitions>
                 <DoubleTransition Property="Opacity" Duration="0:0:0.28" />
