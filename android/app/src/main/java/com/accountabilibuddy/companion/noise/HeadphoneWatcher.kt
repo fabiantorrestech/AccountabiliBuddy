@@ -60,15 +60,14 @@ class HeadphoneWatcher(
     // "Say the headphones' name first": only when the noise would really start, and never when another device keeps them (ADR 96).
     private fun playOrAnnounce(device: AudioDeviceInfo) {
         val settings = store.settings.value
-        val state = player.state.value
-        if (!settings.announceName || state.playing || !state.hasFolder || player.lockedOut()) {
+        if (!settings.announceName || player.state.value.playing || !player.canStart()) {
             player.play()
             return
         }
 
         announcer.announce(device, spokenName(device, settings)) {
-            // Still here and still this phone's after the announcement.
-            if (device.id in started && !othersHaveThem()) player.play()
+            // Still here, still this phone's and still inside the schedule after the announcement.
+            if (device.id in started && !othersHaveThem() && schedulePermits()) player.play()
         }
     }
 

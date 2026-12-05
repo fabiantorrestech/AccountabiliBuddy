@@ -188,7 +188,7 @@ class PhoneModeSettings(private val app: CompanionApp) {
             endMinute = json["endMinute"]!!.jsonPrimitive.int,
             // Absent in a copy kept before item 40: off, no nicknames.
             announceName = json["announceName"]?.jsonPrimitive?.boolean ?: false,
-            nicknames = json["nicknames"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty(),
+            nicknames = json["nicknames"]?.jsonObject?.entries?.associate { (address, nickname) -> address.uppercase() to nickname.jsonPrimitive.content }.orEmpty(),
         )
     }.getOrNull()
 

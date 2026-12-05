@@ -38,10 +38,11 @@ data class HeadphoneSettings(
     fun spokenName(device: ChosenHeadphones): String =
         nicknames[device.address.uppercase()]?.trim().orEmpty().ifEmpty { device.name }
 
-    /** [nickname] for [device]; blank removes it. */
+    /** [nickname] (trimmed) for [device]; blank removes it. */
     fun withNickname(device: ChosenHeadphones, nickname: String): HeadphoneSettings {
         val key = device.address.uppercase()
-        return copy(nicknames = if (nickname.isBlank()) nicknames - key else nicknames + (key to nickname))
+        val trimmed = nickname.trim()
+        return copy(nicknames = if (trimmed.isEmpty()) nicknames - key else nicknames + (key to trimmed))
     }
 }
 

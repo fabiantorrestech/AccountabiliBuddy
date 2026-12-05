@@ -147,13 +147,17 @@ class HeadphoneAnnouncer(context: Context) {
         private const val ROUTE_WAIT_MILLIS = 3_000L
         private const val INIT_TIMEOUT_MILLIS = 3_000L
         private const val SPEAK_TIMEOUT_MILLIS = 4_000L
+        private const val CHECK_TIMEOUT_MILLIS = 8_000L
 
-        /** Tells [onResult] (main thread) whether this phone has an offline voice to say the name with; for Settings. */
-        fun checkOfflineVoice(context: Context, onResult: (Boolean) -> Unit) {
+        /**
+         * Tells [onResult] (main thread) whether this phone has an offline voice to say the name with, for Settings; null when the
+         * engine didn't answer within [timeoutMillis] (a cold start can be slow): unknown, not "none".
+         */
+        fun checkOfflineVoice(context: Context, timeoutMillis: Long = CHECK_TIMEOUT_MILLIS, onResult: (Boolean?) -> Unit) {
             val handler = Handler(Looper.getMainLooper())
             var engine: TextToSpeech? = null
             var answered = false
-            fun answer(found: Boolean) {
+            fun answer(found: Boolean?) {
                 if (answered) return
                 answered = true
                 handler.removeCallbacksAndMessages(CHECK_TOKEN)
@@ -161,7 +165,7 @@ class HeadphoneAnnouncer(context: Context) {
                 engine = null
                 onResult(found)
             }
-            handler.postAtTime({ answer(false) }, CHECK_TOKEN, android.os.SystemClock.uptimeMillis() + INIT_TIMEOUT_MILLIS)
+            handler.postAtTime({ answer(null) }, CHECK_TOKEN, android.os.SystemClock.uptimeMillis() + timeoutMillis)
             engine = try {
                 TextToSpeech(context.applicationContext) { status ->
                     handler.post { answer(status == TextToSpeech.SUCCESS && engine?.let(::offlineVoice) != null) }

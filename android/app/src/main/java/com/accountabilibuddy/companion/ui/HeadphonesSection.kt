@@ -18,6 +18,8 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -43,6 +46,7 @@ import com.accountabilibuddy.companion.ui.kit.AbTonalButton
 import com.accountabilibuddy.companion.ui.kit.AbValueButton
 import com.accountabilibuddy.companion.ui.kit.abTimePickerColors
 import com.accountabilibuddy.companion.ui.theme.Ab
+import kotlinx.coroutines.delay
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -110,10 +114,11 @@ internal fun HeadphonesSection() {
 @Composable
 private fun AnnounceOptions(settings: HeadphoneSettings, save: (HeadphoneSettings) -> Unit) {
     val context = LocalContext.current
-    // Null until checked; checked once the switch is on (the check starts and stops the phone's text-to-speech).
+    // Null until known; checked once the switch is on (the check starts and stops the phone's text-to-speech). An engine too slow to
+    // answer leaves it unknown (no note), checked again the next time the section opens.
     var offlineVoice by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(settings.announceName) {
-        if (settings.announceName && offlineVoice == null) HeadphoneAnnouncer.checkOfflineVoice(context) { offlineVoice = it }
+        if (settings.announceName && offlineVoice == null) HeadphoneAnnouncer.checkOfflineVoice(context) { found -> found?.let { offlineVoice = it } }
     }
     ToggleRow(
         "Say the headphones' name first",
@@ -127,12 +132,9 @@ private fun AnnounceOptions(settings: HeadphoneSettings, save: (HeadphoneSetting
     }
     val chosen = settings.devices.takeIf { settings.bluetooth }.orEmpty()
     chosen.forEach { device ->
-        AbTextField(
-            value = settings.nicknames[device.address.uppercase()].orEmpty(),
-            onValueChange = { save(settings.withNickname(device, it)) },
-            label = "Name to say for ${device.name}",
-            capitalization = KeyboardCapitalization.Words,
-        )
+        key(device.address) {
+            NicknameField(device.name, settings.nicknames[device.address.uppercase()].orEmpty()) { save(settings.withNickname(device, it)) }
+        }
     }
     if (chosen.isNotEmpty()) {
         Note("Leave a name blank to say the headphones' own name.")
@@ -143,6 +145,33 @@ private val DayNames = listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 
 private val TimeFormat = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
 private fun minuteText(minute: Int): String = LocalTime.of(minute / 60, minute % 60).format(TimeFormat)
+
+/**
+ * A name to say for one device. Kept as typed while editing (a leading space or a blank box don't snap back); saved, trimmed, half a
+ * second after the last key or when the box loses focus.
+ */
+@Composable
+private fun NicknameField(deviceName: String, saved: String, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(saved) }
+    val latestSave by rememberUpdatedState(onSave)
+    val latestSaved by rememberUpdatedState(saved)
+    fun commit() {
+        if (text.trim() != latestSaved) latestSave(text)
+    }
+    LaunchedEffect(text) {
+        delay(NICKNAME_SAVE_DELAY_MILLIS)
+        commit()
+    }
+    AbTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = "Name to say for $deviceName",
+        modifier = Modifier.onFocusChanged { if (!it.isFocused) commit() },
+        capitalization = KeyboardCapitalization.Words,
+    )
+}
+
+private const val NICKNAME_SAVE_DELAY_MILLIS = 500L
 
 /** "Only at certain times": a switch, then the two options; either or both may be ticked. */
 @OptIn(ExperimentalLayoutApi::class)

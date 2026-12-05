@@ -128,6 +128,18 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
 
     fun toggle() = if (_state.value.playing) pause() else play()
 
+    /**
+     * True when [play] would have a file to start and the lock allows it: the folder is read again when no files are known, as
+     * [play] does. Android's audio focus isn't asked here (only the request itself tells), so [play] may still be refused by it.
+     */
+    fun canStart(): Boolean {
+        if (files.isEmpty()) {
+            reload()
+        }
+
+        return index >= 0 && !lockedOut()
+    }
+
     fun play() {
         // The user (or a headphone connect) wants it now: a pending resume after a call is moot.
         pausedForCall = false
