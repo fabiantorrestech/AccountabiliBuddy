@@ -19,7 +19,11 @@ public static class SessionHistoryBuilder
     {
         List<SessionEvent> all = events.ToList();
         List<SessionRecord> records = Pair(all.Where(sessionEvent => sessionEvent.Mode != SessionMode.Added));
-        records.AddRange(Pair(all.Where(sessionEvent => sessionEvent.Mode == SessionMode.Added)));
+        // Two hand-added sessions may touch (one ends when the next starts), and whichever was saved later is read later at that instant:
+        // an end comes before a start at the same time, so each pairs with its own (the sort is stable otherwise).
+        records.AddRange(Pair(all.Where(sessionEvent => sessionEvent.Mode == SessionMode.Added)
+            .OrderBy(sessionEvent => sessionEvent.At)
+            .ThenBy(sessionEvent => sessionEvent.Kind == SessionEventKind.Started ? 1 : 0)));
         return records.OrderByDescending(record => record.StartedAt).ToList();
     }
 
