@@ -22,6 +22,9 @@ public sealed class NoiseCommandSender
     public const string PhonePlayPauseVersion = "0.1.82";
 
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromMinutes(10);
+
+    // ADR 96: a takeover the device hasn't applied by then never will be (it is fresh for 2 minutes there), so it goes, and the fast poll stops.
+    private static readonly TimeSpan TakeoverGiveUpAfter = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan NoteShownFor = TimeSpan.FromSeconds(8);
 
     private readonly ReceivedDevicesService _received;
@@ -214,16 +217,16 @@ public sealed class NoiseCommandSender
                     Say(action.Target, result.Message ?? $"{name} didn't do that");
                 }
             }
+            else if (IsTakeover(action) && now - action.At > TakeoverGiveUpAfter)
+            {
+                // A takeover nobody answered goes quietly (ADR 96).
+                _pending.Remove(action);
+                changed = true;
+            }
             else if (now - action.At > GiveUpAfter)
             {
                 _pending.Remove(action);
                 changed = true;
-                // A takeover nobody answered goes quietly (ADR 96).
-                if (IsTakeover(action))
-                {
-                    continue;
-                }
-
                 Say(action.Target, $"{name} didn't answer. Is it on and syncing?");
             }
         }

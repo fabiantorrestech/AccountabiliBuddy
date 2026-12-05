@@ -41,6 +41,8 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
 
     public event EventHandler? DefaultOutputChanged;
 
+    public Task FirstLook => Task.WhenAll(_enumeration.Task, _firstPairedLook);
+
     public void Start()
     {
         if (_watcher is not null)

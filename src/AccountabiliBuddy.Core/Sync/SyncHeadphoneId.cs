@@ -26,14 +26,16 @@ public static class SyncHeadphoneId
         }
 
         byte[] labelKey = HMACSHA256.HashData(groupKey, Label);
+        byte[] full = [];
         try
         {
-            byte[] full = HMACSHA256.HashData(labelKey, Encoding.UTF8.GetBytes(normalized));
+            full = HMACSHA256.HashData(labelKey, Encoding.UTF8.GetBytes(normalized));
             return Convert.ToHexStringLower(full, 0, IdBytes);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(labelKey);
+            CryptographicOperations.ZeroMemory(full);
         }
     }
 

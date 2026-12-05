@@ -34,9 +34,8 @@ public sealed class NoisePlayerService : IDisposable
     // Before the player exists, Previous/Next only move this.
     private int _index;
 
-    // ADR 96: a play asked for through this service (its buttons, shortcut, auto-play, another device's command) passed the lock and is on
-    // its way to starting; its start raises PlayStarted.
-    private bool _playRequested;
+    // ADR 96: whether the player was playing when its state was last handled; a start from not playing raises PlayStarted.
+    private bool _playingAnnounced;
 
     /// <param name="createPlayer">Makes the player; called on the first Play.</param>
     /// <param name="createHotkey">Makes one global shortcut (one per action).</param>
@@ -67,11 +66,18 @@ public sealed class NoisePlayerService : IDisposable
     public event EventHandler? HeadphonesNeeded;
 
     /// <summary>
-    /// ADR 96: a play asked for through this service (Play, the play/pause shortcut, auto-play on connect, another device's command)
-    /// actually started, so this PC takes the multipoint headphones it plays on. Not raised for a play the lock refused, nor for one
-    /// started by the media keys or Windows' media pop-up, which reach the player directly. Raised on the UI thread.
+    /// ADR 96: the player started playing, so this PC takes the multipoint headphones it plays on. Every start is the user's (Play, the
+    /// play/pause shortcut, the media keys, Windows' media pop-up, the headphones' own button), auto-play on connect, or another device's
+    /// command: the PC's player never resumes by itself. Not raised for a play the lock refused, nor when it moves to the next file.
+    /// Raised on the UI thread, before <see cref="Changed"/> says it plays.
     /// </summary>
     public event EventHandler? PlayStarted;
+
+    /// <summary>
+    /// ADR 96: true while playing and that start was already announced (<see cref="PlayStarted"/>); false for a start not handled yet, so
+    /// the takeover check never judges a play before its claim was re-stamped.
+    /// </summary>
+    public bool IsPlayingAnnounced => _playingAnnounced && IsPlaying;
 
     public NoiseSettings Settings => _settings.Current;
 
@@ -120,7 +126,6 @@ public sealed class NoisePlayerService : IDisposable
     {
         if (IsPlaying)
         {
-            _playRequested = false;
             _player!.Pause();
         }
         else
@@ -147,7 +152,6 @@ public sealed class NoisePlayerService : IDisposable
     {
         if (IsPlaying)
         {
-            _playRequested = false;
             _player!.Pause();
         }
     }
@@ -368,7 +372,6 @@ public sealed class NoisePlayerService : IDisposable
             _player.Load(_files, _index);
         }
 
-        _playRequested = true;
         _player.Play();
     }
 
@@ -385,12 +388,16 @@ public sealed class NoisePlayerService : IDisposable
             _settings.SaveSoon(_settings.Current with { LastFile = name });
         }
 
-        Changed?.Invoke(this, EventArgs.Empty);
-        if (IsPlaying && _playRequested)
+        // ADR 96: a start is announced before Changed, so whatever Changed runs (the takeover check) sees the re-stamped claim.
+        bool playing = IsPlaying;
+        bool started = playing && !_playingAnnounced;
+        _playingAnnounced = playing;
+        if (started)
         {
-            _playRequested = false;
             PlayStarted?.Invoke(this, EventArgs.Empty);
         }
+
+        Changed?.Invoke(this, EventArgs.Empty);
 
         if (IsPlaying && _settings.Current.LockedToHeadphones)
         {

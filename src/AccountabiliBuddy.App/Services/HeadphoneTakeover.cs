@@ -51,6 +51,7 @@ public sealed class HeadphoneTakeover : IDisposable
     private bool _firstLookDone;
     private bool _refreshing;
     private bool _refreshAgain;
+    private bool _waitingForFirstLook;
 
     public HeadphoneTakeover(
         IHeadphoneWatcher watcher, NoisePlayerService noise, ReceivedDevicesService received, SyncIdentityService identity,
@@ -143,7 +144,7 @@ public sealed class HeadphoneTakeover : IDisposable
         _ = RefreshAsync();
     }
 
-    // A play asked for through the player started: it takes the headphones it plays on from now on.
+    // A play started (the user's, auto-play's or another device's command): it takes the headphones it plays on from now on.
     private void OnPlayStarted(object? sender, EventArgs e)
     {
         if (_defaultAddress is string address && _taken.ContainsKey(address))
@@ -155,6 +156,8 @@ public sealed class HeadphoneTakeover : IDisposable
 
     // Reads which headphones are connected and which is the default output. Ones this PC didn't know count as just connected, except at
     // the first look (taken long ago); ones gone are remembered for a minute. A call while reading runs again right after.
+    // Until the watcher's first look is complete (the paired devices can take longer than its few seconds' wait), nothing is applied, so
+    // headphones already there never count as just connected; once it completes, what it found counts as taken long ago.
     private async Task RefreshAsync()
     {
         if (_refreshing)
@@ -169,20 +172,47 @@ public sealed class HeadphoneTakeover : IDisposable
             do
             {
                 _refreshAgain = false;
+                // Read before the outputs, so a look that completes meanwhile is read again rather than trusted.
+                bool lookComplete = _watcher.FirstLook.IsCompleted;
                 IReadOnlyList<string> connected = await _watcher.ConnectedBluetoothAddressesAsync();
                 string? defaultAddress = await _watcher.DefaultOutputBluetoothAddressAsync();
-                Apply(connected, defaultAddress);
+                if (lookComplete || _firstLookDone)
+                {
+                    Apply(connected, defaultAddress);
+                }
+                else if (_watcher.FirstLook.IsCompleted)
+                {
+                    _refreshAgain = true;
+                }
+                else
+                {
+                    WaitForFirstLook();
+                }
             }
             while (_refreshAgain);
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex)
         {
-            // Bluetooth or the audio service unavailable: keep what is known.
+            // Bluetooth or the audio service unavailable: keep what is known. Never the addresses in the log.
+            System.Diagnostics.Debug.WriteLine($"headphone takeover: outputs not read ({ex.GetType().Name})");
         }
         finally
         {
             _refreshing = false;
         }
+    }
+
+    // Reads again once the watcher's first look completes (once).
+    private void WaitForFirstLook()
+    {
+        if (_waitingForFirstLook)
+        {
+            return;
+        }
+
+        _waitingForFirstLook = true;
+        _watcher.FirstLook.ContinueWith(
+            _ => Dispatcher.UIThread.Post(() => _ = RefreshAsync()), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
     private void Apply(IReadOnlyList<string> connected, string? defaultAddress)
@@ -259,7 +289,8 @@ public sealed class HeadphoneTakeover : IDisposable
     private void Check()
     {
         SyncHeadphone? own = Claim;
-        if (own is null || !_noise.IsPlaying)
+        // A start not announced yet is left alone: its PlayStarted re-stamps the claim first.
+        if (own is null || !_noise.IsPlayingAnnounced)
         {
             return;
         }

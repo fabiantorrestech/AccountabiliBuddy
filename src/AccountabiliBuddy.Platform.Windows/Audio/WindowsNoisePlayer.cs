@@ -26,7 +26,16 @@ public sealed class WindowsNoisePlayer : INoisePlayer
     {
         _player = new MediaPlayer { AutoPlay = false };
         _player.CommandManager.IsEnabled = false;
-        _player.PlaybackSession.PlaybackStateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
+        _player.PlaybackSession.PlaybackStateChanged += (session, _) =>
+        {
+            // Started by the media keys or Windows' media pop-up too: it keeps counting as playing while the next file opens.
+            if (session.PlaybackState == MediaPlaybackState.Playing)
+            {
+                _wantsToPlay = true;
+            }
+
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        };
         _player.MediaEnded += (_, _) =>
         {
             // Only reached at the end of the list with repeat off.
