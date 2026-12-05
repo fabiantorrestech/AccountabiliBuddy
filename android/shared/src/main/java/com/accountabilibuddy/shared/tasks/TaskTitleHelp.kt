@@ -19,7 +19,6 @@ object TaskTitleHelp {
 
     // Unicode word characters, as .NET's \w (UnicodePatterns: Android has them without the flag and refuses it, AB-Bugs #28).
     private val tagWord = UnicodePatterns.compile("(^|\\s)#([\\w-]+)")
-    private val hashWord = UnicodePatterns.compile("(^|\\s)#\\S")
     private val spaces = UnicodePatterns.compile("\\s+")
 
     fun parse(text: String, labels: List<TaskLabel>): TaskTypedTitle {
@@ -58,23 +57,63 @@ object TaskTitleHelp {
     /**
      * The "@" token being typed, for the label suggestions: [beforeCaret] is the text up to the caret; the token runs from its last "@" that
      * starts the text or follows a space to the caret, spaces included (a label's name may hold them). Null (no suggestions) when there is
-     * no such "@", when a "#word" comes after it (the tag wins), or when the rest has grown into the title: the list stays open while the
-     * query is the start of some live label's name, or one word, or a new name of at most 3 words and 40 characters with no comma.
+     * no such "@" or when the rest has grown into the title ([keepsListOpen], the PC's `TaskLabelMentions.KeepsListOpen`).
      */
     fun labelToken(beforeCaret: String, labels: List<TaskLabel>): TaskLabelToken? {
         var at = beforeCaret.lastIndexOf('@')
-        while (at > 0 && !beforeCaret[at - 1].isWhitespace()) at = beforeCaret.lastIndexOf('@', at - 1)
+        while (at > 0 && !isSpace(beforeCaret[at - 1])) at = beforeCaret.lastIndexOf('@', at - 1)
         if (at < 0) return null
 
         val query = beforeCaret.substring(at + 1)
-        if (hashWord.matcher(query).find()) return null
-
-        val startsSome = labels.any { it.isLive && it.name.startsWith(query, ignoreCase = true) }
-        val words = spaces.split(query.trim()).count { it.isNotEmpty() }
-        val oneWord = query.none { it.isWhitespace() }
-        val newName = words <= MAX_NEW_NAME_WORDS && query.length <= MAX_NEW_NAME_LENGTH && !query.contains(',')
-        return if (startsSome || oneWord || newName) TaskLabelToken(at, query) else null
+        return if (keepsListOpen(query, labels)) TaskLabelToken(at, query) else null
     }
+
+    /**
+     * Whether the "@" list stays open for [query] (the text after the "@" up to the caret, spaces included); the PC's rule, character
+     * for character. Open when: the query is empty; or it starts some live label's name; or every character is a letter, digit, "_",
+     * "-" or combining mark; or it is a new name with spaces: it does not start with a space, its length without trailing spaces is at
+     * most 40, it has at most 3 words, no "," and no word after the first that starts with "#". Otherwise closed.
+     */
+    fun keepsListOpen(query: String, labels: List<TaskLabel>): Boolean {
+        if (query.isEmpty() || isPrefixOfLabel(query, labels) || query.all { isWordCharacter(it) }) return true
+
+        val name = trimEndSpaces(query)
+        val words = wordsOf(name)
+        return !isSpace(query[0]) &&
+            name.length <= MAX_NEW_NAME_LENGTH &&
+            words.size <= MAX_NEW_NAME_WORDS &&
+            !name.contains(',') &&
+            words.drop(1).none { it[0] == '#' }
+    }
+
+    private fun isPrefixOfLabel(query: String, labels: List<TaskLabel>): Boolean =
+        query.isNotEmpty() && labels.any { it.isLive && TaskNameFold.startsWith(it.name, query) }
+
+    /** [text] without the spaces at its end (the PC's `TrimEnd()`). */
+    internal fun trimEndSpaces(text: String): String {
+        var end = text.length
+        while (end > 0 && isSpace(text[end - 1])) end--
+        return text.substring(0, end)
+    }
+
+    // The words of [text], split at white space, none empty (the PC's Split(null, RemoveEmptyEntries)).
+    private fun wordsOf(text: String): List<String> {
+        val words = ArrayList<String>()
+        var from = -1
+        for (i in 0..text.length) {
+            val space = i == text.length || isSpace(text[i])
+            if (!space && from < 0) from = i
+            if (space && from >= 0) {
+                words += text.substring(from, i)
+                from = -1
+            }
+        }
+
+        return words
+    }
+
+    // .NET's char.IsWhiteSpace: the separators (Zs, Zl, Zp) and the controls 9-13 and 133.
+    private fun isSpace(c: Char): Boolean = c == ' ' || c in '\u0009'..'\u000D' || c == '\u0085' || Character.isSpaceChar(c)
 
     /** A label's mention in a typed title: from its "@" to [endExclusive] (past the name and one "," right after it). */
     private class Mention(val start: Int, val endExclusive: Int, val label: TaskLabel)
@@ -85,7 +124,7 @@ object TaskTitleHelp {
         val found = ArrayList<Mention>()
         var at = text.indexOf('@')
         while (at >= 0) {
-            if (at == 0 || text[at - 1].isWhitespace()) {
+            if (at == 0 || isSpace(text[at - 1])) {
                 val mention = mentionAt(text, at, labels)
                 if (mention != null) {
                     found += mention
@@ -100,13 +139,20 @@ object TaskTitleHelp {
         return found
     }
 
+    // The longest live label whose name follows the "@" without case and is not followed by a word character; of two of the same
+    // length, the one with the lowest id (compared as lower-case text, ordinal) wins, as on the PC.
     private fun mentionAt(text: String, at: Int, labels: List<TaskLabel>): Mention? {
         var best: TaskLabel? = null
         for (candidate in labels) {
             if (!candidate.isLive || candidate.name.isEmpty()) continue
-            if (best != null && candidate.name.length <= best.name.length) continue
-            val end = at + 1 + candidate.name.length
-            if (!text.regionMatches(at + 1, candidate.name, 0, candidate.name.length, ignoreCase = true)) continue
+            val length = candidate.name.length
+            if (best != null) {
+                if (length < best.name.length) continue
+                if (length == best.name.length && candidate.id.lowercase() >= best.id.lowercase()) continue
+            }
+
+            val end = at + 1 + length
+            if (!TaskNameFold.matchesAt(text, at + 1, candidate.name)) continue
             if (end < text.length && isWordCharacter(text[end])) continue
             best = candidate
         }
@@ -121,11 +167,35 @@ object TaskTitleHelp {
     private fun isWordCharacter(c: Char): Boolean =
         Character.isLetterOrDigit(c) || c == '_' || c == '-' || Character.getType(c) == Character.NON_SPACING_MARK.toInt()
 
-    /** [text] without the word [mark] ("@ePT", "#Release": a chip's ×), compared without case; the rest stays as typed. */
+    /** [text] without the word [mark] ("#Release": a tag chip's ×), compared without case; the rest stays as typed. */
     fun without(text: String, mark: String): String {
         val pattern = UnicodePatterns.compile("(^|\\s)" + Pattern.quote(mark) + "(\\s+|$)", Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
         // In the middle the space before it stays (one space between its neighbours); at the end nothing is left behind.
         return replace(pattern, text) { lead, after -> if (after.isEmpty()) "" else lead }.trimStart()
+    }
+
+    /**
+     * [text] without the mentions of the label [labelId] (a label chip's ×): each from its "@" to the end of its name and the "," after
+     * it, wherever it stands (also before punctuation: "@Deep Work, call Sam", "@Deep Work."). The spaces after a mention go with it,
+     * the space before stays; at the end of the text nothing is left behind.
+     */
+    fun withoutLabel(text: String, labels: List<TaskLabel>, labelId: String): String {
+        val result = StringBuilder()
+        var from = 0
+        for (mention in mentions(text, labels)) {
+            if (!mention.label.id.equals(labelId, ignoreCase = true)) continue
+            result.append(text, from, mention.start)
+            var next = mention.endExclusive
+            while (next < text.length && isSpace(text[next])) next++
+            if (next == text.length) {
+                while (result.isNotEmpty() && isSpace(result[result.length - 1])) result.setLength(result.length - 1)
+            }
+
+            from = next
+        }
+
+        result.append(text, from, text.length)
+        return result.toString().trimStart()
     }
 
     /** The counter under the field: "52 / 60" from 50 characters of title on; null before. */
