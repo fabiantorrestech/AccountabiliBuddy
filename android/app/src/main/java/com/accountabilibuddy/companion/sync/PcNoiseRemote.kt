@@ -4,6 +4,8 @@ import com.accountabilibuddy.shared.NoiseRemote
 import com.accountabilibuddy.shared.sync.SyncAction
 import com.accountabilibuddy.shared.sync.SyncActionResult
 import com.accountabilibuddy.shared.sync.SyncDeviceCard
+import com.accountabilibuddy.shared.sync.SyncFileJson
+import com.accountabilibuddy.shared.sync.SyncHeadphone
 import com.accountabilibuddy.shared.sync.SyncNoiseOps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,6 +42,9 @@ class PcNoiseRemote(
     // The last refusal or answer to show per PC, for a few seconds.
     private val notes = MutableStateFlow<Map<UUID, String>>(emptyMap())
     private val volumeJobs = mutableMapOf<UUID, Job>()
+
+    // ADR 96: the claim each device was last sent a takeover pause for, so a file that still shows it playing doesn't send another.
+    private val takeoversSent = mutableMapOf<UUID, SyncHeadphone>()
 
     /** The PCs with a noise player, in name order (so the watch's switcher cycles the same way each time). */
     val players: StateFlow<List<NoiseRemote.PcPlayer>> = combine(received, actions.pending, notes) { devices, pending, notes ->
@@ -92,6 +97,27 @@ class PcNoiseRemote(
         actions.pending.value.filter { it.kind == SyncAction.NOISE && it.target == id && (opOf(it) == SyncNoiseOps.PLAY || opOf(it) == SyncNoiseOps.PAUSE) }
             .forEach { actions.remove(it.id) }
         add(id, request(if (play) SyncNoiseOps.PLAY else SyncNoiseOps.PAUSE))
+    }
+
+    /**
+     * ADR 96: this phone plays on the multipoint headphones of [claim] and the device [id] plays on them too with an older claim, so it is
+     * asked to pause. The pause carries [claim] (`{ "op": "pause", "headphone": { "id", "connectedAt" } }`): the device pauses only if
+     * the claim still beats its own, so two devices that started at once never pause each other. Once per claim and device; it replaces a
+     * play or pause for that device still waiting. A device too old for pause gets nothing (it writes no claim either).
+     */
+    fun takeOver(id: UUID, claim: SyncHeadphone) {
+        val device = received.value.firstOrNull { it.file.device.deviceId == id && it.file.noise != null } ?: return
+        if (!supportsPlayPause(device.file.device) || takeoversSent[id] == claim) {
+            return
+        }
+
+        takeoversSent[id] = claim
+        actions.pending.value.filter { it.kind == SyncAction.NOISE && it.target == id && (opOf(it) == SyncNoiseOps.PLAY || opOf(it) == SyncNoiseOps.PAUSE) }
+            .forEach { actions.remove(it.id) }
+        add(id, buildJsonObject {
+            put("op", SyncNoiseOps.PAUSE)
+            put("headphone", SyncFileJson.writeHeadphone(claim))
+        })
     }
 
     /** Passes a watch command for the PC [pcId] (its sync device id) on to it. */

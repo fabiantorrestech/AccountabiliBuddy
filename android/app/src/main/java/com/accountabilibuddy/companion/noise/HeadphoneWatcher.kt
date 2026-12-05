@@ -24,6 +24,8 @@ class HeadphoneWatcher(
     private val player: NoisePlayer,
     /** False when "Only at certain times" rules out playing now. The player's headphone lock still applies in [NoisePlayer.play]. */
     private val schedulePermits: () -> Boolean = { true },
+    /** True when another device already plays on these multipoint headphones and keeps them (ADR 96): auto-play skips. */
+    private val othersHaveThem: () -> Boolean = { false },
 ) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
@@ -37,7 +39,8 @@ class HeadphoneWatcher(
                 started += device.id
                 if (schedulePermits()) {
                     // Android moves sound to new headphones a moment after they appear.
-                    handler.postDelayed({ player.play() }, SETTLE_MILLIS)
+                    // Checked once settled, so a file that came meanwhile counts.
+                    handler.postDelayed({ if (!othersHaveThem()) player.play() }, SETTLE_MILLIS)
                 }
             }
         }

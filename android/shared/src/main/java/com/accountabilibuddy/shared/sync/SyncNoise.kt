@@ -10,8 +10,16 @@ import java.time.Instant
  * @property volume 0.0 to 1.0.
  * @property locked The headphone lock is on and blocks play right now.
  * @property at When the device looked (a phone: when its player last changed), on its clock.
+ * @property headphone The Bluetooth headphones it is on (ADR 96), so multipoint headphones play on one device only; null without them.
  */
-data class SyncNoise(val playing: Boolean, val name: String?, val volume: Double, val locked: Boolean, val at: Instant)
+data class SyncNoise(
+    val playing: Boolean,
+    val name: String?,
+    val volume: Double,
+    val locked: Boolean,
+    val at: Instant,
+    val headphone: SyncHeadphone? = null,
+)
 
 /**
  * The ops of a [SyncAction.NOISE] action's `{ "op", "value"? }` (ADR 42, 91), as on the PC (Core's SyncNoiseRequest). [PLAY] and

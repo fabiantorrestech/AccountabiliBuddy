@@ -92,6 +92,13 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     /** Called when the state changes, e.g. to redraw the widget. */
     var onChanged: (() -> Unit)? = null
 
+    /**
+     * Called at each [play] (the user's buttons, a headphone connect, another device's command), before it starts: ADR 96 re-stamps this
+     * device's claim on multipoint headphones, so the latest play takes them. Not called when it comes back by itself after a call or
+     * another app's sound.
+     */
+    var onPlayRequested: (() -> Unit)? = null
+
     init {
         _state.value = _state.value.copy(headphonesConnected = Headphones.connected(audio))
         audio.registerAudioDeviceCallback(devices, handler)
@@ -121,6 +128,7 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     fun play() {
         // The user (or a headphone connect) wants it now: a pending resume after a call is moot.
         pausedForCall = false
+        onPlayRequested?.invoke()
         resume()
     }
 

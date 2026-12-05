@@ -42,6 +42,7 @@ object SyncFileJson {
 
     private val deviceIdForm = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     private val emptyDeviceId = UUID(0, 0)
+    private const val HEADPHONE_ID_LENGTH = 32
 
     fun write(file: SyncFile): JsonObject = buildJsonObject {
         put("formatVersion", file.formatVersion)
@@ -174,6 +175,8 @@ object SyncFileJson {
                 put("volume", noise.volume)
                 put("locked", noise.locked)
                 put("at", writeTime(noise.at))
+                // Optional (ADR 96): the headphones it is on; older apps ignore it.
+                noise.headphone?.let { put("headphone", writeHeadphone(it)) }
             })
         }
         // Optional (phase 11b): a phone's placement during a PC session; label, times and counts only.
@@ -803,7 +806,27 @@ object SyncFileJson {
                 ((noise["volume"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 0.0).coerceIn(0.0, 1.0),
                 (noise["locked"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: false,
                 noise.requiredTime("at"),
+                readHeadphone(noise["headphone"]),
             )
+        }.getOrNull()
+    }
+
+    /** ADR 96: `{ "id", "connectedAt" }`, in a file's `noise.headphone` and in a takeover pause's request. */
+    fun writeHeadphone(headphone: SyncHeadphone): JsonObject = buildJsonObject {
+        put("id", headphone.id)
+        put("connectedAt", writeTime(headphone.connectedAt))
+    }
+
+    /** ADR 96: headphones that can't be read (not 32 lower-case hex characters, no time) are left out, never failing the rest. */
+    fun readHeadphone(value: JsonElement?): SyncHeadphone? {
+        val headphone = value as? JsonObject ?: return null
+        return runCatching {
+            val id = headphone.requiredString("id")
+            if (id.length != HEADPHONE_ID_LENGTH || !id.all { it in '0'..'9' || it in 'a'..'f' }) {
+                return null
+            }
+
+            SyncHeadphone(id, headphone.requiredTime("connectedAt"))
         }.getOrNull()
     }
 
