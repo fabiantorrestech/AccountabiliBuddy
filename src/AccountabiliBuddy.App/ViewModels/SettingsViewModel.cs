@@ -129,8 +129,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         _autosave.Tick += (_, _) => _ = AutosaveAsync();
         _noise = noise;
-        // The plan's Sleep parts change the times; the on/off switch stays as edited.
-        sleep.Changed += (_, _) => ShowSleepTimes();
+        // Saved elsewhere (the plan's Sleep parts, the day plan assistant, another device, a restore): the times and every
+        // field without an edit of the user's show it, so autosave never writes the old value back (PC-SYNC-1, 2).
+        sleep.Changed += (_, _) => LoadSleepSettings(keepEdits: true);
         if (_noise is not null)
         {
             _noise.Changed += (_, _) => ShowNoiseFolder();
@@ -183,6 +184,12 @@ public sealed partial class SettingsViewModel : ObservableObject
             StatusMessage = "Looser changes cancelled.";
         };
 
+        // Saved elsewhere (another device, a restore, the day plan assistant): fields without an edit of the user's show it
+        // (PC-SYNC-1). Subscribed first, so the handlers below already compare against it.
+        _configuration.Changed += (_, _) => LoadFromConfiguration(keepEdits: true);
+        _dayBar.Changed += (_, _) => LoadDayBarSettings(keepEdits: true);
+        _overlays.Changed += (_, _) => LoadTimerLook(keepEdits: true);
+
         // The per-profile timer list follows the profiles and the Profiles tab's timer choices.
         _configuration.Changed += (_, _) => RefreshTimerProfiles();
         _configuration.Changed += (_, _) => LoadCountUpChoices(keepSelection: true);
@@ -213,6 +220,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _sleep.PendingOffChanged += (_, _) =>
         {
             SleepEnabled = SleepShownOn;
+            _sleepShownOn = SleepShownOn;
             OnPropertyChanged(nameof(SleepPendingOffText));
             OnPropertyChanged(nameof(HasSleepPendingOff));
         };
@@ -283,7 +291,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task AutosaveAsync()
     {
         _autosave.Stop();
-        if (_autosaving)
+        // Nothing of the user's left to save (e.g. fields only passed through a difference while showing a change saved elsewhere).
+        if (_autosaving || !HasUnsavedChanges)
         {
             return;
         }
@@ -684,11 +693,27 @@ public sealed partial class SettingsViewModel : ObservableObject
         return length.Minutes == 0 ? $"{(int)length.TotalHours} h" : $"{(int)length.TotalHours} h {length.Minutes} min";
     }
 
-    private void LoadSleepSettings()
+    // What the sleep fields were last filled from: a field that still shows it has no edit of the user's.
+    private bool _sleepShownOn;
+    private SleepGoalChoice? _sleepShownGoal;
+
+    /// <param name="keepEdits">Saved elsewhere: a field the user changed since it was filled keeps the change.</param>
+    private void LoadSleepSettings(bool keepEdits = false)
     {
-        SleepEnabled = SleepShownOn;
-        SelectedSleepGoal = SleepGoalChoices.FirstOrDefault(choice => choice.Hours == _sleep.Current.GoalHours)
+        SleepGoalChoice savedGoal = SleepGoalChoices.FirstOrDefault(choice => choice.Hours == _sleep.Current.GoalHours)
             ?? SleepGoalChoices.First(choice => choice.Hours == 8);
+        if (!keepEdits || SleepEnabled == _sleepShownOn)
+        {
+            SleepEnabled = SleepShownOn;
+        }
+
+        if (!keepEdits || SelectedSleepGoal == _sleepShownGoal)
+        {
+            SelectedSleepGoal = savedGoal;
+        }
+
+        _sleepShownOn = SleepShownOn;
+        _sleepShownGoal = savedGoal;
         ShowSleepTimes();
     }
 
@@ -968,6 +993,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     public void ReloadForMode()
     {
         LoadSoundSettings();
+        // The timer's fields belong to the active mode's copy: an edit not saved yet was the other mode's (PC-SYNC-3).
+        LoadTimerLook();
         Hyperfocus?.ReloadForMode();
         StartNudge?.ReloadForMode(IsCompanionNow());
         Headphones?.ReloadForMode();
@@ -1810,25 +1837,106 @@ public sealed partial class SettingsViewModel : ObservableObject
         TimerStatus = "Moved back to its corner.";
     }
 
+    // What the day bar's and the timer's fields were last filled from: a field that still shows it has no edit of the user's.
+    private DayBarSettings? _dayBarShown;
+    private OverlaySettings? _timerShown;
+
+    /// <param name="keepEdits">Saved elsewhere: a field (or the row order, or the calendar ticks) the user changed since it
+    /// was filled keeps the change; the rest show what's saved now.</param>
+    private void LoadDayBarSettings(bool keepEdits = false)
+    {
+        DayBarSettings dayBar = _dayBar.Current;
+        DayBarSettings? shown = keepEdits ? _dayBarShown : null;
+        if (shown is null || ShowDayBar == shown.Show)
+        {
+            ShowDayBar = dayBar.Show;
+        }
+
+        if (shown is null || DayBarFullDay == (shown.Range == DayBarRange.FullDay))
+        {
+            DayBarFullDay = dayBar.Range == DayBarRange.FullDay;
+        }
+
+        if (shown is null || DayStart == shown.DayStart.ToTimeSpan())
+        {
+            DayStart = dayBar.DayStart.ToTimeSpan();
+        }
+
+        if (shown is null || DayEnd == shown.DayEnd.ToTimeSpan())
+        {
+            DayEnd = dayBar.DayEnd.ToTimeSpan();
+        }
+
+        if (shown is null || ShowColdTurkeyOnTimeline == shown.ShowColdTurkey)
+        {
+            ShowColdTurkeyOnTimeline = dayBar.ShowColdTurkey;
+        }
+
+        if (shown is null || TimelineRows.Select(row => row.ToChoice()).SequenceEqual(shown.RowsInOrder()))
+        {
+            TimelineRows.Clear();
+            foreach (TimelineRowChoice choice in dayBar.RowsInOrder())
+            {
+                var row = new TimelineRowSettingViewModel(choice.Row, choice.Shown, MoveTimelineRow);
+                row.PropertyChanged += (_, _) => RefreshUnsaved();
+                TimelineRows.Add(row);
+            }
+        }
+
+        if (shown is null || TimelineCalendars.All(calendar => calendar.OnTimeline == shown.ShowsCalendar(calendar.Id)))
+        {
+            TimelineCalendars.Clear();
+            ShowTimelineCalendars();
+        }
+
+        _dayBarShown = dayBar;
+    }
+
+    /// <summary>The timer fields this tab saves (<see cref="BuildTimerLook"/>), from the active mode's copy.</summary>
+    /// <param name="keepEdits">Saved elsewhere: a field the user changed since it was filled keeps the change.</param>
+    [MemberNotNull(nameof(DefaultTimerColor))]
+    private void LoadTimerLook(bool keepEdits = false)
+    {
+        OverlaySettings overlay = _overlays.Current;
+        OverlaySettings? shown = keepEdits ? _timerShown : null;
+        ProfileOverlay defaultTimer = overlay.DefaultTimer ?? ProfileOverlay.Off;
+        ProfileOverlay shownDefault = shown?.DefaultTimer ?? ProfileOverlay.Off;
+        if (shown is null || TimerHideInFullscreen == shown.HideInFullscreen)
+        {
+            TimerHideInFullscreen = overlay.HideInFullscreen;
+        }
+
+        if (shown is null || TimerFillUp == shown.FillUp)
+        {
+            TimerFillUp = overlay.FillUp;
+        }
+
+        if (shown is null || DefaultTimerOn == shownDefault.Enabled)
+        {
+            DefaultTimerOn = defaultTimer.Enabled;
+        }
+
+        DefaultTimerColor = shown is not null && DefaultTimerColor is { } edited && edited != TimerColorOption.Match(DefaultTimerColors, shownDefault.Color)
+            ? edited
+            : TimerColorOption.Match(DefaultTimerColors, defaultTimer.Color);
+
+        if (shown is null || ShowTimeline == shown.ShowTimeline)
+        {
+            ShowTimeline = overlay.ShowTimeline;
+        }
+
+        if (shown is null || QuickHideSeconds == shown.QuickHideSeconds)
+        {
+            QuickHideSeconds = overlay.QuickHideSeconds;
+        }
+
+        _timerShown = overlay;
+    }
+
     [MemberNotNull(nameof(DefaultTimerColor))]
     private void LoadDisplaySettings()
     {
-        DayBarSettings dayBar = _dayBar.Current;
-        ShowDayBar = dayBar.Show;
-        DayBarFullDay = dayBar.Range == DayBarRange.FullDay;
-        DayStart = dayBar.DayStart.ToTimeSpan();
-        DayEnd = dayBar.DayEnd.ToTimeSpan();
-        ShowColdTurkeyOnTimeline = dayBar.ShowColdTurkey;
-        TimelineRows.Clear();
-        foreach (TimelineRowChoice choice in dayBar.RowsInOrder())
-        {
-            var row = new TimelineRowSettingViewModel(choice.Row, choice.Shown, MoveTimelineRow);
-            row.PropertyChanged += (_, _) => RefreshUnsaved();
-            TimelineRows.Add(row);
-        }
-
-        TimelineCalendars.Clear();
-        ShowTimelineCalendars();
+        LoadDayBarSettings();
 
         OverlaySettings overlay = _overlays.Current;
         TimerStyleIndex = (int)overlay.Style;
@@ -1837,45 +1945,52 @@ public sealed partial class SettingsViewModel : ObservableObject
         TimerOpacityPercent = Math.Round(overlay.Opacity * 100);
         TimerWrapUpColor = overlay.WrapUpColor;
         TimerPulseAtMarks = overlay.PulseAtMarks;
-        TimerHideInFullscreen = overlay.HideInFullscreen;
-        TimerFillUp = overlay.FillUp;
         TimerColourIndex = overlay.Quiet ? 0 : 1;
         TimerQuietMarks = overlay.QuietMarks;
         TaskOnlyWithCtrlAlt = overlay.TaskOnlyWithCtrlAlt;
         HeldOpacityPercent = Math.Round(overlay.HeldOpacity * 100);
         TimelineOpacityPercent = Math.Round(overlay.TimelineOpacity * 100);
         TimelineHeldOpacityPercent = Math.Round(overlay.TimelineHeldOpacity * 100);
-        ProfileOverlay defaultTimer = overlay.DefaultTimer ?? ProfileOverlay.Off;
-        DefaultTimerOn = defaultTimer.Enabled;
-        DefaultTimerColor = TimerColorOption.Match(DefaultTimerColors, defaultTimer.Color);
-        ShowTimeline = overlay.ShowTimeline;
+        LoadTimerLook();
         TimelineStaysInFocus = overlay.TimelineInFocus == TimelineInFocus.ShowBoth;
         TimelineShowsTime = overlay.TimelineShowsTime;
-        QuickHideSeconds = overlay.QuickHideSeconds;
         TimerCornerIndex = (int)overlay.Corner;
         MoveForMaximizedApps = overlay.MoveForMaximizedApps;
         MaximizedAppDrop = overlay.MaximizedAppDrop;
         ShowAppDrops(overlay);
     }
 
-    private void LoadFromConfiguration()
+    // What the profile-wide fields were last filled from: a field that still shows it has no edit of the user's.
+    private ProfileDocument? _configShown;
+
+    /// <param name="keepEdits">Saved elsewhere: a field the user changed since it was filled keeps the change; the rest show
+    /// what's saved now, so a save never writes their old value back (PC-SYNC-1).</param>
+    private void LoadFromConfiguration(bool keepEdits = false)
     {
         ProfileDocument document = _configuration.Editing;
+        ProfileDocument? shown = keepEdits ? _configShown : null;
+        string Text(string field, Func<ProfileDocument, string> saved) =>
+            shown is not null && field != saved(shown) ? field : saved(document);
 
-        FocusMinutes = document.PomodoroDefaults.FocusLength.TotalMinutes.ToString("0");
-        ShortBreakMinutes = document.PomodoroDefaults.ShortBreakLength.TotalMinutes.ToString("0");
-        LongBreakMinutes = document.PomodoroDefaults.LongBreakLength.TotalMinutes.ToString("0");
-        CyclesBeforeLongBreak = document.PomodoroDefaults.CyclesBeforeLongBreak.ToString();
+        FocusMinutes = Text(FocusMinutes, saved => saved.PomodoroDefaults.FocusLength.TotalMinutes.ToString("0"));
+        ShortBreakMinutes = Text(ShortBreakMinutes, saved => saved.PomodoroDefaults.ShortBreakLength.TotalMinutes.ToString("0"));
+        LongBreakMinutes = Text(LongBreakMinutes, saved => saved.PomodoroDefaults.LongBreakLength.TotalMinutes.ToString("0"));
+        CyclesBeforeLongBreak = Text(CyclesBeforeLongBreak, saved => saved.PomodoroDefaults.CyclesBeforeLongBreak.ToString());
 
-        NudgeSeconds = document.Escalation.NudgeAfter.TotalSeconds.ToString("0");
-        OverlaySeconds = document.Escalation.OverlayAfter.TotalSeconds.ToString("0");
-        EnforceSeconds = document.Escalation.EnforceAfter.TotalSeconds.ToString("0");
+        NudgeSeconds = Text(NudgeSeconds, saved => saved.Escalation.NudgeAfter.TotalSeconds.ToString("0"));
+        OverlaySeconds = Text(OverlaySeconds, saved => saved.Escalation.OverlayAfter.TotalSeconds.ToString("0"));
+        EnforceSeconds = Text(EnforceSeconds, saved => saved.Escalation.EnforceAfter.TotalSeconds.ToString("0"));
 
-        BypassWaitSeconds = document.Bypass.WaitDuration.TotalSeconds.ToString("0");
-        MinReasonLength = document.Bypass.MinReasonLength.ToString();
+        BypassWaitSeconds = Text(BypassWaitSeconds, saved => saved.Bypass.WaitDuration.TotalSeconds.ToString("0"));
+        MinReasonLength = Text(MinReasonLength, saved => saved.Bypass.MinReasonLength.ToString());
 
-        RelockAtMidnight = document.Locks.RelockAtMidnight;
-        LooseningDelayMinutes = document.Locks.LooseningDelay.TotalMinutes.ToString("0");
+        if (shown is null || RelockAtMidnight == shown.Locks.RelockAtMidnight)
+        {
+            RelockAtMidnight = document.Locks.RelockAtMidnight;
+        }
+
+        LooseningDelayMinutes = Text(LooseningDelayMinutes, saved => saved.Locks.LooseningDelay.TotalMinutes.ToString("0"));
+        _configShown = document;
     }
 
     private static bool TryReadPositive(string text, string label, out int value, List<string>? problems)
