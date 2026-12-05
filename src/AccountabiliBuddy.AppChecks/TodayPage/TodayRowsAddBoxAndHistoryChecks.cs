@@ -54,12 +54,13 @@ internal static class TodayRowsAddBoxAndHistoryChecks
         var plainNoLabel = new AccountabiliBuddy.App.ViewModels.TaskListRowViewModel(fixKey, "Plain", "25 min", (_, _) => { });
         var plainNoTime = new AccountabiliBuddy.App.ViewModels.TaskListRowViewModel(fixKey, "Plain", string.Empty, (_, _) => { }) { CategoryName = "ePT", CategoryBrush = blue };
         var plainNothing = new AccountabiliBuddy.App.ViewModels.TaskListRowViewModel(fixKey, "Plain", string.Empty, (_, _) => { });
-        Check("todayfix/line: a plain task reads '● <label> · 25 min', with its time also at the right",
-            plain.TodayLineText == "● ePT · 25 min" && !plain.HasTodayParent && plain.ShowsTodayDotBeforeTail && !plain.ShowsTodayDotAfterParent && plain.HasTimeText,
+        // Owner 2026-11-23 (43c657f2): every row's line starts after the ↳ icon, a task's too, so its words start with "↳ ".
+        Check("todayfix/line: a plain task reads '↳ ● <label> · 25 min', with its time also at the right",
+            plain.TodayLineText == "↳ ● ePT · 25 min" && !plain.HasTodayParent && plain.ShowsTodayDotBeforeTail && !plain.ShowsTodayDotAfterParent && plain.HasTimeText,
             plain.TodayLineText);
-        Check("todayfix/line: no label = '25 min' alone; no time = '● <label>' alone; neither = no line at all",
-            plainNoLabel.TodayLineText == "25 min" && !plainNoLabel.ShowsTodayDotBeforeTail && plainNoLabel.HasTodayLine
-            && plainNoTime.TodayLineText == "● ePT" && !plainNoTime.ShowsTodayDotBeforeTail && plainNoTime.HasTodayLine
+        Check("todayfix/line: no label = '↳ 25 min' alone; no time = '↳ ● <label>' alone; neither = no line at all",
+            plainNoLabel.TodayLineText == "↳ 25 min" && !plainNoLabel.ShowsTodayDotBeforeTail && plainNoLabel.HasTodayLine
+            && plainNoTime.TodayLineText == "↳ ● ePT" && !plainNoTime.ShowsTodayDotBeforeTail && plainNoTime.HasTodayLine
             && plainNothing.TodayLineText.Length == 0 && !plainNothing.HasTodayLine,
             $"{plainNoLabel.TodayLineText} | {plainNoTime.TodayLineText} | '{plainNothing.TodayLineText}'");
         var flagged = new AccountabiliBuddy.App.ViewModels.TaskListRowViewModel(fixKey, "Late", "25 min", (_, _) => { })
@@ -75,7 +76,7 @@ internal static class TodayRowsAddBoxAndHistoryChecks
             flagged.HasTodayFlags && flagged.TodayFlags.Count == 2 && flagged.TodayFlags[0].Text == "Overdue 3 d" && flagged.TodayFlags[1].OpensConflict && !plain.HasTodayFlags);
         var finishedRow = plain.WithSubText("3:00 PM · 10 min before");
         Check("todayfix/line: a Reminders due today row keeps its label and reads its reminder as the last part",
-            finishedRow.TodayLineText == "● ePT · 3:00 PM · 10 min before", finishedRow.TodayLineText);
+            finishedRow.TodayLineText == "↳ ● ePT · 3:00 PM · 10 min before", finishedRow.TodayLineText);
 
         Check("todayfix/header: 'This session' reads '3 ready · 60 min' before a session and '1/3 · 75 min' in one",
             AccountabiliBuddy.App.ViewModels.TodaySessionHint.Of(false, 0, 3, 3, 60) == "3 ready · 60 min"
@@ -104,7 +105,11 @@ internal static class TodayRowsAddBoxAndHistoryChecks
             && fixRowXaml.Contains("<Style Selector=\"Panel.todayOnly\">\n            <Setter Property=\"IsVisible\" Value=\"False\" />", StringComparison.Ordinal)
             && fixRowXaml.Contains("<Style Selector=\"StackPanel.todayRows Panel.tasksOnly\">\n            <Setter Property=\"IsVisible\" Value=\"False\" />", StringComparison.Ordinal)
             && fixRowXaml.Contains("<Style Selector=\"StackPanel.todayRows Panel.categorySlot\">\n            <Setter Property=\"IsVisible\" Value=\"False\" />", StringComparison.Ordinal)
-            && System.Text.RegularExpressions.Regex.Matches(fixRowXaml, "<Panel Classes=\"tasksOnly\"").Count == 4);
+            // The Tasks page's lines: the label pill before the title, the Shelf column's line (Tasks redesign 4c, 46481841), the plain
+            // sub-line, the step line and the detail line; all five sit in tasksOnly panels.
+            && System.Text.RegularExpressions.Regex.Matches(fixRowXaml, "<Panel Classes=\"tasksOnly\"").Count == 5
+            && fixRowXaml.Contains("<Panel Classes=\"tasksOnly\" DockPanel.Dock=\"Left\">\n                            <Button Classes=\"labelPill\"", StringComparison.Ordinal)
+            && fixRowXaml.Contains("<Panel Classes=\"tasksOnly\">\n                        <Grid Classes=\"rowSub\" ColumnDefinitions=\"Auto,*\" Margin=\"0,1,0,0\">", StringComparison.Ordinal));
         Check("todayfix/view: outside Today nothing changed for the Tasks page (the Today line is hidden by default; the styles need the todayRows ancestor)",
             !FixRead("Views/TasksView.axaml").Contains("todayRows", StringComparison.Ordinal) && !FixRead("Views/TaskColumnView.axaml").Contains("todayRows", StringComparison.Ordinal)
             && fixRowXaml.Contains("<Style Selector=\"TextBlock.mainTitle\">\n            <Setter Property=\"FontSize\" Value=\"14.5\" />\n            <Setter Property=\"FontWeight\" Value=\"Medium\" />", StringComparison.Ordinal));
@@ -152,9 +157,18 @@ internal static class TodayRowsAddBoxAndHistoryChecks
         string addXaml = FixRead("Views/AddBoxView.axaml");
         string addCode = FixRead("Views/AddBoxView.axaml.cs");
         string addInput = FixRead("Views/AddBoxInput.cs");
-        Check("addbox/collapse: at rest the pill is always 160 wide (empty or a draft), full width only while in use: nothing else moves",
-            addXaml.Contains("<Style Selector=\"Border.addPill\">\n            <Setter Property=\"Width\" Value=\"160\" />", StringComparison.Ordinal)
-            && addXaml.Contains("<Style Selector=\"Border.addPill.expanded\">\n            <Setter Property=\"Width\" Value=\"NaN\" />\n            <Setter Property=\"HorizontalAlignment\" Value=\"Stretch\" />", StringComparison.Ordinal));
+        // Tasks redesign 4a.35-4a.36 (556a8582): the pill fills the add row at rest and in use, so its width never changes at all.
+        List<string> addPillStyles = System.Text.RegularExpressions.Regex.Matches(addXaml, "<Style Selector=\"Border\\.addPill[^\"]*\">(.*?)</Style>",
+                System.Text.RegularExpressions.RegexOptions.Singleline)
+            .Select(match => match.Groups[1].Value).ToList();
+        Check("addbox/collapse: the pill is as wide at rest (empty or a draft) as in use: it fills the add row either way, so nothing else moves",
+            addXaml.Contains("<Style Selector=\"Border.addPill\">\n            <Setter Property=\"HorizontalAlignment\" Value=\"Stretch\" />", StringComparison.Ordinal)
+            && addPillStyles.Count >= 2
+            && addPillStyles.All(style => !style.Contains("Property=\"Width\"", StringComparison.Ordinal) && !style.Contains("MaxWidth", StringComparison.Ordinal)
+                && !style.Contains("Property=\"HorizontalAlignment\" Value=\"Left\"", StringComparison.Ordinal))
+            && addXaml.Contains("<Border x:Name=\"Pill\" Classes=\"addPill\" Classes.resting=\"{Binding IsResting}\" Classes.expanded=\"{Binding IsExpanded}\"", StringComparison.Ordinal)
+            && !System.Text.RegularExpressions.Regex.IsMatch(addXaml, "<Border x:Name=\"Pill\"[^>]*\\b(Width|MaxWidth)="),
+            string.Join(" | ", addPillStyles.Select(style => style.Trim())));
         Check("addbox/collapse: a press anywhere off the box (seen at the window, handled or not) lets go of the keyboard; a press inside it, or while its own menu is open, doesn't",
             addCode.Contains("_topLevel?.AddHandler(PointerPressedEvent, OnAnyPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);", StringComparison.Ordinal)
             && addCode.Contains("if (Box.IsFocused && !IsInside(e.Source as Avalonia.Visual))\n        {\n            _input.Leave();", StringComparison.Ordinal)

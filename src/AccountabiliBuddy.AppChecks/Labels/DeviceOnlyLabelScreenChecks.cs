@@ -117,11 +117,22 @@ internal static class DeviceOnlyLabelScreenChecks
         Check("group by label: no column for a hidden label; its task is under No label",
             byLabel.Groups.Select(group => group.Title).Order().SequenceEqual(["Home", "No label", "WorkA"]) && byLabel.Groups.Single(group => group.Title == "No label").Tasks.Any(task => task.Id == T(1)),
             string.Join(",", byLabel.Groups.Select(group => group.Title)));
+        // The PC has no Group by Tag any more (Tasks redesign 4c, 46481841): a view stored as "tag" shows as Bins there, so no tag column at
+        // all. The shared grouping rule (TaskViewRules, kept for stored views) still leaves the hidden tag out and puts a task whose only
+        // tags are hidden under No tag.
         views.Modify(_ => TaskViewConfig.Everything with { Group = TaskViewConfig.GroupTag });
         TaskViewResult byTag = views.Query();
+        TaskItem onlyHiddenTag = new(Guid.Parse("b1b1b1b1-0000-0000-0000-000000000099"), "only a hidden tag", TaskBin.Later, 99, now, now, now, Tags: ["gym"]);
+        TaskViewResult byTagRule = TaskViewRules.Apply(
+            store.Lists.Tasks.Select(item => item.Task).Where(task => task.IsLive).Append(onlyHiddenTag),
+            TaskViewConfig.Everything with { Group = TaskViewConfig.GroupTag },
+            new TaskViewContext(now, TimeZoneInfo.Local, store.Lists.Labels.Select(item => item.Label).ToList(), LabelShown: store.LabelShown, TagShown: store.TagShown));
         Check("group by tag: no column for a hidden tag; a task with only hidden tags is under No tag",
-            !byTag.Groups.Any(group => group.Title == "#gym") && byTag.Groups.Any(group => group.Title == "#errands") && byTag.Groups.Any(group => group.Title == "#mine"),
-            string.Join(",", byTag.Groups.Select(group => group.Title)));
+            views.Working.Group == TaskViewConfig.GroupTag && !byTag.Groups.Any(group => group.Title.StartsWith('#'))
+            && byTag.Groups.SelectMany(group => group.Tasks).Any(task => task.Id == T(1))
+            && !byTagRule.Groups.Any(group => group.Title == "#gym") && byTagRule.Groups.Any(group => group.Title == "#errands") && byTagRule.Groups.Any(group => group.Title == "#mine")
+            && byTagRule.Groups.FirstOrDefault(group => group.Title == "No tag") is { } noTag && noTag.Tasks.Any(task => task.Id == onlyHiddenTag.Id),
+            string.Join(",", byTag.Groups.Select(group => group.Title)) + " / " + string.Join(",", byTagRule.Groups.Select(group => group.Title)));
         views.Modify(_ => TaskViewConfig.Everything with { NoLabel = true });
         Check("filter: the No label filter takes a task whose label is hidden", views.Query().Groups.SelectMany(group => group.Tasks).Any(task => task.Id == T(1)));
         Check("search: @secret finds nothing for a hidden label", views.Find("@secret").Count == 0 && views.Find("@work").Count == 1);
