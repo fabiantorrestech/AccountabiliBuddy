@@ -190,6 +190,12 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
             say("${pc.name}'s session already has ${OverLimitStore.MAX_TASKS} tasks. It may park this as a bare come-back, so it stays in Later.", null)
             return
         }
+        // The same for a To sort task still in Auto-saved: the PC would keep a copy outside the session while this one stays, so it would show twice.
+        if (ref.kind == TaskKind.ComeBack && pc.checklist.tasks.size >= OverLimitStore.MAX_TASKS &&
+            lists.autoSaved.value.any { it.id == ref.id && it.deletedAt == null }) {
+            say("${pc.name}'s session already has ${OverLimitStore.MAX_TASKS} tasks, so this stays in To sort.", null)
+            return
+        }
 
         val problem = when (ref.kind) {
             TaskKind.Later -> {
