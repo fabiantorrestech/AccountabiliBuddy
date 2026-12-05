@@ -113,7 +113,7 @@ fun NoisePage(isCurrent: Boolean) {
                     modifier = Modifier.heightIn(min = 48.dp).clickable(onClickLabel = "Switch device", role = Role.Button) { pickNext() }
                         .padding(horizontal = 28.dp),
                 ) {
-                    Icon(painterResource(R.drawable.ic_swap_horiz), contentDescription = "Switch device", modifier = Modifier.size(16.dp), tint = Color(0xFF99F6E4))
+                    Icon(painterResource(R.drawable.ic_swap_horiz), contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF99F6E4))
                     Text(target.deviceName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF99F6E4))
                 }
             }
@@ -139,7 +139,7 @@ fun NoisePage(isCurrent: Boolean) {
                         IconButton(onClick = { send(NoiseRemote.Command(NoiseRemote.NEXT)) }) { Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Next noise", modifier = Modifier.size(24.dp)) }
                     }
                     Text(
-                        target.status ?: "Crown: volume", fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                        target.status ?: "Crown: volume", fontSize = 10.sp, maxLines = if (pcs.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                         color = if (target.warning) Color(0xFFFCA5A5) else Color(0x99FFFFFF),
                         modifier = Modifier.padding(horizontal = 28.dp),
                     )

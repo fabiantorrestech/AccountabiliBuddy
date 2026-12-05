@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -26,9 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.engine.EventCategoryResolver
@@ -86,8 +85,10 @@ fun EventActionsSheet(event: CalendarEvent, onDismiss: () -> Unit) {
                 }
 
                 SectionLabel("Classify as")
-                categories.forEach { category ->
-                    CategoryRow(category, selected = current?.id == category.id) { message = actions.classify(event, category, wholeSeries) }
+                Column(Modifier.selectableGroup()) {
+                    categories.forEach { category ->
+                        CategoryRow(category, selected = current?.id == category.id) { message = actions.classify(event, category, wholeSeries) }
+                    }
                 }
                 ActionRow("Don't classify") { message = actions.classify(event, null, wholeSeries) }
                 ActionRow("Back to automatic") { message = actions.backToAutomatic(event, wholeSeries) }
@@ -127,11 +128,7 @@ private fun SectionLabel(text: String) {
 private fun CategoryRow(category: DayCategory, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                this.selected = selected
-                stateDescription = if (selected) "Selected" else "Not selected"
-            }
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

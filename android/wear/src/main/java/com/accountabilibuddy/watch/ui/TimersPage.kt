@@ -193,9 +193,9 @@ private fun CustomLength(isCurrent: Boolean, onStart: (Int) -> Unit, onCancel: (
     ) {
         Text("Custom timer", fontSize = 13.sp, color = Color(TIMER_COLOR))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { minutes = (minutes - 1).coerceAtLeast(1) }, modifier = Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_remove), contentDescription = "Decrease minutes", modifier = Modifier.size(24.dp)) }
+            IconButton(onClick = { minutes = (minutes - 1).coerceAtLeast(1) }, modifier = Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_remove), contentDescription = "Take a minute off", modifier = Modifier.size(24.dp)) }
             Text(WatchText.duration(minutes), fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-            IconButton(onClick = { minutes = (minutes + 1).coerceAtMost(MAX_MINUTES) }, modifier = Modifier.size(40.dp)) { Text("+", fontSize = 18.sp) }
+            IconButton(onClick = { minutes = (minutes + 1).coerceAtMost(MAX_MINUTES) }, modifier = Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_add), contentDescription = "Add a minute", modifier = Modifier.size(24.dp)) }
         }
         Text("Crown: minutes", fontSize = 10.sp, color = Color(0x99FFFFFF))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
