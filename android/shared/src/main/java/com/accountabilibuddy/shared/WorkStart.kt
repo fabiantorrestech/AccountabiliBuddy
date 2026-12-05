@@ -29,7 +29,7 @@ object WorkStart {
 
     /** The stretch the nudge is for at [now]: begun within [NUDGE_WITHIN], with no session running. Null otherwise. */
     fun due(snapshot: WatchSnapshot, now: Instant): Instant? {
-        if (snapshot.running != null) {
+        if (snapshot.liveRunning(now) != null) {
             return null
         }
 
@@ -38,7 +38,7 @@ object WorkStart {
 
     /** The start of the work stretch [now] is in, while no session runs; null outside work or during a session. */
     fun current(snapshot: WatchSnapshot, now: Instant): Instant? {
-        if (snapshot.running != null || snapshot.parts.none { it.kind == "watch" && it.start <= now && now < it.end }) {
+        if (snapshot.liveRunning(now) != null || snapshot.parts.none { it.kind == "watch" && it.start <= now && now < it.end }) {
             return null
         }
 
@@ -73,7 +73,7 @@ object WorkStart {
 
     /** When the next nudge could come (for the phone's next wake-up): the repeat in a stretch, else the next stretch's start. */
     fun nextNudgeAt(snapshot: WatchSnapshot?, now: Instant, lastNudge: Instant?, repeatMinutes: Int): Instant? {
-        if (snapshot == null || snapshot.running != null) {
+        if (snapshot == null || snapshot.liveRunning(now) != null) {
             return null
         }
 
@@ -86,7 +86,7 @@ object WorkStart {
 
     /** The next stretch start after [now] (the watch's buzz), while no session runs; null for none today. */
     fun next(snapshot: WatchSnapshot?, now: Instant): Instant? {
-        if (snapshot == null || snapshot.running != null) {
+        if (snapshot == null || snapshot.liveRunning(now) != null) {
             return null
         }
 
