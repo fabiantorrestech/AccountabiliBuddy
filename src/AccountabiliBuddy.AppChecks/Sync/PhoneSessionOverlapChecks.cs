@@ -341,8 +341,10 @@ internal static class PhoneSessionOverlapChecks
         string pickups = File.ReadAllText(src + "Services/Sync/PcPickupsService.cs");
         Check("PS1a follow-up: pickups of another PC's running session are keyed by its session start",
             pickups.Contains("device.File.Running?.SessionStartedAt is DateTimeOffset started", StringComparison.Ordinal));
-        Check("S4: the PC's sync-file tasks go as stubs when local", app.Contains("syncCoordinator.TasksOf", StringComparison.Ordinal)
-            && app.Contains("LabelledForSync(checklist).Select(task => task.ForSyncFile()).ToList() : null;", StringComparison.Ordinal));
+        // #51 (ADR 95): the session's tasks for the file are TasksForGoals (the record's tasks plus the open ones sent back, labelled for sync).
+        string sessionTasksSource = File.ReadAllText(src + "Services/SessionTasksService.cs");
+        Check("S4: the PC's sync-file tasks go as stubs when local", app.Contains("syncCoordinator.TasksOf = start => sessionTasks.TasksForGoals(start)?.Select(task => task.ForSyncFile()).ToList();", StringComparison.Ordinal)
+            && sessionTasksSource.Contains("return worked.HasTasks ? LabelledForSync(worked) : null;", StringComparison.Ordinal));
         Check("S5: the receiving PC passes its trusted now to every received-session reader",
             app.Contains("ReceivedSessions.Closed(receivedDevices.Devices, time.GetUtcNow())", StringComparison.Ordinal)
             && app.Contains("ReceivedSessions.Closed([device], time.GetUtcNow())", StringComparison.Ordinal));

@@ -95,8 +95,11 @@ internal static class DeviceOnlyLabelScreenFixChecks
         await Seed(1, "later copy", TaskBin.Queued, secretB.Id, "clientx", "errands");
         await Seed(2, "today copy", TaskBin.Queued, secretB.Id, "clientx", "errands");
         await Seed(3, "parked copy", TaskBin.Queued, secretB.Id, "clientx", "errands");
+        await Seed(4, "returned task", TaskBin.Queued, secretB.Id, "clientx", "errands");
         await Settle();
         await actions.MoveToSessionAsync([T(1), T(2), T(3)]);
+        await Settle();
+        await actions.MoveToSessionAsync([T(4)], "the fourth one is left open on purpose");
         await Settle();
         SessionTask? draftTask = tasks.Current.Tasks.FirstOrDefault(task => task.Id == T(1));
         Check("session: the checklist task keeps the label and the hidden tag (full, filtered only at display)",
@@ -112,24 +115,43 @@ internal static class DeviceOnlyLabelScreenFixChecks
 
         Check("session: a session starts", sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30)));
         await Settle();
+        // #51 (ADR 95): a plain end sends its open tasks back to Next, so the record keeps only the finished ones; T(1) to T(3) are
+        // finished here so the past-session copies below still have record tasks to copy, and T(4) is left open to go back.
+        foreach (Guid finished in new[] { T(1), T(2), T(3) })
+        {
+            await tasks.ToggleAsync(finished);
+        }
+
+        await Settle();
         sessions.EndSession("ending early on purpose here");
         await Settle();
-        IReadOnlyList<SessionTask> record = tasks.History.Last().Tasks;
-        Check("record: the ended session's record holds the full label and tags of each unfinished task",
-            record.Count == 3 && record.All(task => task.Category == "SecretB" && TaskLabels.Has(task.Labels, "clientx") && TaskLabels.Has(task.Labels, "errands")),
-            string.Join(" | ", record.Select(task => $"{task.Category} {string.Join(",", task.Labels ?? [])}")));
+        SessionChecklist ended = tasks.History.Last();
+        IReadOnlyList<SessionTask> record = ended.Tasks;
+        Check("record: the ended session's record holds the full label and tags of each task (finished ones; the open one is kept apart for goals)",
+            record.Count == 3 && record.All(task => task.IsDone && task.Category == "SecretB" && TaskLabels.Has(task.Labels, "clientx") && TaskLabels.Has(task.Labels, "errands"))
+            && ended.ReturnedOpen is [{ } keptOpen] && keptOpen.Id == T(4) && keptOpen.Category == "SecretB" && TaskLabels.Has(keptOpen.Labels, "clientx") && TaskLabels.Has(keptOpen.Labels, "errands"),
+            string.Join(" | ", record.Concat(ended.ReturnedOpen ?? []).Select(task => $"{task.Category} {string.Join(",", task.Labels ?? [])}")));
         Check("record: it shows No label here (display filtered)", record.All(task => tasks.ShownCategory(task.CategoryId, task.Category, task.CategoryColor).Name is null));
+        TaskItem? returned = store.Lists.Tasks.FirstOrDefault(item => item.Id == T(4) && item.Task.IsLive)?.Task;
+        Check("returned (#51): the open task is back in Next as the same task with the hidden label and tags, and it is the same for the owning device",
+            returned is { Bin: TaskBin.Next } && returned.LabelId == secretB.Id && TaskLabels.Has(returned.Tags, "clientx") && TaskLabels.Has(returned.Tags, "errands") && OnA(returned),
+            $"{returned?.Bin} {returned?.LabelId} {string.Join(",", returned?.Tags ?? [])}");
+        Check("returned (#51): going back did not join the hidden label or tag", StillHidden());
 
-        // goal counting: counting is data (label and tag rules), whatever is shown
-        var goalSession = new GoalFocusSession([], record, false);
-        Check("goal: focus on a hidden label still counts", GoalFocusAttribution.Matches(goalSession, new GoalSourceRule(Guid.NewGuid(), GoalSourceType.FocusLabel, LabelId: secretB.Id), tagsAvailable: true));
-        Check("goal: focus on a hidden tag still counts", GoalFocusAttribution.Matches(goalSession, new GoalSourceRule(Guid.NewGuid(), GoalSourceType.FocusTag, Tag: "clientx"), tagsAvailable: true));
+        // goal counting: counting is data (label and tag rules), whatever is shown; the open task sent back still counts for the session
+        IReadOnlyList<SessionTask> worked = tasks.TasksForGoals(ended.SessionStart!.Value) ?? [];
+        var goalSession = new GoalFocusSession([], worked.Where(task => !task.IsDone).ToList(), false);
+        Check("goal: focus on a hidden label still counts (the returned task, #51)", worked.Any(task => task.Id == T(4))
+            && GoalFocusAttribution.Matches(goalSession, new GoalSourceRule(Guid.NewGuid(), GoalSourceType.FocusLabel, LabelId: secretB.Id), tagsAvailable: true));
+        Check("goal: focus on a hidden tag still counts (the returned task, #51)", GoalFocusAttribution.Matches(goalSession, new GoalSourceRule(Guid.NewGuid(), GoalSourceType.FocusTag, Tag: "clientx"), tagsAvailable: true));
 
         // synced history
         IReadOnlyList<SyncTaskHistoryEntry> forSync = tasks.TaskHistoryForSync();
         List<SessionTask> synced = forSync.SelectMany(entry => entry.Tasks ?? []).ToList();
         Check("history: the synced session history carries the full label and tags", synced.Count >= 3 && synced.All(task => task.Category == "SecretB" && TaskLabels.Has(task.Labels, "clientx")),
             string.Join(" | ", synced.Select(task => $"{task.Category} {string.Join(",", task.Labels ?? [])}")));
+        Check("history (#51): the session's checklist in the sync file carries the returned task, open, with the full label and tags",
+            worked.Select(task => task.ForSyncFile()).FirstOrDefault(task => task.Id == T(4)) is { IsDone: false } fileTask && fileTask.Category == "SecretB" && TaskLabels.Has(fileTask.Labels, "clientx"));
 
         // ---- past-session copies keep them (and they reach the device that owns them)
         Guid? laterId = await tasks.MoveHistoryTaskToLaterAsync(T(1));

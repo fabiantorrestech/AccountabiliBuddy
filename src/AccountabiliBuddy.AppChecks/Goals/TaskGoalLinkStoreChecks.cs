@@ -216,30 +216,42 @@ internal static class TaskGoalLinkStoreChecks
             firstBack is { GoalId: var goal, DueOn: var dueOn } && goal == GoalA && dueOn == due && firstBack.Reminders is { Count: 1 },
             $"{sentBack} {firstBack?.GoalId} {firstBack?.DueOn} {firstBack?.Reminders?.Count}");
 
-        // ---- SH1: tomorrow's first task picked from a past session's Unfinished is a new task that takes the held original's goal link
-        await Seed(40, "left unfinished", TaskBin.Queued, GoalB);
+        // ---- SH1: tomorrow's first task picked from a past session is a new task that takes the held original's goal link.
+        // #51 (ADR 95): a plain end sends an open task back to Next as the same task (its link with it), so a past session's record
+        // holds only finished tasks; the pick is made from one of those (Done today), whose copy is still held.
+        await Seed(40, "finished in the session", TaskBin.Queued, GoalB);
+        await Seed(42, "left open in the session", TaskBin.Queued, GoalA);
         await Settle();
-        clock.Now = clock.Now.AddSeconds(1);
-        await actions.MoveToSessionAsync([T(40)]);
+        // A minute on: a record whose start is within 5 s of the last one's is taken as that session's end replayed, and not written again.
+        clock.Now = clock.Now.AddMinutes(1);
+        await actions.MoveToSessionAsync([T(40), T(42)]);
         await Settle();
         Check("take first (SH1 setup): a session starts with it", sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30)) && store.IsHeld(T(40)));
         await Settle();
+        await tasks.ToggleAsync(T(40));
+        await Settle();
         sessions.EndSession("ending early on purpose here");
         await Settle();
+        TaskItem? returnedOpen = store.Lists.Tasks.FirstOrDefault(item => item.Id == T(42) && item.Task.IsLive)?.Task;
+        Check("plain end (#51): the open task is back in Next as the same task with its goal link", returnedOpen is { Bin: TaskBin.Next } && returnedOpen.GoalId == GoalA,
+            $"{returnedOpen?.Bin} {returnedOpen?.GoalId}");
         clock.Now = clock.Now.AddSeconds(1);
-        await tasks.TakeFirstFromListAsync(AccountabiliBuddy.App.ViewModels.PulledListKind.Unfinished, T(40), "unfinished again");
+        await tasks.TakeFirstFromListAsync(AccountabiliBuddy.App.ViewModels.PulledListKind.DoneToday, T(40), "unfinished again");
         await Settle();
         Guid? pickedId = tasks.Current.Tasks.FirstOrDefault(task => task.Title == "unfinished again")?.Id;
         TaskItem? picked = pickedId is Guid pid ? store.Lists.Tasks.FirstOrDefault(item => item.Id == pid && item.Task.IsLive)?.Task : null;
-        Check("take first: a pick from Unfinished is a new task that carries the held original's goal link (SH1)", pickedId is not null && pickedId != T(40) && picked?.GoalId == GoalB, $"picked={pickedId} {picked?.GoalId}");
+        Check("take first: a pick from a past session is a new task that carries the held original's goal link (SH1)", pickedId is not null && pickedId != T(40) && picked?.GoalId == GoalB, $"picked={pickedId} {picked?.GoalId}");
 
         // ---- GS5b review S2: the shutdown's Unfinished step (AddCarriedAsync with the row's checklist task id) keeps the goal link
         await Seed(41, "carried at shutdown", TaskBin.Queued, GoalB);
         await Settle();
-        clock.Now = clock.Now.AddSeconds(1);
+        clock.Now = clock.Now.AddMinutes(1);
         await actions.MoveToSessionAsync([T(41)]);
         await Settle();
         Check("shutdown carry (setup): a session starts with the linked task", sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30)) && store.IsHeld(T(41)));
+        await Settle();
+        // #51: left open it would go back to Next itself; finished, its record row and held copy stay (as a pre-#51 record's open row does).
+        await tasks.ToggleAsync(T(41));
         await Settle();
         sessions.EndSession("ending early on purpose here");
         await Settle();

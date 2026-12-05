@@ -157,6 +157,12 @@ internal static class ArchiveOtherPcTasksChecks
         taskStore.ActivateBlocking(
             TaskMigration.Run(new TaskMigrationInput([], [], [], [], [], [], null, clock.GetUtcNow(), TimeZoneInfo.Local, true)),
             new Dictionary<Guid, Guid>());
+        Guid T(int n) => Guid.Parse($"c1c1c1c1-0000-0000-0000-{n:D12}");
+        // #51 (ADR 95): a plain end now sends its open tasks back to Next, so an own past task left open is in a record an older app
+        // wrote (kept 90 days after the upgrade): seeded as that app left it, a finished task and an open one.
+        DateTimeOffset started = clock.GetUtcNow().AddMinutes(-30);
+        PreReturnHistory.SeedBlocking(store, protector,
+            [new SessionChecklist(started, false, [new SessionTask(T(1), "Own done task", started.AddMinutes(10), []), new SessionTask(T(2), "Own open task", null, [])])]);
         var tasks = new SessionTasksService(store, protector, sessions, clock);
         tasks.LoadBlocking();
         var settled = new PastSettledStore(store, clock);
@@ -165,18 +171,7 @@ internal static class ArchiveOtherPcTasksChecks
         tasks.PastSettled = settled;
         tasks.Deleted = deleted;
         tasks.UseTaskStore(taskStore);
-        var actions = new TaskActionsService(taskStore, tasks, clock);
-        Guid T(int n) => Guid.Parse($"c1c1c1c1-0000-0000-0000-{n:D12}");
-        await actions.AddAsync(T(1), "Own done task", TaskBin.Queued, null, null, null);
-        await actions.AddAsync(T(2), "Own open task", TaskBin.Queued, null, null, null);
-        await Task.Delay(150);
-        await actions.MoveToSessionAsync([T(1), T(2)]);
-        await Task.Delay(150);
-        Check("setup: a session starts", sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30)));
-        await Task.Delay(150);
-        await tasks.ToggleAsync(T(1));
-        sessions.EndSession("ending early on purpose here");
-        await Task.Delay(300);
+        Check("setup: a record from before #51 is read in", tasks.History.Count == 1);
         Check("setup: both tasks are in this PC's history", tasks.History.SelectMany(checklist => checklist.Tasks).Count(task => task.Id == T(1) || task.Id == T(2)) == 2,
             string.Join(",", tasks.History.SelectMany(checklist => checklist.Tasks).Select(task => task.Title)));
 

@@ -54,7 +54,7 @@ internal static class ArchiveSyncedNotesChecks
         public TaskActionsService? Actions { get; set; }
     }
 
-    internal static World NewWorld(string name, Guid id, DateTimeOffset now, Dictionary<Guid, string>? names = null)
+    internal static World NewWorld(string name, Guid id, DateTimeOffset now, Dictionary<Guid, string>? names = null, IReadOnlyList<SessionChecklist>? preReturnHistory = null)
     {
         string dir = DataDirGuard.NewFolder("ar1b-" + name);
         var clock = new Clock(now);
@@ -67,6 +67,11 @@ internal static class ArchiveSyncedNotesChecks
         taskStore.ActivateBlocking(
             TaskMigration.Run(new TaskMigrationInput([], [], [], [], [], [], null, clock.GetUtcNow(), TimeZoneInfo.Local, true)),
             new Dictionary<Guid, Guid>());
+        if (preReturnHistory is not null)
+        {
+            PreReturnHistory.SeedBlocking(store, protector, preReturnHistory);
+        }
+
         var tasks = new SessionTasksService(store, protector, sessions, clock);
         tasks.LoadBlocking();
         var settled = new PastSettledStore(store, clock);
@@ -156,22 +161,15 @@ internal static class ArchiveSyncedNotesChecks
     {
         void Check(string name, bool ok, string detail = "") => check("ar1b/pc: " + name, ok, detail);
         var names = new Dictionary<Guid, string> { [idA] = "Work PC", [idB] = "Home PC", [idC] = "Third PC" };
-        World a = NewWorld("rd-a", idA, now, names);
-        World b = NewWorld("rd-b", idB, now, names);
-        World c = NewWorld("rd-c", idC, now, names);
         Guid T(int n) => Guid.Parse($"e1e1e1e1-0000-0000-0000-{n:D12}");
 
-        // A runs a session: Y done, Z left open. It ends; the checklist is in A's history.
-        await a.Actions!.AddAsync(T(1), "Write the report", TaskBin.Queued, null, null, null);
-        await a.Actions!.AddAsync(T(2), "Email Sam", TaskBin.Queued, null, null, null);
-        await Task.Delay(150);
-        await a.Actions!.MoveToSessionAsync([T(1), T(2)]);
-        await Task.Delay(150);
-        a.Sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30));
-        await Task.Delay(150);
-        await a.Tasks.ToggleAsync(T(1));
-        a.Sessions.EndSession("ending early on purpose here");
-        await Task.Delay(300);
+        // A ran a session: Y done, Z left open; the checklist is in A's history. #51 (ADR 95): a plain end now sends Z back to Next, so a
+        // past task left open is in a record an older app wrote (kept 90 days after the upgrade): A's is seeded as that app left it.
+        DateTimeOffset started = now.AddMinutes(-30);
+        World a = NewWorld("rd-a", idA, now, names,
+            [new SessionChecklist(started, false, [new SessionTask(T(1), "Write the report", started.AddMinutes(10), []), new SessionTask(T(2), "Email Sam", null, [])])]);
+        World b = NewWorld("rd-b", idB, now, names);
+        World c = NewWorld("rd-c", idC, now, names);
         Check("setup: A's history holds both tasks", a.Tasks.History.SelectMany(checklist => checklist.Tasks).Count(task => task.Id == T(1) || task.Id == T(2)) == 2);
         IReadOnlyList<SyncTaskHistoryEntry> AFile() => a.Tasks.TaskHistoryForSync();
         await b.Received.ReceiveAsync(idA, "Work PC", AFile());

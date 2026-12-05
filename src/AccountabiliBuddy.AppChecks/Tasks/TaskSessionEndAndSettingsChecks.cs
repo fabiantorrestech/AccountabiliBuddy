@@ -81,7 +81,7 @@ internal static class TaskSessionEndAndSettingsChecks
         await Settle();
         Check("m5t4: a later list change doesn't delete them (TombstoneConsumed's exception)", new[] { T(12), T(13), T(14) }.All(id => Live(id)?.Bin == TaskBin.Queued));
 
-        // A plain end still uses its tasks: one moved in and left unfinished is not put back.
+        // A plain end sends its open tasks back too (#51, ADR 95): to Next, as the same tasks; the record keeps them apart for goals only.
         await actions.MoveToSessionAsync([T(12)]);
         await Settle();
         sessions.StartManual(Guid.NewGuid(), TimeSpan.FromMinutes(30));
@@ -89,11 +89,11 @@ internal static class TaskSessionEndAndSettingsChecks
         Check("m5t4: the returned task can join a later session", sessionTasks.Current.Tasks.Any(t => t.Id == T(12)) && sessionTasks.Current.SessionStart is not null);
         sessions.EndSession("ending early on purpose here");
         await Settle();
-        Check("m5t4: a plain end leaves it in its record (not back in Queued)", Live(T(12)) is null && !sessionTasks.Current.UnfinishedToQueued,
+        Check("m5t4 (#51, ADR 95): a plain end sends it back to Next as the same task (not Queued)", Live(T(12))?.Bin == TaskBin.Next && !sessionTasks.Current.UnfinishedToQueued,
             Live(T(12))?.Bin.ToString() ?? "gone");
-        Check("m5rev/end: left open in the later session it shows under 'Unfinished from past sessions' (no stale 'moved' record)",
-            sessionTasks.PastUnfinished().Any(p => p.Task.Id == T(12)));
-        Check("m5rev/end: a task id is in one session record only", sessionTasks.History.SelectMany(r => r.Tasks).Count(t => t.Id == T(12)) == 1);
+        Check("m5rev/end (#51): left open in the later session it is back in Next, not under 'Unfinished from past sessions' (no stale 'moved' record)",
+            sessionTasks.PastUnfinished().All(p => p.Task.Id != T(12)) && sessionTasks.History.LastOrDefault()?.ReturnedOpen?.Any(t => t.Id == T(12)) == true);
+        Check("m5rev/end: a task id is in one session record at most", sessionTasks.History.SelectMany(r => r.Tasks).Count(t => t.Id == T(12)) <= 1);
 
         // ---- M5 conflict fixes: Ctrl+Z right after a "Changed on both devices" pick ----
         Guid phoneId = Guid.Parse("33333333-0000-0000-0000-000000000003");
