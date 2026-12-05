@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using AccountabiliBuddy.App.Services;
 using AccountabiliBuddy.App.Services.Sync;
 using AccountabiliBuddy.Core.Domain;
@@ -30,6 +31,10 @@ public sealed partial class ProfilesViewModel : ObservableObject
 
     // Every saved profile this tab has seen, so a profile added elsewhere can be told from one deleted here.
     private readonly HashSet<Guid> _knownProfileIds = new();
+
+    // What each saved profile's editor was last filled from or saved as, by profile id (see EditKey): an editor that still
+    // matches has no edit of the user's, so a change made elsewhere can replace it (PC-SYNC-4).
+    private readonly Dictionary<Guid, string> _shownKeys = new();
 
     public ProfilesViewModel(
         ConfigurationService configuration,
@@ -212,6 +217,11 @@ public sealed partial class ProfilesViewModel : ObservableObject
             }
         }
 
+        if (!_configuration.IsReadOnly)
+        {
+            RememberShown();
+        }
+
         StatusMessage = _configuration.IsReadOnly
             ? "Not saved: settings are read-only (see banner)."
             : waiting is null ? "Saved." : "Saved. Looser changes wait for the countdown above.";
@@ -373,6 +383,41 @@ public sealed partial class ProfilesViewModel : ObservableObject
         }
 
         SelectedProfile = Profiles.FirstOrDefault(editor => editor.Id == selectedId) ?? Profiles.FirstOrDefault();
+        RememberShown();
+    }
+
+    /// <summary>Every editor as it is now counts as what's saved (just filled, or just saved).</summary>
+    private void RememberShown()
+    {
+        _shownKeys.Clear();
+        foreach (ProfileEditorViewModel editor in Profiles)
+        {
+            _shownKeys[editor.Id] = EditKey(editor);
+        }
+    }
+
+    /// <summary>What Save would write for this editor: the profile (or why it can't be built) and this PC's own choices for it.</summary>
+    private static string EditKey(ProfileEditorViewModel editor)
+    {
+        string profile = editor.TryBuild(out FocusProfile? built, out string? error) ? JsonSerializer.Serialize(built) : "not valid: " + error;
+        return string.Join(
+            "\n",
+            profile,
+            JsonSerializer.Serialize(editor.ToOverlay()),
+            string.Join("|", editor.ToExpectedBlocks().Order(StringComparer.Ordinal)),
+            editor.PreTickForExemptions);
+    }
+
+    /// <summary>A profile added or changed here and not saved yet.</summary>
+    private bool IsEdited(ProfileEditorViewModel editor)
+    {
+        return !_shownKeys.TryGetValue(editor.Id, out string? shown) || shown != EditKey(editor);
+    }
+
+    /// <summary>Something here isn't saved yet: a profile added, deleted or changed.</summary>
+    private bool HasUnsavedEdits()
+    {
+        return Profiles.Count != _shownKeys.Count || Profiles.Any(IsEdited);
     }
 
     /// <summary>The device rows: this PC's profile count and running profile, and each phone that sent a file (using this PC's profiles for now).</summary>
@@ -438,25 +483,102 @@ public sealed partial class ProfilesViewModel : ObservableObject
         {
             if (settings.Profiles.TryGetValue(editor.Id, out ProfileOverlay? overlay))
             {
+                bool edited = IsEdited(editor);
                 editor.ShowOverlay(overlay);
+                if (!edited)
+                {
+                    _shownKeys[editor.Id] = EditKey(editor); // What's saved, not an edit.
+                }
             }
         }
     }
 
     /// <summary>
-    /// Rules can be added outside this tab (the classify prompt, the Integrations tab). Merge those in
-    /// without discarding edits that have not been saved yet.
+    /// Profiles change outside this tab: rules added (the classify prompt, the Integrations tab), another device's edits
+    /// and deletions, a restore. With nothing unsaved here the tab shows what's saved now. With unsaved edits, every
+    /// profile not edited here shows what's saved now (or goes, when it was deleted elsewhere); an edited one keeps the
+    /// edits, gets rules added elsewhere, and Save keeps it, so Save never puts back what wasn't edited here (PC-SYNC-4).
     /// </summary>
     private void OnConfigurationChanged(object? sender, ProfileDocument current)
     {
+        IReadOnlyList<FocusProfile> saved = _configuration.Editing.Profiles;
+        if (!HasUnsavedEdits())
+        {
+            int newRules = saved.Where(profile => Profiles.Any(editor => editor.Id == profile.Id))
+                .SelectMany(profile => profile.Rules)
+                .Count(rule => !_knownRuleIds.Contains(rule.Id));
+            LoadFromConfiguration();
+            ShowRulesAdded(newRules);
+            return;
+        }
+
+        var savedById = saved.ToDictionary(profile => profile.Id);
+        var changedElsewhere = new List<string>();
         int added = 0;
-        foreach (FocusProfile profile in _configuration.Editing.Profiles)
+        for (int index = Profiles.Count - 1; index >= 0; index--)
+        {
+            ProfileEditorViewModel editor = Profiles[index];
+            bool edited = IsEdited(editor);
+            if (!savedById.TryGetValue(editor.Id, out FocusProfile? profile))
+            {
+                if (!_shownKeys.ContainsKey(editor.Id))
+                {
+                    continue; // Added here, not saved yet.
+                }
+
+                // Deleted elsewhere: an untouched one goes; an edited one stays (Save keeps it), and the note says so.
+                if (edited)
+                {
+                    changedElsewhere.Add($"{editor.Name} (deleted there)");
+                    continue;
+                }
+
+                _shownKeys.Remove(editor.Id);
+                Profiles.Remove(editor);
+                if (SelectedProfile == editor)
+                {
+                    SelectedProfile = Profiles.FirstOrDefault();
+                }
+
+                continue;
+            }
+
+            ProfileEditorViewModel fresh = CreateEditor(profile);
+            string freshKey = EditKey(fresh);
+            if (!edited)
+            {
+                if (freshKey != _shownKeys[editor.Id])
+                {
+                    bool selected = SelectedProfile == editor;
+                    Profiles[index] = fresh;
+                    if (selected)
+                    {
+                        SelectedProfile = fresh;
+                    }
+                }
+
+                added += profile.Rules.Count(rule => _knownRuleIds.Add(rule.Id));
+                _shownKeys[editor.Id] = freshKey;
+            }
+            else if (freshKey == EditKey(editor))
+            {
+                _shownKeys[editor.Id] = freshKey; // Saved as edited here.
+            }
+            else if (_shownKeys.TryGetValue(editor.Id, out string? shown) && shown != freshKey)
+            {
+                changedElsewhere.Add(editor.Name);
+            }
+        }
+
+        foreach (FocusProfile profile in saved)
         {
             ProfileEditorViewModel? editor = Profiles.FirstOrDefault(candidate => candidate.Id == profile.Id);
             if (editor is null && _knownProfileIds.Add(profile.Id))
             {
-                // A whole profile added elsewhere (the Session tab's example profile).
-                Profiles.Add(CreateEditor(profile));
+                // A whole profile added elsewhere (the Session tab's example profile, another device).
+                ProfileEditorViewModel addedEditor = CreateEditor(profile);
+                Profiles.Add(addedEditor);
+                _shownKeys[profile.Id] = EditKey(addedEditor);
                 _knownRuleIds.UnionWith(profile.Rules.Select(rule => rule.Id));
                 SelectedProfile ??= Profiles[^1];
                 continue;
@@ -469,6 +591,16 @@ public sealed partial class ProfilesViewModel : ObservableObject
             }
         }
 
+        ShowRulesAdded(added);
+        if (changedElsewhere.Count > 0)
+        {
+            StatusMessage = $"Changed elsewhere (e.g. on another device) while you were editing: {string.Join(", ", changedElsewhere.Distinct())}. "
+                + "Your edits are kept; Save puts your version of these profiles, Revert shows the saved ones.";
+        }
+    }
+
+    private void ShowRulesAdded(int added)
+    {
         if (added > 0)
         {
             StatusMessage = added == 1
