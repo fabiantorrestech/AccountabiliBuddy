@@ -93,12 +93,14 @@
                     <TextBlock Text="{Binding Text}" FontSize="13.5" Foreground="{DynamicResource Ab.Ink}" TextWrapping="Wrap" VerticalAlignment="Center"
                                AutomationProperties.LiveSetting="Polite" />
                 </Button>
-                <Button Grid.Column="1" Classes="toastUndo" Content="{Binding ActionText}" Command="{Binding RunActionCommand}" IsVisible="{Binding HasAction}"
-                        AutomationProperties.Name="{Binding ActionText}" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" IsVisible="{Binding HasUndo}">
-                    <Button Classes="toastUndo" Content="Undo" Command="{Binding UndoCommand}" AutomationProperties.Name="Undo" ToolTip.Tip="Undo (Ctrl+Z)" />
-                    <TextBlock Classes="muted" Text="Ctrl+Z" FontFamily="{DynamicResource Ab.NumeralFont}" FontSize="11" FontWeight="Medium"
-                               VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button Classes="toastUndo" Content="{Binding ActionText}" Command="{Binding RunActionCommand}" IsVisible="{Binding HasAction}"
+                            AutomationProperties.Name="{Binding ActionText}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" IsVisible="{Binding HasUndo}">
+                        <Button Classes="toastUndo" Content="Undo" Command="{Binding UndoCommand}" AutomationProperties.Name="Undo" ToolTip.Tip="Undo (Ctrl+Z)" />
+                        <TextBlock Classes="muted" Text="Ctrl+Z" FontFamily="{DynamicResource Ab.NumeralFont}" FontSize="11" FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
                 </StackPanel>
                 <Button Grid.Column="2" Classes="toastClose" Command="{Binding DismissCommand}" AutomationProperties.Name="Dismiss" ToolTip.Tip="Dismiss">
                     <mi:MaterialIcon Kind="Close" Width="14" Height="14" Foreground="{DynamicResource Ab.Muted}" />
