@@ -12,10 +12,14 @@ import androidx.wear.watchface.complications.data.RangedValueComplicationData
 import androidx.wear.watchface.complications.data.ShortTextComplicationData
 import androidx.wear.watchface.complications.data.TimeDifferenceComplicationText
 import androidx.wear.watchface.complications.data.TimeDifferenceStyle
+import androidx.wear.watchface.complications.datasource.ComplicationDataTimeline
 import androidx.wear.watchface.complications.datasource.ComplicationRequest
-import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
+import androidx.wear.watchface.complications.datasource.SuspendingTimelineComplicationDataSourceService
+import androidx.wear.watchface.complications.datasource.TimeInterval
+import androidx.wear.watchface.complications.datasource.TimelineEntry
 import com.accountabilibuddy.shared.Glance
 import com.accountabilibuddy.shared.RunningSession
+import com.accountabilibuddy.shared.SnapshotBuilder
 import com.accountabilibuddy.shared.WatchGlance
 import com.accountabilibuddy.watch.WatchActivity
 import com.accountabilibuddy.watch.link.SnapshotStore
@@ -28,12 +32,20 @@ import java.time.ZoneId
  * runs, its time counts by itself on the watch face (down to the phase's end, or up for a session with no set end),
  * titled with the profile or "Break". Tapping opens the app.
  */
-class FocusComplicationService : SuspendingComplicationDataSourceService() {
-    override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
+class FocusComplicationService : SuspendingTimelineComplicationDataSourceService() {
+    override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationDataTimeline? {
         val snapshot = SnapshotStore.snapshot(this).value
         val now = Instant.now()
+        val zone = ZoneId.systemDefault()
         val running = snapshot?.liveRunning(now)
-        return data(request.complicationType, WatchGlance.from(snapshot, now, ZoneId.systemDefault()), running)
+        val shown = data(request.complicationType, WatchGlance.from(snapshot, now, zone), running) ?: return null
+        // A session with no set end is believed only until its data is NO_END_LIMIT old (WatchSnapshot.liveRunning); the watch face's
+        // count-up would go on past that with no new snapshot, so the count-up is a timeline entry until then and the day without the
+        // session is what shows after it (the default).
+        val limitAt = snapshot?.dataAt?.plus(SnapshotBuilder.NO_END_LIMIT)?.takeIf { running != null && running.endsAt == null && it.isAfter(now) }
+        val after = limitAt?.let { data(request.complicationType, WatchGlance.from(snapshot, it, zone), null) }
+            ?: return ComplicationDataTimeline(shown, emptyList())
+        return ComplicationDataTimeline(after, listOf(TimelineEntry(TimeInterval(now, limitAt), shown)))
     }
 
     override fun getPreviewData(type: ComplicationType): ComplicationData? =
