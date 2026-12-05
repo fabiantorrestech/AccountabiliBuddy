@@ -60,8 +60,9 @@ object EssentialsReturnWatch {
      */
     fun start(context: Context, openedEssentialFromScreen: Boolean) {
         val app = context.applicationContext as CompanionApp
-        // Nothing to come back to outside a session, or in one without Essentials.
-        if (!sessionWithEssentials(app, TrustedTime.now())) {
+        // Nothing to come back to outside a session, or in one without Essentials. Phone down came up over the screen: it is the
+        // session's screen then and brings itself back ([PhoneDownLaunch.scheduleReopen]).
+        if (!sessionWithEssentials(app, TrustedTime.now()) || app.phoneDownOnScreen) {
             stop()
             return
         }

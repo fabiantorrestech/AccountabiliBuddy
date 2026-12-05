@@ -125,6 +125,9 @@ class PhoneDownActivity : ComponentActivity() {
         super.onResume()
         (application as CompanionApp).phoneDownOnScreen = true
         PhoneDownLaunch.cancelReopen()
+        // Phone down is the session's screen now and brings itself back (Home, "Putting it away"): the Essentials return watch must
+        // not open Essentials over what this screen intends (it would 3 s after "Putting it away", or after a work use ends).
+        com.accountabilibuddy.companion.essentials.EssentialsReturnWatch.stop()
         handler.removeCallbacksAndMessages(null)
         stillAppliesCheck.run()
     }
