@@ -109,18 +109,49 @@ public sealed partial class SessionTasksService
     /// their checklist in the sync file no longer carry the title). Only a delete the user made: a running session holding its tasks
     /// back from the list is no delete.
     /// </summary>
-    public async Task DropReturnedAsync(IReadOnlyList<Guid> taskIds)
+    /// <returns>What was dropped (each record's session start with the task), for <see cref="RestoreReturnedAsync"/> when the delete is undone.</returns>
+    public async Task<IReadOnlyList<(DateTimeOffset? SessionStart, SessionTask Task)>> DropReturnedAsync(IReadOnlyList<Guid> taskIds)
     {
         HashSet<Guid> deleted = taskIds.ToHashSet();
         if (!_history.Any(item => HoldsReturned(item, deleted)))
         {
-            return;
+            return [];
         }
 
+        List<(DateTimeOffset? SessionStart, SessionTask Task)> dropped = _history
+            .SelectMany(item => (item.ReturnedOpen ?? []).Where(task => deleted.Contains(task.Id)).Select(task => (item.SessionStart, task)))
+            .ToList();
         _history = _history.Select(item => HoldsReturned(item, deleted)
             ? item with { ReturnedOpen = item.ReturnedOpen!.Where(task => !deleted.Contains(task.Id)).ToList() is { Count: > 0 } kept ? kept : null }
             : item).ToList();
         await SaveHistoryAsync();
+        return dropped;
+    }
+
+    /// <summary>
+    /// The delete that dropped these tasks from their records (<see cref="DropReturnedAsync"/>) was undone and they are back in the list:
+    /// each record that still exists lists it again as sent back to Next. One already listed, or whose record is gone, is left alone.
+    /// </summary>
+    public async Task RestoreReturnedAsync(IReadOnlyList<(DateTimeOffset? SessionStart, SessionTask Task)> dropped)
+    {
+        bool changed = false;
+        foreach ((DateTimeOffset? sessionStart, SessionTask task) in dropped)
+        {
+            int at = _history.FindIndex(item => item.SessionStart == sessionStart && !item.OutsideSession);
+            if (at < 0 || _history[at].ReturnedOpen?.Any(held => held.Id == task.Id) == true)
+            {
+                continue;
+            }
+
+            SessionChecklist record = _history[at];
+            _history = _history.Select((item, index) => index == at ? record with { ReturnedOpen = [.. record.ReturnedOpen ?? [], task] } : item).ToList();
+            changed = true;
+        }
+
+        if (changed)
+        {
+            await SaveHistoryAsync();
+        }
     }
 
     private static bool HoldsReturned(SessionChecklist item, HashSet<Guid> ids)

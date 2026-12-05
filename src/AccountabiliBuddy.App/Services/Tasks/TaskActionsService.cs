@@ -23,6 +23,9 @@ public sealed class TaskActionsService
     // The Recently deleted entries a Bring back took out, kept with its undo entry so undoing it puts them back.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TaskUndoEntry, List<DeletedItem>> _bringBackEntries = new();
 
+    // A Delete's undo entry -> the tasks it dropped from the records that sent them back to Next, put back when it is undone (PC-TASKS-4).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TaskUndoEntry, IReadOnlyList<(DateTimeOffset? SessionStart, SessionTask Task)>> _droppedReturned = new();
+
     public TaskActionsService(TaskStore store, SessionTasksService? session, TimeProvider time)
     {
         _store = store;
@@ -304,8 +307,12 @@ public sealed class TaskActionsService
         bool deleted = await RunAsync(TaskActionKind.Delete, ids.Count, (lists, self, now) => TaskActions.Delete(lists, ids, now, self), toast);
         if (deleted && _session is not null)
         {
-            // A task a session sent back to Next and the user then deleted no longer counts in that session's record.
-            await _session.DropReturnedAsync(ids);
+            // A task a session sent back to Next and the user then deleted no longer counts in that session's record (until it is undone).
+            IReadOnlyList<(DateTimeOffset? SessionStart, SessionTask Task)> dropped = await _session.DropReturnedAsync(ids);
+            if (dropped.Count > 0 && _undo.Peek is { } entry)
+            {
+                _droppedReturned.AddOrUpdate(entry, dropped);
+            }
         }
 
         return deleted;
@@ -564,6 +571,13 @@ public sealed class TaskActionsService
             {
                 await deletedStore.ReinstateAsync(item);
             }
+        }
+
+        // Undoing a Delete lists the tasks it dropped from their sessions' records again, those that are back in the list.
+        if (_droppedReturned.TryGetValue(popped, out IReadOnlyList<(DateTimeOffset? SessionStart, SessionTask Task)>? dropped) && _session is not null)
+        {
+            HashSet<Guid> live = _store.Lists.Tasks.Where(item => item.Task.IsLive).Select(item => item.Id).ToHashSet();
+            await _session.RestoreReturnedAsync(dropped.Where(drop => live.Contains(drop.Task.Id) && !skipped.Contains(drop.Task.Id)).ToList());
         }
 
         int touched = popped.Tasks.Keys.Union(popped.Log.Keys).Count();
