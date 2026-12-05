@@ -1390,7 +1390,7 @@ class CompanionApp : Application() {
         sleepOffWatch = appScope.launch {
             while (true) {
                 val due = sleepSync.pendingOffAt() ?: break
-                val wait = java.time.Duration.between(java.time.Instant.now(), due).toMillis().coerceIn(1_000L, 30_000L)
+                val wait = java.time.Duration.between(com.accountabilibuddy.companion.guidance.TrustedTime.now(), due).toMillis().coerceIn(1_000L, 30_000L)
                 delay(wait)
                 if (sleepSync.applyPendingOffIfDue()) {
                     Refresher.refresh(this@CompanionApp)
