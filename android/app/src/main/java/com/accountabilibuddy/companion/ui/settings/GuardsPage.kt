@@ -198,7 +198,7 @@ private fun GuardsList(
             })
             pcName == null -> {
                 add(PageRow(SettingsAnchors.PROFILES) {
-                    Note("${state.importedFrom ?: "From the PC"}; imported ${state.importedAt ?: ""}. Edit profiles on the PC and import again.")
+                    Note("${state.importedFrom ?: "From the PC"}; imported ${state.importedAt?.let { clock.storedStamp(it) } ?: ""}. Edit profiles on the PC and import again.")
                 })
                 profiles.forEach { profile -> add(PageRow("profile-${profile.id}") { ProfileCard(profile) }) }
             }
@@ -213,7 +213,7 @@ private fun GuardsList(
                     ProfileDeviceRow(
                         title = pcName,
                         icon = Icons.Outlined.Computer,
-                        detail = "${profiles.size} profile${if (profiles.size == 1) "" else "s"} · $running · synced ${state.importedAt ?: "not yet"}",
+                        detail = "${profiles.size} profile${if (profiles.size == 1) "" else "s"} · $running · synced ${state.importedAt?.let { clock.storedStamp(it) } ?: "not yet"}",
                         expanded = pcExpanded,
                         onToggle = { pcExpanded = !pcExpanded },
                     )
