@@ -406,14 +406,14 @@ public sealed partial class HistoryViewModel : ObservableObject
         }
 
         _refreshedOn = localNow.Date;
-        var startOfToday = new DateTimeOffset(localNow.Date, localNow.Offset);
+        // Every bound is a local midnight with its own offset, so a day of 23 or 25 hours (a clock change) is whole and ends where the next begins.
+        DateTimeOffset startOfToday = ToOffset(localNow.Date);
         DateTime day = (SelectedDay ?? localNow.Date).Date;
-        DateTimeOffset startOfDay = new(day, _timeProvider.LocalTimeZone.GetUtcOffset(day));
         (DateTimeOffset from, DateTimeOffset to) = Period switch
         {
-            HistoryPeriod.Week => (startOfToday.AddDays(-6), startOfToday.AddDays(1)),
-            HistoryPeriod.Day => (startOfDay, startOfDay.AddDays(1)),
-            _ => (startOfToday, startOfToday.AddDays(1)),
+            HistoryPeriod.Week => (ToOffset(localNow.Date.AddDays(-6)), ToOffset(localNow.Date.AddDays(1))),
+            HistoryPeriod.Day => (ToOffset(day), ToOffset(day.AddDays(1))),
+            _ => (startOfToday, ToOffset(localNow.Date.AddDays(1))),
         };
         _from = from;
         _to = to;
