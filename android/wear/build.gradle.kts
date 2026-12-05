@@ -15,8 +15,8 @@ android {
         // Wear OS 3 and newer (every Pixel Watch).
         minSdk = 30
         targetSdk = 36
-        versionCode = 185
-        versionName = "0.1.85"
+        versionCode = 186
+        versionName = "0.1.86"
     }
 
     buildTypes {
