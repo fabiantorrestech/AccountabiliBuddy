@@ -58,13 +58,13 @@
         android:visibility="gone" />
 
     <!-- The noise player's play/pause (when a sound folder is chosen). -->
-    <TextView
+    <ImageView
         android:id="@+id/timeline_noise"
         android:layout_width="44dp"
         android:layout_height="44dp"
         android:layout_gravity="center_vertical"
-        android:gravity="center"
-        android:textSize="24sp"
+        android:scaleType="center"
+        android:padding="10dp"
         android:visibility="gone"
         android:contentDescription="@string/noise_toggle" />
 </LinearLayout>
