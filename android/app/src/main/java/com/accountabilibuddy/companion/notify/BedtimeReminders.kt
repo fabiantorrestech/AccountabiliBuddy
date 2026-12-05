@@ -44,11 +44,16 @@ object BedtimeReminders {
     /** Tonight: its bedtime and the reminders for this phone or its watch; null past bedtime or with sleep off. */
     data class Tonight(val night: String, val bedtime: LocalDateTime, val due: List<BedtimeReminderTimes.Due>)
 
-    fun tonight(context: Context, now: LocalDateTime = LocalDateTime.now()): Tonight? {
+    /**
+     * With [duringNight] (only [fire]) the night that has begun still counts until the wake time, so the reminder at bedtime
+     * (0 minutes before) and a snooze ending at or after bedtime still ring; [fire] lets each through only on time (within the grace).
+     */
+    fun tonight(context: Context, now: LocalDateTime = LocalDateTime.now(), duringNight: Boolean = false): Tonight? {
         val state = (context.applicationContext as CompanionApp).store.state.value
         if (!state.sleep.enabled) return null
         val night = state.sleep.toSchedule(state.document.dayPlan).nightAround(now)
-        if (!night.end.isAfter(night.start) || !now.isBefore(night.start)) return null
+        if (!night.end.isAfter(night.start)) return null
+        if (!now.isBefore(night.start) && !(duringNight && now.isBefore(night.end))) return null
         val due = BedtimeReminderTimes.forNight(night.start, state.sleep.reminders)
             .filter { BedtimeReminder.PHONE in it.reminder.devices || BedtimeReminder.WATCH in it.reminder.devices }
         return Tonight(BedtimeReminderTimes.nightId(night.start), night.start, due)
@@ -90,13 +95,16 @@ object BedtimeReminders {
     fun fire(context: Context, clock: ClockFormat, now: LocalDateTime = LocalDateTime.now()) {
         // ADR 68: an alarm set before ProductaBuddy took effect rings nothing (not here, not on the watch) and sets no next one.
         if ((context.applicationContext as com.accountabilibuddy.companion.CompanionApp).guidance.isCompanion) return
-        val tonight = tonight(context, now)
+        val tonight = tonight(context, now, duringNight = true)
         val prefs = prefs(context, tonight?.night)
         val fired = prefs.getStringSet(KEY_FIRED, emptySet()).orEmpty().toMutableSet()
         val nowInstant = now.atZone(ZoneId.systemDefault()).toInstant()
+        val pastBedtime = tonight != null && !now.isBefore(tonight.bedtime)
         val snoozes = snoozes(context)
-        snoozes.filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.keys.forEach { number ->
+        snoozes.filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.forEach { (number, at) ->
             clearSnooze(context, number)
+            // Past bedtime a snooze rings only on time (within the grace), as the due reminders below: one that ended long ago stays quiet.
+            if (pastBedtime && at.isBefore(nowInstant.minus(BedtimeReminderTimes.GRACE))) return@forEach
             tonight?.due?.firstOrNull { it.number == number }?.let { show(context, clock, tonight, it, now) }
         }
         tonight?.due?.filter { it.number.toString() !in fired && !it.at.isAfter(now.plusSeconds(5)) && it.at.isAfter(now.minus(BedtimeReminderTimes.GRACE)) }
