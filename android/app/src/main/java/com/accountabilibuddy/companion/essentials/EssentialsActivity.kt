@@ -479,8 +479,10 @@ private fun timeLeft(app: CompanionApp, kind: EssentialsKind, now: Instant): Str
         val wake = night.end.atZone(java.time.ZoneId.systemDefault()).toInstant()
         return "Up at ${night.end.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))} · ${minutes(Duration.between(now, wake))}"
     }
-    EssentialsLaunch.ownSessionStart(app, now)?.let { (_, end) ->
-        return end?.let { "Focus · ${minutes(Duration.between(now, it))} left" } ?: "Session running"
+    // The phone's own session keeps its times on network time (ADR 70), so its time left is counted from it.
+    val trusted = com.accountabilibuddy.companion.guidance.TrustedTime.now()
+    EssentialsLaunch.ownSessionStart(app, trusted)?.let { (_, end) ->
+        return end?.let { "Focus · ${minutes(Duration.between(trusted, it))} left" } ?: "Session running"
     }
     val running = app.sync.received.value
         .filter { it.file.device.kind == com.accountabilibuddy.shared.sync.SyncDeviceCard.KIND_PC }
