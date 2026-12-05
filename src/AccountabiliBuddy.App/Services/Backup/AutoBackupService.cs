@@ -154,7 +154,12 @@ public sealed class AutoBackupService : IDisposable
         Directory.CreateDirectory(folder);
         string extension = BackupKinds.Extension(kind);
         await File.WriteAllTextAsync(Path.Combine(folder, stamp + extension), BackupEnvelope.Seal(json, BackupProtection.None));
-        foreach (string old in Directory.GetFiles(folder, "*" + extension).OrderByDescending(path => path, StringComparer.Ordinal).Skip(Keep))
+        // The newest by when each file was written (UTC), not by its local-time name: after the clock goes back (flying west, the DST
+        // fall-back hour) a new backup's name sorts before older ones, and would be deleted at once (PC-SYNC-6).
+        IEnumerable<string> newestFirst = Directory.GetFiles(folder, "*" + extension)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .ThenByDescending(path => path, StringComparer.Ordinal);
+        foreach (string old in newestFirst.Skip(Keep))
         {
             File.Delete(old);
         }
