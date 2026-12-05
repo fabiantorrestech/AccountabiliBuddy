@@ -317,7 +317,23 @@ public sealed partial class BackupKindCardViewModel : ObservableObject, IDisposa
             return;
         }
 
-        RestoreResult result = await _backups.RestoreAsync(_opened, BackupKinds.Parts(Kind, true) & _opened.Parts, overwrite);
+        RestoreResult result;
+        try
+        {
+            result = await _backups.RestoreAsync(_opened, BackupKinds.Parts(Kind, true) & _opened.Parts, overwrite);
+        }
+        catch (FormatException ex)
+        {
+            // PH-SYNC-1: a part that can't be read is found before anything changes.
+            Status = ex.Message;
+            return;
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException or InvalidOperationException)
+        {
+            Status = $"Restore stopped: part of the backup couldn't be read ({ex.Message}). What was restored before it stays.";
+            return;
+        }
+
         _opened = null;
         IsOpened = false;
         NeedsRestart = result.NeedsRestart;

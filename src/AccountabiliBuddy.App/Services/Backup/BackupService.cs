@@ -5,6 +5,7 @@ using AccountabiliBuddy.Core.Backup;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Ports;
 using AccountabiliBuddy.Core.Storage;
+using AccountabiliBuddy.Core.Sync;
 
 namespace AccountabiliBuddy.App.Services.Backup;
 
@@ -186,6 +187,7 @@ public sealed class BackupService
     public async Task<RestoreResult> RestoreAsync(BackupContent content, BackupParts parts, bool overwrite)
     {
         parts &= content.Parts;
+        CheckReadable(content, parts);
         string? safetyBackup = overwrite ? await SaveSafetyBackupAsync() : null;
         var summary = new List<string>();
         bool needsRestart = false;
@@ -255,6 +257,64 @@ public sealed class BackupService
         }
 
         return new RestoreResult(needsRestart, safetyBackup, summary);
+    }
+
+    /// <summary>
+    /// Reads every part this restore takes before anything changes (PH-SYNC-1), so a part that can't be read (e.g. a phone's backup
+    /// with times this PC can't read) stops the whole restore instead of leaving it half done.
+    /// </summary>
+    /// <exception cref="FormatException">A part can't be read; nothing was restored.</exception>
+    private void CheckReadable(BackupContent content, BackupParts parts)
+    {
+        string part = "content";
+        try
+        {
+            if (parts.HasFlag(BackupParts.Profiles) && content.Profiles is not null)
+            {
+                part = "profiles";
+                _ = ProfileDocumentSerializer.Deserialize(content.Profiles);
+            }
+
+            if (parts.HasFlag(BackupParts.SyncedSettings) && content.Synced is { } synced && Synced is not null)
+            {
+                part = "synced settings";
+                if (synced.TryGetValue("sleep", out JsonElement sleep))
+                {
+                    _ = sleep.Deserialize<SleepSettings>(SyncJson.Options);
+                }
+
+                if (synced.TryGetValue("daybar", out JsonElement dayBar))
+                {
+                    _ = dayBar.Deserialize<DayBarSettings>(SyncJson.Options);
+                }
+
+                if (synced.TryGetValue("goal", out JsonElement goal))
+                {
+                    _ = goal.Deserialize<GoalSettings>(SyncJson.Options);
+                }
+
+                if (synced.TryGetValue("guidance", out JsonElement mode) && mode.ValueKind != JsonValueKind.String)
+                {
+                    throw new JsonException("The mode isn't text.");
+                }
+            }
+
+            if (parts.HasFlag(BackupParts.TaskLists) && content.Tasks is JsonElement tasks && Tasks is not null)
+            {
+                part = "task lists";
+                _ = tasks.Deserialize<TaskListsExport>(SyncJson.Options);
+            }
+
+            if (parts.HasFlag(BackupParts.TaskLists) && content.Goals is JsonElement goals && Goals is not null)
+            {
+                part = "goals";
+                _ = goals.Deserialize<GoalsExport>(SyncJson.Options);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or UnsupportedSchemaVersionException)
+        {
+            throw new FormatException($"The backup's {part} can't be read on this PC, so nothing was restored.", ex);
+        }
     }
 
     private async Task<BackupContent> CreateContentAsync(BackupParts parts, bool includeSecrets)
