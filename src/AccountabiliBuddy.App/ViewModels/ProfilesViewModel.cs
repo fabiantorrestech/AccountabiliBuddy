@@ -495,23 +495,14 @@ public sealed partial class ProfilesViewModel : ObservableObject
 
     /// <summary>
     /// Profiles change outside this tab: rules added (the classify prompt, the Integrations tab), another device's edits
-    /// and deletions, a restore. With nothing unsaved here the tab shows what's saved now. With unsaved edits, every
-    /// profile not edited here shows what's saved now (or goes, when it was deleted elsewhere); an edited one keeps the
-    /// edits, gets rules added elsewhere, and Save keeps it, so Save never puts back what wasn't edited here (PC-SYNC-4).
+    /// and deletions, a restore. Every profile not edited here shows what's saved now (or goes, when it was deleted elsewhere); an
+    /// edited one keeps the edits, gets rules added elsewhere, and Save keeps it, so Save never puts back what wasn't edited here
+    /// (PC-SYNC-4). Only an editor whose saved profile changed is replaced (keeping its search and filters), so a save that changed
+    /// nothing here keeps the selection, the rule ticks and the "New profile…" question, with or without unsaved edits.
     /// </summary>
     private void OnConfigurationChanged(object? sender, ProfileDocument current)
     {
         IReadOnlyList<FocusProfile> saved = _configuration.Editing.Profiles;
-        if (!HasUnsavedEdits())
-        {
-            int newRules = saved.Where(profile => Profiles.Any(editor => editor.Id == profile.Id))
-                .SelectMany(profile => profile.Rules)
-                .Count(rule => !_knownRuleIds.Contains(rule.Id));
-            LoadFromConfiguration();
-            ShowRulesAdded(newRules);
-            return;
-        }
-
         var savedById = saved.ToDictionary(profile => profile.Id);
         var changedElsewhere = new List<string>();
         int added = 0;
@@ -550,6 +541,9 @@ public sealed partial class ProfilesViewModel : ObservableObject
                 if (freshKey != _shownKeys[editor.Id])
                 {
                     bool selected = SelectedProfile == editor;
+                    fresh.RuleSearch = editor.RuleSearch;
+                    fresh.TargetFilter = editor.TargetFilter;
+                    fresh.VerdictFilter = editor.VerdictFilter;
                     Profiles[index] = fresh;
                     if (selected)
                     {
