@@ -1227,6 +1227,12 @@ class CompanionApp : Application() {
 
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
                 if (com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning) return
+                if (intent.action == android.content.Intent.ACTION_USER_PRESENT) {
+                    // As the pinned service does while it runs: without it (its card off, or Android refused its start) an unlock
+                    // during a session still lands on the essentials screen or Phone down and re-sends the LockMyPhone-Extended hold.
+                    com.accountabilibuddy.companion.essentials.EssentialsLaunch.onUnlock(applicationContext)
+                    syncOnUnlock()
+                }
                 val at = android.os.SystemClock.elapsedRealtime()
                 if (lastAt != 0L && at - lastAt < SCREEN_REFRESH_GAP_MS) return
                 lastAt = at
