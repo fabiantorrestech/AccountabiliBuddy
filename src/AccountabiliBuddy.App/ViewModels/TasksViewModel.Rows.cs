@@ -254,6 +254,16 @@ public sealed partial class TasksViewModel
             {
                 await _actions.UndoAsync();
             }
+            else if (key.Kind == TaskRowKind.Later)
+            {
+                // A Shelf tick went through the old lists and settled into History at once (no undo entry, no live task to reopen):
+                // untick it the way Finished today does, which opens the item again and drops its "done outside a session" record.
+                await _tasks.SetTickedAsync(key.Id, false);
+            }
+            else if (key.Kind == TaskRowKind.ComeBack)
+            {
+                await _comebacks.UntickAsync(key.Id);
+            }
             else
             {
                 await _actions.ReopenAsync([key.Id]);
