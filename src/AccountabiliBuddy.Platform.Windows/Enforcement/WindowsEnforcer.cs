@@ -27,4 +27,15 @@ public sealed class WindowsEnforcer : IEnforcer
 
         return Task.CompletedTask;
     }
+
+    public bool IsMinimized(string windowId)
+    {
+        if (!nint.TryParse(windowId, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out nint handle))
+        {
+            return true;
+        }
+
+        var window = new HWND(handle);
+        return !PInvoke.IsWindow(window) || !PInvoke.IsWindowVisible(window) || PInvoke.IsIconic(window);
+    }
 }

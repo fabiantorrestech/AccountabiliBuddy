@@ -8,4 +8,10 @@ public interface IEnforcer
 {
     /// <summary>Minimizes a window. Does nothing if the window no longer exists.</summary>
     Task MinimizeWindowAsync(string windowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// True when the window is minimized, hidden or gone; false while it is still shown (e.g. a minimize an elevated app
+    /// refused).
+    /// </summary>
+    bool IsMinimized(string windowId);
 }

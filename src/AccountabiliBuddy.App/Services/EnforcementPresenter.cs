@@ -28,6 +28,10 @@ public sealed class EnforcementPresenter
     private readonly Dictionary<string, MonitorPresentation> _presentationByMonitor = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _lastActionByTarget = new(StringComparer.Ordinal);
 
+    // How long after a minimize request the window is checked, and the windows still shown then (PC-SESS-6).
+    private static readonly TimeSpan MinimizeCheckDelay = TimeSpan.FromSeconds(1);
+    private readonly HashSet<string> _cannotMinimize = new(StringComparer.Ordinal);
+
     // The reminder toasts still up (ShowReminder, ShowReminderWithAction, ShowWithLater, ShowSessionDone), so sleep can close them.
     private readonly List<NudgeToast> _reminders = new();
 
@@ -245,6 +249,7 @@ public sealed class EnforcementPresenter
         }
 
         _presentationByMonitor.Clear();
+        _cannotMinimize.Clear();
         ClosePrompt();
     }
 
@@ -290,8 +295,19 @@ public sealed class EnforcementPresenter
                 break;
 
             case EnforcementAction.Minimize:
-                CloseOverlay(presentation);
-                if (RequestMinimize(decision.Snapshot.WindowId))
+                // A window that stayed up after the last minimize (an elevated app refuses it) stays covered by the overlay, and
+                // no "Minimized" notice claims otherwise; the minimize is still retried.
+                bool cannotMinimize = _cannotMinimize.Contains(decision.Snapshot.WindowId);
+                if (cannotMinimize)
+                {
+                    ShowOrUpdateOverlay(presentation, decision, profileName, sessionDetail);
+                }
+                else
+                {
+                    CloseOverlay(presentation);
+                }
+
+                if (RequestMinimize(decision.Snapshot.WindowId) && !cannotMinimize)
                 {
                     ShowMinimizedNotice(presentation, decision);
                 }
@@ -580,8 +596,23 @@ public sealed class EnforcementPresenter
             return false;
         }
 
-        _ = _enforcer.MinimizeWindowAsync(windowId);
+        _ = MinimizeAndCheckAsync(windowId);
         return true;
+    }
+
+    // Notes whether the minimize took: a window still shown a moment later (UIPI refuses it for an elevated app) is kept covered.
+    private async Task MinimizeAndCheckAsync(string windowId)
+    {
+        await _enforcer.MinimizeWindowAsync(windowId);
+        await Task.Delay(MinimizeCheckDelay);
+        if (_enforcer.IsMinimized(windowId))
+        {
+            _cannotMinimize.Remove(windowId);
+        }
+        else
+        {
+            _cannotMinimize.Add(windowId);
+        }
     }
 
     /// <summary>True (and records the attempt) unless the same window or tab was acted on moments ago.</summary>
