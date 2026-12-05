@@ -25,6 +25,7 @@ public sealed class UnlockService : IDisposable
         _sessions = sessions;
         _store = store;
         _sessions.Ticked += OnTicked;
+        _sessions.StateChanged += OnStateChanged;
     }
 
     /// <summary>The unlock that is waiting or in effect; null when there is none.</summary>
@@ -63,7 +64,8 @@ public sealed class UnlockService : IDisposable
         }
 
         DateTimeOffset now = _sessions.Now;
-        SetCurrent(new Unlock(option.Name, now, now + option.Wait, relockAt, reason));
+        // Asked with no session running, it never ends a session started later.
+        SetCurrent(new Unlock(option.Name, now, now + option.Wait, relockAt, reason, NoSession: !_sessions.State.IsActive));
 
         // A zero wait takes effect at once rather than on the next tick.
         Advance();
@@ -91,6 +93,7 @@ public sealed class UnlockService : IDisposable
     public void Dispose()
     {
         _sessions.Ticked -= OnTicked;
+        _sessions.StateChanged -= OnStateChanged;
     }
 
     private void OnTicked(object? sender, EventArgs e)
@@ -98,8 +101,30 @@ public sealed class UnlockService : IDisposable
         Advance();
     }
 
+    private void OnStateChanged(object? sender, SessionState state)
+    {
+        if (!state.IsActive)
+        {
+            ForgetEndedSession();
+        }
+    }
+
+    // The session the waiting unlock was asked in ended (or, after a restart, wasn't put back): the unlock no longer ends any session.
+    private void ForgetEndedSession()
+    {
+        if (Current is { Activated: false, NoSession: false } unlock)
+        {
+            SetCurrent(unlock with { NoSession = true });
+        }
+    }
+
     private void Advance()
     {
+        if (!_sessions.State.IsActive)
+        {
+            ForgetEndedSession();
+        }
+
         if (Current is not Unlock unlock)
         {
             return;
@@ -109,9 +134,9 @@ public sealed class UnlockService : IDisposable
         {
             case UnlockStatus.Unlocked when !unlock.Activated:
                 SetCurrent(unlock with { Activated = true });
-                if (_sessions.State.IsActive)
+                if (!unlock.NoSession && _sessions.State.IsActive)
                 {
-                    // The unlock lifts the blocks by ending the session it was asked in.
+                    // The unlock lifts the blocks by ending the session it was asked in (still running, as it was never seen to end).
                     _sessions.EndSession($"Unlocked ({unlock.OptionName}): {unlock.Reason}");
                 }
 
