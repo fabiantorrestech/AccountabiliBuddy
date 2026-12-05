@@ -186,7 +186,7 @@ internal fun PhoneToday(
                         if (session != null && !session.isPlanning && !session.isBreak && pc.tasks != null && pc.tasks.tasks.isNotEmpty()) item(key = "this-session") { ThisSessionCard(pc.tasks, own?.ticker) }
                         // Round 2 R7.3: today's task sections from the one task list (This session before a session, Queued, Finished today).
                         if (app.taskModel.isActive && com.accountabilibuddy.companion.ui.today.hasTodayTasks(taskLists, session != null)) {
-                            item(key = "today-tasks") { com.accountabilibuddy.companion.ui.today.TodayTaskSections(inSession = session != null, onMessage = actions.onMessage) }
+                            item(key = "today-tasks") { com.accountabilibuddy.companion.ui.today.TodayTaskSections(inSession = session != null, onMessage = actions.onMessage, controlPcId = pc.pcId) }
                         }
                     }
                     else -> sink.todayItem(part, parts)
