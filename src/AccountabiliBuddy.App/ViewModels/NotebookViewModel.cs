@@ -245,9 +245,10 @@ public sealed partial class NotebookViewModel : ObservableObject
         bool dotLeft = DotByCheckBox();
         var unfinished = new List<(DateTimeOffset Sort, List<NotebookItemViewModel> Lines, TaskSearchItem Item)>();
         var done = new List<(DateTimeOffset Sort, List<NotebookItemViewModel> Lines, TaskSearchItem Item)>();
+        HashSet<Guid> returnedNoteRows = ReturnedNoteRows(archive.Tasks);
         foreach (ArchiveTaskRow row in archive.Tasks)
         {
-            List<NotebookItemViewModel> lines = TaskLines(row, now, dotLeft);
+            List<NotebookItemViewModel> lines = TaskLines(row, now, dotLeft, returnedNoteRows);
             (row.IsDone ? done : unfinished).Add((row.Sort, lines, SearchItemOf(row, known)));
         }
 
@@ -398,10 +399,20 @@ public sealed partial class NotebookViewModel : ObservableObject
     private const string UnfinishedSubtaskKind = "Unfinished subtask";
     private const string DoneSubtaskKind = "Done subtask";
 
-    // #51: a done task of this PC's session that sent its open tasks back to the task list says so: " · 2 left open, back in Next".
-    private string ReturnedNote(ArchiveTaskRow row)
+    // #51: the first done task shown of a session of this PC that sent its open tasks back to the task list says so, once: " · 2 left open,
+    // back in Next". The Done column lists newest first, so that is the session's done task with the latest sort time.
+    private static HashSet<Guid> ReturnedNoteRows(IEnumerable<ArchiveTaskRow> rows)
     {
-        if (row.Source != ArchiveSource.Own || row.Outside || row.SessionStart is not DateTimeOffset start || _tasks.ReturnedBy(start) is not { } returned)
+        return rows
+            .Where(row => row.IsDone && row.Source == ArchiveSource.Own && !row.Outside && row.SessionStart is not null)
+            .GroupBy(row => row.SessionStart)
+            .Select(session => session.MaxBy(row => row.Sort)!.Id)
+            .ToHashSet();
+    }
+
+    private string ReturnedNote(ArchiveTaskRow row, HashSet<Guid> noteRows)
+    {
+        if (!noteRows.Contains(row.Id) || row.SessionStart is not DateTimeOffset start || _tasks.ReturnedBy(start) is not { } returned)
         {
             return string.Empty;
         }
@@ -410,7 +421,7 @@ public sealed partial class NotebookViewModel : ObservableObject
     }
 
     // One Archive task (ArchiveBuilder): what was done, or left open when its session ended, on this PC or another; then its steps.
-    private List<NotebookItemViewModel> TaskLines(ArchiveTaskRow row, DateTimeOffset now, bool dotLeft)
+    private List<NotebookItemViewModel> TaskLines(ArchiveTaskRow row, DateTimeOffset now, bool dotLeft, HashSet<Guid> returnedNoteRows)
     {
         Guid id = row.Id;
         bool isDone = row.IsDone;
@@ -422,7 +433,7 @@ public sealed partial class NotebookViewModel : ObservableObject
             ArchiveSource.Kept => $" · kept here from {row.DeviceName}",
             _ => string.Empty,
         };
-        string state = row.DoneAt is DateTimeOffset doneAt ? $"Finished {Day(doneAt, now)}{ReturnedNote(row)}"
+        string state = row.DoneAt is DateTimeOffset doneAt ? $"Finished {Day(doneAt, now)}{ReturnedNote(row, returnedNoteRows)}"
             : row.Outside ? "Left open"
             : $"Left open in a session {Day(row.SessionStart ?? row.Sort, now)}";
         TaskRowKey key = new(isDone ? TaskRowKind.Done : TaskRowKind.Past, id);

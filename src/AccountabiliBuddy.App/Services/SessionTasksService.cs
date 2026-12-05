@@ -1537,7 +1537,12 @@ public sealed partial class SessionTasksService : IDisposable
             // open (ADR 25: the record never reads "all done").
             SessionChecklist full = Current with { Tasks = Labelled(Current) };
             SessionChecklist recorded = sendsBack ? SessionConsumed.Recorded(full) : full with { UnfinishedToQueued = false };
-            SessionChecklist labelled = recorded with { FocusedSteps = null, ActionCap = null };
+            SessionChecklist labelled = recorded with
+            {
+                FocusedSteps = null,
+                ActionCap = null,
+                ReturnedAt = recorded.ReturnedOpen is { Count: > 0 } ? _time.GetUtcNow() : null,
+            };
             // A record written already for this session (an end replayed after a crash, AfterStartupAsync) is not written twice.
             if (!_history.Any(item => StartsNear(item, Current.SessionStart)))
             {

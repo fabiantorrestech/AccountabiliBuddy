@@ -45,10 +45,17 @@ public sealed partial class SessionTasksService
         return record?.ReturnedOpen is { Count: > 0 } returned ? (returned.Count, record.UnfinishedToQueued ? TaskBin.Queued : TaskBin.Next) : null;
     }
 
-    /// <summary>Whether a session that started on <paramref name="date"/> (local) sent open tasks back to the task list (the shutdown routine's line).</summary>
+    /// <summary>
+    /// Whether a session that ended on <paramref name="date"/> (local, the day "From last session" counts too; a record made before its
+    /// end was kept: the day it started) sent open tasks back to the task list (the shutdown routine's line).
+    /// </summary>
     public bool ReturnedOn(DateOnly date)
     {
-        return _history.Any(item => item.SessionStart is DateTimeOffset start && LocalDate(start) == date && item.ReturnedOpen is { Count: > 0 });
+        return _history.Any(item =>
+        {
+            DateTimeOffset? endedOrStarted = item.ReturnedAt ?? item.SessionStart;
+            return item.ReturnedOpen is { Count: > 0 } && endedOrStarted is DateTimeOffset at && LocalDate(at) == date;
+        });
     }
 
     /// <summary>A session is live on another device (ADR 85): a new session started, so the last one's offer is over (its tasks stay in Next).</summary>
@@ -59,6 +66,25 @@ public sealed partial class SessionTasksService
 
     /// <summary>How many open tasks go back to Next when the running session ends without "End and mark the rest unfinished" (0 before the task list).</summary>
     public int UnfinishedGoingToNext => SendsOpenTasksBack(Current) && !Current.UnfinishedToQueued ? Current.Tasks.Count(task => !task.IsDone) : 0;
+
+    /// <summary>"Add again" moved one of the offered tasks into This session: it is no longer on offer, even if it comes back to Next.</summary>
+    public async Task ForgetReturnedTaskAsync(Guid taskId)
+    {
+        if (_returned is null || !_returned.TaskIds.Contains(taskId))
+        {
+            return;
+        }
+
+        List<Guid> rest = _returned.TaskIds.Where(id => id != taskId).ToList();
+        if (rest.Count == 0)
+        {
+            await ForgetReturnedAsync();
+            return;
+        }
+
+        _returned = _returned with { TaskIds = rest };
+        await _store.SaveAsync(ReturnedKey, _returned);
+    }
 
     /// <summary>× on "From last session": nothing more is offered (the tasks stay in Next).</summary>
     public Task DismissReturnedAsync()
@@ -76,6 +102,30 @@ public sealed partial class SessionTasksService
         {
             _returned = null;
         }
+    }
+
+    /// <summary>
+    /// Tasks the user deleted from the task list: the records that sent them back to it stop listing them (their goal attribution and
+    /// their checklist in the sync file no longer carry the title). Only a delete the user made: a running session holding its tasks
+    /// back from the list is no delete.
+    /// </summary>
+    public async Task DropReturnedAsync(IReadOnlyList<Guid> taskIds)
+    {
+        HashSet<Guid> deleted = taskIds.ToHashSet();
+        if (!_history.Any(item => HoldsReturned(item, deleted)))
+        {
+            return;
+        }
+
+        _history = _history.Select(item => HoldsReturned(item, deleted)
+            ? item with { ReturnedOpen = item.ReturnedOpen!.Where(task => !deleted.Contains(task.Id)).ToList() is { Count: > 0 } kept ? kept : null }
+            : item).ToList();
+        await SaveHistoryAsync();
+    }
+
+    private static bool HoldsReturned(SessionChecklist item, HashSet<Guid> ids)
+    {
+        return item.ReturnedOpen?.Any(task => ids.Contains(task.Id)) == true;
     }
 
     // The session that just ended sent these tasks to Next: they replace whatever an earlier session left on offer.

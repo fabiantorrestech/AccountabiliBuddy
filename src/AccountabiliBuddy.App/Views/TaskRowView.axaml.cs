@@ -383,6 +383,11 @@ public partial class TaskRowView : UserControl
         {
             tick.Execute(null);
         }
+        else if (e.KeyModifiers == KeyModifiers.None && row.SpaceStepLine?.ToggleCommand is { } tickStep && tickStep.CanExecute(null))
+        {
+            // A header over focused steps has no tick of its own: Space finishes its current step, as that line's check box does.
+            tickStep.Execute(null);
+        }
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)

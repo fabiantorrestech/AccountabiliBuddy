@@ -622,13 +622,17 @@ public sealed partial class SessionTasksService
         });
     }
 
-    // A checklist none of whose tasks changed stays the same object, so its sealed copy is reused (see Sealed).
+    // A checklist none of whose tasks changed stays the same object, so its sealed copy is reused (see Sealed). The tasks the session sent
+    // back to the task list (ReturnedOpen, read by its goal attribution) change the same way, so a renamed or deleted label follows them.
     private Task ChangeHistoryAsync(Func<SessionTask, SessionTask> change)
     {
         _history = _history.Select(checklist =>
         {
             List<SessionTask> tasks = checklist.Tasks.Select(change).ToList();
-            return tasks.Where((task, index) => !ReferenceEquals(task, checklist.Tasks[index])).Any() ? checklist with { Tasks = tasks } : checklist;
+            List<SessionTask>? returned = checklist.ReturnedOpen?.Select(change).ToList();
+            bool tasksChanged = tasks.Where((task, index) => !ReferenceEquals(task, checklist.Tasks[index])).Any();
+            bool returnedChanged = returned is not null && returned.Where((task, index) => !ReferenceEquals(task, checklist.ReturnedOpen![index])).Any();
+            return tasksChanged || returnedChanged ? checklist with { Tasks = tasks, ReturnedOpen = returned } : checklist;
         }).ToList();
         return SaveHistoryAsync();
     }

@@ -87,6 +87,14 @@ public sealed partial class TaskListRowViewModel : ObservableObject, ITaskMenuSo
     /// <summary>A header over focused steps with no tick of its own (Quiet view): the title keeps the place the ticked rows have.</summary>
     public bool HasUntickableStepsHeader => PlacesAreSteps && !HasToggle;
 
+    /// <summary>
+    /// What Space ticks on a header over focused steps (it has no tick of its own): the step the session shows now, else the first
+    /// focused step; the same tick as that step line's check box. Null when the row is not such a header.
+    /// </summary>
+    public SessionStepLineViewModel? SpaceStepLine => HasUntickableStepsHeader
+        ? StepLines.FirstOrDefault(line => line.IsCurrent && line.CanToggle) ?? StepLines.FirstOrDefault(line => line.IsNumbered && line.CanToggle)
+        : null;
+
     /// <summary>The number left of the check box: This session's own number, else the row's place in its list.</summary>
     public int ShownNumber => Number > 0 ? Number : Position;
 

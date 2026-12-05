@@ -195,6 +195,13 @@ public partial class SessionControlView : UserControl
     {
         if (e.PropertyName is nameof(SessionControlViewModel.ForcesOpen) or nameof(SessionControlViewModel.IsRunningOrAway))
         {
+            // The session ended: a hover or a pending close from before must not open the next session's pill at once.
+            if (_viewModel is not { IsRunningOrAway: true })
+            {
+                _closeTimer.Stop();
+                _pointerOver = false;
+            }
+
             UpdateOpen();
         }
     }

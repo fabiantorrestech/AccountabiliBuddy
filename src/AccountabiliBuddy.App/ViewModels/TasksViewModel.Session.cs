@@ -216,6 +216,10 @@ public sealed partial class TasksViewModel
         {
             OfferSwap(outcome.NeedsRoom);
         }
+        else if (outcome.Moved > 0)
+        {
+            await _tasks.ForgetReturnedTaskAsync(id);
+        }
     }
 
     // ---- "Session ended at 12:52 AM" (P4), above the add box while Tasks is on screen ----

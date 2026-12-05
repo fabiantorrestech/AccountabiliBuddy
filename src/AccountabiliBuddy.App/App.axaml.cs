@@ -809,7 +809,18 @@ public partial class App : Application
         {
             if (sessionsElsewhere.Live is not null)
             {
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = sessionTasks.SessionSeenElsewhereAsync());
+                Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+                {
+                    try
+                    {
+                        await sessionTasks.SessionSeenElsewhereAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        // Kind only. The offer stays until the next change.
+                        System.Diagnostics.Trace.TraceError("Ending the last session's offer failed: " + ex.GetType().Name);
+                    }
+                });
             }
         };
         // The daily steps a paired phone read from Health Connect, from its sync file: this PC never reads Health Connect.

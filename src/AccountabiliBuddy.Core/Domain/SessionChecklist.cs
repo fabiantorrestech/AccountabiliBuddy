@@ -40,6 +40,10 @@ namespace AccountabiliBuddy.Core.Domain;
 /// checklist in this PC's sync file, so a session counts for a goal as it did when its open tasks stayed in the record. This PC's own
 /// record (the sync file carries them in the session's existing task list, not this field). Null for none.
 /// </param>
+/// <param name="ReturnedAt">
+/// When the session ended and sent <paramref name="ReturnedOpen"/> back (the day the shutdown routine counts it on, as "From last
+/// session" does). Null for a record made before it was kept: its start stands in.
+/// </param>
 public sealed record SessionChecklist(
     DateTimeOffset? SessionStart,
     bool MadeBeforeStart,
@@ -50,7 +54,8 @@ public sealed record SessionChecklist(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? FocusedSteps = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ActionCap = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UnfinishedToQueued = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SessionTask>? ReturnedOpen = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SessionTask>? ReturnedOpen = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ReturnedAt = null)
 {
     /// <summary>How long a session runs before a finished checklist may end it at once (ADR 25).</summary>
     public static readonly TimeSpan EndAtOnceAfter = TimeSpan.FromMinutes(10);

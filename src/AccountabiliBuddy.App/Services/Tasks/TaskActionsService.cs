@@ -299,9 +299,16 @@ public sealed class TaskActionsService
 
     // ---- removing ----
 
-    public Task<bool> DeleteAsync(IReadOnlyList<Guid> ids, string? toast = null)
+    public async Task<bool> DeleteAsync(IReadOnlyList<Guid> ids, string? toast = null)
     {
-        return RunAsync(TaskActionKind.Delete, ids.Count, (lists, self, now) => TaskActions.Delete(lists, ids, now, self), toast);
+        bool deleted = await RunAsync(TaskActionKind.Delete, ids.Count, (lists, self, now) => TaskActions.Delete(lists, ids, now, self), toast);
+        if (deleted && _session is not null)
+        {
+            // A task a session sent back to Next and the user then deleted no longer counts in that session's record.
+            await _session.DropReturnedAsync(ids);
+        }
+
+        return deleted;
     }
 
     public Task<bool> ArchiveAsync(IReadOnlyList<Guid> ids, string? toast = null)
