@@ -140,6 +140,11 @@ public sealed class SessionReviewService : IDisposable
         IReadOnlyList<string> notes = NotesBetween?.Invoke(start, end) ?? [];
         bool phone = PhoneCounting?.Invoke() == true;
         int overLimit = OverLimitCount?.Invoke(start) ?? 0;
+        if (_sessionStart is not null)
+        {
+            return; // A new session began while this was read: last session's card is old news.
+        }
+
         string heading = rows.Count > 0 || promotions.Count > 0 ? "Last session: what had no rule"
             : notes.Count > 0 ? "Last session: your notes"
             : "Last session";
