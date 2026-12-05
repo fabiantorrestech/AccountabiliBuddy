@@ -33,6 +33,13 @@ namespace AccountabiliBuddy.Core.Domain;
 /// the history record: its open tasks are then in Queued, so they are not "used" by that session (<see cref="AccountabiliBuddy.Core.Tasks.SessionConsumed"/>).
 /// It never changes when or how a session ends. This PC's own, never synced.
 /// </param>
+/// <param name="ReturnedOpen">
+/// AB fixes #51: on a history record, the open tasks its session sent back to the task list as the same tasks (to Next, or to Queued
+/// with <paramref name="UnfinishedToQueued"/>), as they were when it ended. They are not the record's tasks (a task id is in one record
+/// at most, and nothing offers them from past sessions): only the session's goal attribution reads them, here and in the session's
+/// checklist in this PC's sync file, so a session counts for a goal as it did when its open tasks stayed in the record. This PC's own
+/// record (the sync file carries them in the session's existing task list, not this field). Null for none.
+/// </param>
 public sealed record SessionChecklist(
     DateTimeOffset? SessionStart,
     bool MadeBeforeStart,
@@ -42,7 +49,8 @@ public sealed record SessionChecklist(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutsideSession = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? FocusedSteps = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ActionCap = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UnfinishedToQueued = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UnfinishedToQueued = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SessionTask>? ReturnedOpen = null)
 {
     /// <summary>How long a session runs before a finished checklist may end it at once (ADR 25).</summary>
     public static readonly TimeSpan EndAtOnceAfter = TimeSpan.FromMinutes(10);

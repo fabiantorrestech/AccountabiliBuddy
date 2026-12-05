@@ -11,6 +11,9 @@ namespace AccountabiliBuddy.App.ViewModels;
 /// </summary>
 public sealed partial class FromLastSessionViewModel : ObservableObject
 {
+    /// <summary>The most tasks the card lists; the rest are "N more in Next".</summary>
+    public const int MaxShown = 3;
+
     private readonly Func<Guid, Task> _addAgain;
     private readonly Func<Task> _dismiss;
     private string _shown = string.Empty;
@@ -30,20 +33,29 @@ public sealed partial class FromLastSessionViewModel : ObservableObject
     [ObservableProperty]
     public partial string Text { get; set; } = string.Empty;
 
+    /// <summary>"2 more in Next" past the first <see cref="MaxShown"/>; empty for none.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasMore))]
+    public partial string MoreText { get; set; } = string.Empty;
+
+    public bool HasMore => MoreText.Length > 0;
+
     /// <summary>The tasks to offer (id, title, steps' progress); none hides the card. The rows are made again only when they changed.</summary>
     public void Show(IReadOnlyList<(Guid Id, string Title, string? Detail)> tasks)
     {
-        string shown = string.Join("\n", tasks.Select(task => $"{task.Id:N} {task.Detail} {task.Title}"));
+        var listed = tasks.Take(MaxShown).ToList();
+        string shown = string.Join("\n", listed.Select(task => $"{task.Id:N} {task.Detail} {task.Title}"));
         if (shown != _shown)
         {
             _shown = shown;
             Tasks.Clear();
-            foreach ((Guid id, string title, string? detail) in tasks)
+            foreach ((Guid id, string title, string? detail) in listed)
             {
                 Tasks.Add(new FromLastSessionTaskViewModel(id, title, detail, _addAgain));
             }
         }
 
+        MoreText = tasks.Count > MaxShown ? $"{tasks.Count - MaxShown} more in Next" : string.Empty;
         Text = tasks.Count == 1 ? "1 unfinished task is back in Next." : $"{tasks.Count} unfinished tasks are back in Next.";
         IsVisible = tasks.Count > 0;
     }

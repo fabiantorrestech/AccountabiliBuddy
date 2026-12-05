@@ -179,6 +179,7 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <TextBlock Text="{Binding MoreText}" IsVisible="{Binding HasMore}" Margin="28,0,0,0" FontSize="12" Foreground="{DynamicResource Ab.Muted}" />
             </StackPanel>
         </Border>
 
@@ -198,6 +199,7 @@
             <TextBlock.IsVisible>
                 <MultiBinding Converter="{x:Static BoolConverters.And}">
                     <Binding Path="ShowsEmpty" />
+                    <Binding Path="!ShowsFromLastSession" />
                     <Binding Path="!$self.(views:TaskColumnScope.IsColumn)" />
                 </MultiBinding>
             </TextBlock.IsVisible>

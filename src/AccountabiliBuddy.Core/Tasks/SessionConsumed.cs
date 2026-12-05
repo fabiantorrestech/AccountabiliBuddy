@@ -43,15 +43,21 @@ public static class SessionConsumed
 
     /// <summary>
     /// The record an ended session leaves when its open tasks went back to the task list as the same tasks (<see cref="Returned"/>): they
-    /// are left out, so a task id is in one record at most, and are counted as taken off open (<see cref="SessionChecklist.DroppedOpen"/>,
-    /// ADR 25: the record never reads "all done").
+    /// are left out of its tasks, so a task id is in one record at most, and are counted as taken off open (<see cref="SessionChecklist.DroppedOpen"/>,
+    /// ADR 25: the record never reads "all done"). They are kept apart in <see cref="SessionChecklist.ReturnedOpen"/>, which only the
+    /// session's goal attribution reads (never this rule, Unfinished, the shutdown routine or the Archive's task rows).
     /// </summary>
     public static SessionChecklist Recorded(SessionChecklist ended)
     {
-        int returned = Returned(ended).Count;
-        return returned == 0
+        IReadOnlyList<SessionTask> returned = Returned(ended);
+        return returned.Count == 0
             ? ended
-            : ended with { Tasks = ended.Tasks.Where(task => task.IsDone).ToList(), DroppedOpen = ended.DroppedOpen + returned };
+            : ended with
+            {
+                Tasks = ended.Tasks.Where(task => task.IsDone).ToList(),
+                DroppedOpen = ended.DroppedOpen + returned.Count,
+                ReturnedOpen = returned,
+            };
     }
 
     /// <summary>

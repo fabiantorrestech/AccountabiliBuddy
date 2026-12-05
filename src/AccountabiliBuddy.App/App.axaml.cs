@@ -803,6 +803,14 @@ public partial class App : Application
         _sessions.LiveElsewhere = () => sessionsElsewhere.Live;
         _quickSession.LiveElsewhere = () => sessionsElsewhere.Live;
         _startNudge!.SessionLiveElsewhere = () => sessionsElsewhere.Live is not null;
+        // #51: a session seen live on another device is the next session: this PC's "From last session" offer ends.
+        receivedDevices.Changed += (_, _) =>
+        {
+            if (sessionsElsewhere.Live is not null)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = sessionTasks.SessionSeenElsewhereAsync());
+            }
+        };
         // The daily steps a paired phone read from Health Connect, from its sync file: this PC never reads Health Connect.
         var dailySteps = new AccountabiliBuddy.App.Services.DailyStepsService(documents, time);
         dailySteps.LoadBlocking();
@@ -843,7 +851,8 @@ public partial class App : Application
         syncCoordinator.Gaps = sessionGaps;
         // Guided sessions (ADR 24): the checklist goes to other devices in this PC's sync file, each task
         // with its category's name and colour.
-        syncCoordinator.TasksOf = start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist).Select(task => task.ForSyncFile()).ToList() : null;
+        // #51: with the open tasks a session sent back to the task list, as the record held them before (the other devices' goals count them).
+        syncCoordinator.TasksOf = start => sessionTasks.TasksForGoals(start)?.Select(task => task.ForSyncFile()).ToList();
         sessionTasks.Changed += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -1591,7 +1600,7 @@ public partial class App : Application
         var goalData = new AccountabiliBuddy.App.Services.Goals.GoalSourceDataService(
             async (from, to) => sessionGaps.Apply(SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(from, to))),
             () => receivedDevices.Devices.Select(device => AccountabiliBuddy.App.Services.Sync.ReceivedSessions.Closed([device], time.GetUtcNow())),
-            start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist) : null,
+            sessionTasks.TasksForGoals,
             omittedSessions.IsOmitted,
             () => _sessions!.State.IsRealSession,
             goalStore,

@@ -641,7 +641,8 @@ public sealed class ShutdownService : IDisposable
             }
             else if (step == ShutdownStep.Unfinished && unfinished.Count == 0)
             {
-                empty.Add("No unfinished tasks");
+                // #51: today's sessions send their open tasks back to the task list, so none is left to sort here.
+                empty.Add(_tasks.ReturnedOn(date) ? "Unfinished tasks went back to your list" : "No unfinished tasks");
             }
             else
             {

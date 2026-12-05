@@ -398,6 +398,17 @@ public sealed partial class NotebookViewModel : ObservableObject
     private const string UnfinishedSubtaskKind = "Unfinished subtask";
     private const string DoneSubtaskKind = "Done subtask";
 
+    // #51: a done task of this PC's session that sent its open tasks back to the task list says so: " · 2 left open, back in Next".
+    private string ReturnedNote(ArchiveTaskRow row)
+    {
+        if (row.Source != ArchiveSource.Own || row.Outside || row.SessionStart is not DateTimeOffset start || _tasks.ReturnedBy(start) is not { } returned)
+        {
+            return string.Empty;
+        }
+
+        return $" · {returned.Count} left open, back in {(returned.Bin == TaskBin.Queued ? "Queued" : "Next")}";
+    }
+
     // One Archive task (ArchiveBuilder): what was done, or left open when its session ended, on this PC or another; then its steps.
     private List<NotebookItemViewModel> TaskLines(ArchiveTaskRow row, DateTimeOffset now, bool dotLeft)
     {
@@ -411,7 +422,7 @@ public sealed partial class NotebookViewModel : ObservableObject
             ArchiveSource.Kept => $" · kept here from {row.DeviceName}",
             _ => string.Empty,
         };
-        string state = row.DoneAt is DateTimeOffset doneAt ? $"Finished {Day(doneAt, now)}"
+        string state = row.DoneAt is DateTimeOffset doneAt ? $"Finished {Day(doneAt, now)}{ReturnedNote(row)}"
             : row.Outside ? "Left open"
             : $"Left open in a session {Day(row.SessionStart ?? row.Sort, now)}";
         TaskRowKey key = new(isDone ? TaskRowKind.Done : TaskRowKind.Past, id);

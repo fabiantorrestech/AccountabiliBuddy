@@ -1281,9 +1281,29 @@ public sealed partial class SessionTasksService : IDisposable
     /// </summary>
     public SessionChecklist? ForSession(DateTimeOffset start)
     {
-        static bool Near(SessionChecklist checklist, DateTimeOffset at) =>
-            checklist.SessionStart is DateTimeOffset started && (started - at).Duration() <= TimeSpan.FromSeconds(5);
-        return Current.HasTasks && Near(Current, start) ? Current : _history.LastOrDefault(item => Near(item, start));
+        return Current.HasTasks && StartsNear(Current, start) ? Current : _history.LastOrDefault(item => StartsNear(item, start));
+    }
+
+    /// <summary>
+    /// The tasks the session that started at <paramref name="start"/> worked on, for its goal attribution here and its checklist in this
+    /// PC's sync file (the goals on the other devices): its record's tasks plus the open ones it sent back to the task list (#51,
+    /// <see cref="SessionChecklist.ReturnedOpen"/>), open, as the record held them before; labelled as <see cref="LabelledForSync"/>. Null for none.
+    /// </summary>
+    public IReadOnlyList<SessionTask>? TasksForGoals(DateTimeOffset start)
+    {
+        if (ForSession(start) is not SessionChecklist checklist)
+        {
+            return null;
+        }
+
+        SessionChecklist worked = checklist with { Tasks = [.. checklist.Tasks, .. checklist.ReturnedOpen ?? []] };
+        return worked.HasTasks ? LabelledForSync(worked) : null;
+    }
+
+    // The checklist belongs to the session that started at that time: the record and its checklist are stamped a moment apart.
+    private static bool StartsNear(SessionChecklist checklist, DateTimeOffset? at)
+    {
+        return checklist.SessionStart is DateTimeOffset started && at is DateTimeOffset start && (started - start).Duration() <= TimeSpan.FromSeconds(5);
     }
 
     public void Dispose()
@@ -1518,8 +1538,12 @@ public sealed partial class SessionTasksService : IDisposable
             SessionChecklist full = Current with { Tasks = Labelled(Current) };
             SessionChecklist recorded = sendsBack ? SessionConsumed.Recorded(full) : full with { UnfinishedToQueued = false };
             SessionChecklist labelled = recorded with { FocusedSteps = null, ActionCap = null };
-            _history = [.. _history.Where(item => KeptInHistory(item, cutoff)), labelled];
-            await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
+            // A record written already for this session (an end replayed after a crash, AfterStartupAsync) is not written twice.
+            if (!_history.Any(item => StartsNear(item, Current.SessionStart)))
+            {
+                _history = [.. _history.Where(item => KeptInHistory(item, cutoff)), labelled];
+                await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
+            }
         }
 
         // The open tasks go back as the same tasks (with what they had at the start, their done steps still ticked), before the held
