@@ -317,6 +317,11 @@ class CompanionApp : Application() {
     /** Multipoint headphones (ADR 96): this phone's claim on them, and who plays when they are on a PC too. */
     lateinit var headphoneTakeover: com.accountabilibuddy.companion.sync.HeadphoneTakeover
 
+    /** The app came to the front (ADR 96): headphones readable only now ("Nearby devices" just granted) get a claim. Main thread. */
+    fun refreshHeadphones() {
+        if (::headphoneTakeover.isInitialized) headphoneTakeover.refresh()
+    }
+
     // When this phone's player last changed what the other devices see (ADR 92): the "at" of its file's noise, so a file written
     // again with nothing new stays the same.
     @Volatile

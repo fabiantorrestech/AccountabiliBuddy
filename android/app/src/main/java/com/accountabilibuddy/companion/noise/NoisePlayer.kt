@@ -93,11 +93,14 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     var onChanged: (() -> Unit)? = null
 
     /**
-     * Called at each [play] (the user's buttons, a headphone connect, another device's command), before it starts: ADR 96 re-stamps this
-     * device's claim on multipoint headphones, so the latest play takes them. Not called when it comes back by itself after a call or
-     * another app's sound.
+     * Called when a [play] (the user's buttons, a headphone connect, another device's command) actually starts the sound, just before the
+     * state says playing: ADR 96 re-stamps this device's claim on multipoint headphones, so the latest play takes them. Not called for a
+     * play that was refused (the lock, no sounds, no audio focus), nor when it comes back by itself after a call or another app's sound.
      */
-    var onPlayRequested: (() -> Unit)? = null
+    var onPlayStarted: (() -> Unit)? = null
+
+    // A [play] is on its way to starting (now, or once its sound is prepared): its start calls [onPlayStarted].
+    private var playRequested = false
 
     init {
         _state.value = _state.value.copy(headphonesConnected = Headphones.connected(audio))
@@ -128,8 +131,12 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     fun play() {
         // The user (or a headphone connect) wants it now: a pending resume after a call is moot.
         pausedForCall = false
-        onPlayRequested?.invoke()
+        playRequested = true
         resume()
+        // Refused, or nothing to play: no start is coming.
+        if (!_state.value.playing && !startWhenPrepared) {
+            playRequested = false
+        }
     }
 
     private fun resume() {
@@ -378,6 +385,10 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     }
 
     private fun playing(on: Boolean) {
+        if (on && playRequested) {
+            onPlayStarted?.invoke()
+        }
+        playRequested = false
         _state.value = _state.value.copy(playing = on)
         listenForNoisy(on || pausedForFocus)
         publish()

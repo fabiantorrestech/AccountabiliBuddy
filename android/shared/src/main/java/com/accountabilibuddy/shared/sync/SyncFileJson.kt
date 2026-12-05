@@ -817,11 +817,14 @@ object SyncFileJson {
         put("connectedAt", writeTime(headphone.connectedAt))
     }
 
-    /** ADR 96: headphones that can't be read (not 32 lower-case hex characters, no time) are left out, never failing the rest. */
+    /**
+     * ADR 96: headphones that can't be read (not 32 hex characters, no time) are left out, never failing the rest. Upper-case hex is read
+     * as lower case.
+     */
     fun readHeadphone(value: JsonElement?): SyncHeadphone? {
         val headphone = value as? JsonObject ?: return null
         return runCatching {
-            val id = headphone.requiredString("id")
+            val id = headphone.requiredString("id").lowercase(Locale.ROOT)
             if (id.length != HEADPHONE_ID_LENGTH || !id.all { it in '0'..'9' || it in 'a'..'f' }) {
                 return null
             }

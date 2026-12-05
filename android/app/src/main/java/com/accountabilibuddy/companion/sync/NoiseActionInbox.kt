@@ -110,9 +110,11 @@ class NoiseActionInbox(
             return Applied(action.id, now, false, SyncActionResult.STATUS_INVALID, "${selfName()} couldn't read this request.")
         }
 
-        // ADR 96: a takeover pause applies only while the sender's claim beats this phone's own on the same headphones.
-        val takeover = if (op == SyncNoiseOps.PAUSE) SyncFileJson.readHeadphone(request?.get("headphone")) else null
-        if (takeover != null) {
+        // ADR 96: a takeover pause applies only while the sender's claim (never later than the action) beats this phone's own on the same
+        // headphones. One whose claim can't be read changes nothing: it is never taken as a plain pause.
+        if (op == SyncNoiseOps.PAUSE && request?.containsKey(TAKEOVER_KEY) == true) {
+            val takeover = SyncFileJson.readHeadphone(request[TAKEOVER_KEY])?.let { HeadphoneHandover.clamp(it, action.at) }
+                ?: return Applied(action.id, now, true, SyncActionResult.STATUS_APPLIED, null)
             val own = ownClaim()
             if (own == null || own.id != takeover.id) {
                 return Applied(action.id, now, true, SyncActionResult.STATUS_APPLIED, null)
@@ -192,5 +194,6 @@ class NoiseActionInbox(
         val MADE_TOO_LONG_AGO: Duration = Duration.ofDays(1)
         val KEPT_FOR: Duration = Duration.ofDays(14)
         val FAST_AFTER: Duration = Duration.ofMinutes(10)
+        const val TAKEOVER_KEY = "headphone"
     }
 }

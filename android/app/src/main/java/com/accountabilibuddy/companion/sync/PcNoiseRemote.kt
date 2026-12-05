@@ -56,7 +56,7 @@ class PcNoiseRemote(
                 val noise = pc.file.noise!!
                 NoiseRemote.PcPlayer(
                     id.toString(), pc.file.device.name, noise.playing, noise.name, Math.round(noise.volume * 100).toInt().coerceIn(0, 100), noise.locked,
-                    sending = pending.any { it.kind == SyncAction.NOISE && it.target == id }, note = notes[id],
+                    sending = pending.any { it.kind == SyncAction.NOISE && it.target == id && !isTakeover(it) }, note = notes[id],
                 )
             }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -73,7 +73,8 @@ class PcNoiseRemote(
             .map { device ->
                 val id = device.file.device.deviceId
                 val noise = device.file.noise!!
-                val waiting = pending.filter { it.kind == SyncAction.NOISE && it.target == id }
+                // ADR 96: a takeover pause is automatic, never shown as something the user asked for.
+                val waiting = pending.filter { it.kind == SyncAction.NOISE && it.target == id && !isTakeover(it) }
                 val asked = waiting.lastOrNull { opOf(it) == SyncNoiseOps.PLAY || opOf(it) == SyncNoiseOps.PAUSE }?.let { opOf(it) == SyncNoiseOps.PLAY }
                 NoiseDevice(
                     id, device.file.device.name, device.file.device.kind == SyncDeviceCard.KIND_PC, asked ?: noise.playing, noise.name, noise.locked,
@@ -102,8 +103,9 @@ class PcNoiseRemote(
     /**
      * ADR 96: this phone plays on the multipoint headphones of [claim] and the device [id] plays on them too with an older claim, so it is
      * asked to pause. The pause carries [claim] (`{ "op": "pause", "headphone": { "id", "connectedAt" } }`): the device pauses only if
-     * the claim still beats its own, so two devices that started at once never pause each other. Once per claim and device; it replaces a
-     * play or pause for that device still waiting. A device too old for pause gets nothing (it writes no claim either).
+     * the claim still beats its own, so two devices that started at once never pause each other. Once per claim and device; it replaces an
+     * older takeover still waiting, but never the user's own play or pause for that device (then nothing is sent). Automatic, so the rows and
+     * the watch never show it as sending, its answer or its give-up. A device too old for pause gets nothing (it writes no claim either).
      */
     fun takeOver(id: UUID, claim: SyncHeadphone) {
         val device = received.value.firstOrNull { it.file.device.deviceId == id && it.file.noise != null } ?: return
@@ -111,12 +113,17 @@ class PcNoiseRemote(
             return
         }
 
+        val waiting = actions.pending.value.filter { it.kind == SyncAction.NOISE && it.target == id && (opOf(it) == SyncNoiseOps.PLAY || opOf(it) == SyncNoiseOps.PAUSE) }
+        // The user's own play or pause for that device goes first: never replaced by an automatic one.
+        if (waiting.any { !isTakeover(it) }) {
+            return
+        }
+
         takeoversSent[id] = claim
-        actions.pending.value.filter { it.kind == SyncAction.NOISE && it.target == id && (opOf(it) == SyncNoiseOps.PLAY || opOf(it) == SyncNoiseOps.PAUSE) }
-            .forEach { actions.remove(it.id) }
+        waiting.forEach { actions.remove(it.id) }
         add(id, buildJsonObject {
             put("op", SyncNoiseOps.PAUSE)
-            put("headphone", SyncFileJson.writeHeadphone(claim))
+            put(TAKEOVER_KEY, SyncFileJson.writeHeadphone(claim))
         })
     }
 
@@ -141,7 +148,8 @@ class PcNoiseRemote(
 
     /** A PC acknowledged one of this phone's actions ([ActionStore.onAnswered]); a refusal is shown on the watch for a moment. */
     fun answered(action: SyncAction, result: SyncActionResult?, pc: ReceivedDevice) {
-        if (action.kind != SyncAction.NOISE) {
+        // ADR 96: a takeover's answer (also "kept playing") isn't news for the user.
+        if (action.kind != SyncAction.NOISE || isTakeover(action)) {
             return
         }
 
@@ -156,7 +164,8 @@ class PcNoiseRemote(
     fun expire(now: Instant = Instant.now()) {
         val gone = actions.pending.value.filter { it.kind == SyncAction.NOISE && Duration.between(it.at, now) > PcFileRemote.GIVE_UP_AFTER }
         gone.forEach { actions.remove(it.id) }
-        gone.map { it.target }.distinct().forEach { id ->
+        // A takeover nobody answered goes quietly (ADR 96).
+        gone.filterNot(::isTakeover).map { it.target }.distinct().forEach { id ->
             say(id, "${nameOf(id)} didn't answer. Is it on and syncing?")
         }
     }
@@ -182,6 +191,12 @@ class PcNoiseRemote(
 
     private fun isVolume(action: SyncAction): Boolean = opOf(action) == SyncNoiseOps.VOLUME
 
+    // ADR 96: a pause carrying a headphone claim, sent by [takeOver]; known by its text, so it is still told apart after a restart.
+    private fun isTakeover(action: SyncAction): Boolean = action.kind == SyncAction.NOISE && runCatching {
+        val request = Json.parseToJsonElement(action.text.orEmpty()) as JsonObject
+        (request["op"] as? JsonPrimitive)?.content == SyncNoiseOps.PAUSE && request.containsKey(TAKEOVER_KEY)
+    }.getOrDefault(false)
+
     private fun opOf(action: SyncAction): String? = runCatching {
         ((Json.parseToJsonElement(action.text.orEmpty()) as JsonObject)["op"] as? JsonPrimitive)?.content
     }.getOrNull()
@@ -201,6 +216,7 @@ class PcNoiseRemote(
     companion object {
         private const val VOLUME_PAUSE_MS = 400L
         private const val NOTE_SHOWN_MS = 8_000L
+        private const val TAKEOVER_KEY = "headphone"
 
         /** True when the device's app answers play and pause (ADR 92; [NoiseVersions]). */
         fun supportsPlayPause(card: SyncDeviceCard): Boolean = NoiseVersions.supportsPlayPause(card)
