@@ -128,7 +128,8 @@ internal static class TodayRowsAddBoxAndHistoryChecks
             && fixTasksVm.Contains(".Where(task => !task.IsDone && (live || !queuedRows.Any(row => row.Id == task.Id)))", StringComparison.Ordinal)
             && fixTasksVm.Contains("RememberNumbers(stored.Values);", StringComparison.Ordinal)
             && fixSessionVm.Contains("checklistMinutes: task.EstimateMinutes);", StringComparison.Ordinal)
-            && fixSessionVm.Contains("string taskNumberText = NumberTextOf(task.Id, item);", StringComparison.Ordinal)
+            // #50: a session's focused steps are lines under their task's row (no step rows of their own), so the number last read is the row's.
+            && fixRowsVm.Contains("string number = NumberTextOf(key.Id, item);", StringComparison.Ordinal)
             && fixRowsVm.Contains("(item?.EstimateMinutes ?? checklistMinutes) is int minutes", StringComparison.Ordinal));
 
         // The add box.
@@ -161,7 +162,8 @@ internal static class TodayRowsAddBoxAndHistoryChecks
             && addInput.Contains("if (_box.IsFocused && !_menuOpen)\n        {\n            TopLevel.GetTopLevel(_box)?.FocusManager?.Focus(null);", StringComparison.Ordinal)
             && addInput.Contains("_model.LeaveRequested += OnLeaveRequested;", StringComparison.Ordinal));
         Check("addbox/collapse: Enter still adds (Submit), and a bin's box or the jot still closes on Esc",
-            addInput.Contains("case Key.Enter when e.KeyModifiers == KeyModifiers.None:\n                if (!model.PickSelectedSuggestion())\n                {\n                    model.SubmitCommand.Execute(null);", StringComparison.Ordinal)
+            // #44: the queued "@" / "#" list catches up with the text first (RunPendingTyped), then Enter picks from it or adds.
+            addInput.Contains("case Key.Enter when e.KeyModifiers == KeyModifiers.None:\n                RunPendingTyped(model);\n                if (!model.PickSelectedSuggestion())\n                {\n                    model.SubmitCommand.Execute(null);", StringComparison.Ordinal)
             && FixRead("ViewModels/AddBoxViewModel.cs").Contains("LeaveRequested?.Invoke(this, EventArgs.Empty);\n            return;\n        }\n\n        Close();", StringComparison.Ordinal));
 
         // History: the popover and its row view model were removed when History merged into the Archive (24d97931); its "history/..." checks are retired.

@@ -177,7 +177,7 @@ internal static class OtherDeviceSessionChecks
         string json = PhoneSessionFixtures.S(new SyncStartRequest(profileId, minutes));
         var action = new SyncAction(Guid.NewGuid(), SyncAction.KindStart, w.Self, null, json, w.Clock.Now);
         MethodInfo apply = typeof(SyncActionsService).GetMethod("ApplyOneAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        return await (Task<SyncActionResult>)apply.Invoke(service, [action, "Pixel", w.Clock.Now])!;
+        return await (Task<SyncActionResult>)apply.Invoke(service, [action, "Pixel", PhoneSessionFixtures.PhoneA, w.Clock.Now])!;
     }
 
     private static async Task StartRequestAsync(Chk check)

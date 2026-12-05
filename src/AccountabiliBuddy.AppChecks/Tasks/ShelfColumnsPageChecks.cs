@@ -230,8 +230,10 @@ internal static class ShelfColumnsPageChecks
             .Where(path => !path.Contains("\\obj\\", StringComparison.Ordinal) && !path.Contains("\\bin\\", StringComparison.Ordinal))
             .Where(path => File.ReadAllText(path).Contains("Key.PageUp", StringComparison.Ordinal) || File.ReadAllText(path).Contains("Key.PageDown", StringComparison.Ordinal))
             .Select(path => Path.GetFileName(path)!).Order().ToList();
-        Check("pg1/keys: nothing else on the Tasks page uses Page Up / Page Down (the noise popover's volume keys and the hotkey box are elsewhere)",
-            pageKeyUsers.SequenceEqual(["HotkeyBox.cs", "NoiseVolumeKeys.cs", "TasksView.axaml.cs"]), string.Join(", ", pageKeyUsers));
+        // #39: the label colour wheel (HsvWheel) moves brightness with Page Up / Page Down only while it has focus, inside the colour
+        // flyout of Settings > Tasks > Labels (a popup, never the Tasks page), so it never meets the page turn.
+        Check("pg1/keys: nothing else on the Tasks page uses Page Up / Page Down (the noise popover's volume keys, the hotkey box and the label colour wheel's flyout are elsewhere)",
+            pageKeyUsers.SequenceEqual(["HotkeyBox.cs", "HsvWheel.cs", "NoiseVolumeKeys.cs", "TasksView.axaml.cs"]), string.Join(", ", pageKeyUsers));
         Check("pg1/keys: Tab out of the last column of a page goes to the next page's first column (Shift+Tab to the one before)",
             shelfCode.Contains("AddHandler(KeyDownEvent, OnTabKeyDown, RoutingStrategies.Tunnel);", StringComparison.Ordinal)
             && shelfCode.Contains("focus.FindNextElement(forward ? NavigationDirection.Next : NavigationDirection.Previous)", StringComparison.Ordinal)
