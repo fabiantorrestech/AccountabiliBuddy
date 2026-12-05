@@ -348,7 +348,7 @@ public partial class App : Application
         _configuration = new ConfigurationService(new SqliteProfileStore(database, time), documents, time);
         _configuration.LoadBlocking();
 
-        _sessions = new SessionController(new SessionEngine(time), _configuration, time);
+        _sessions = new SessionController(new SessionEngine(time), _configuration, time, () => Environment.TickCount64);
         var calendars = new CalendarService(documents);
         calendars.LoadBlocking();
         // ADR 58: calendar events laid over the day plan, in memory, for every guard; the plan editors and sync keep the stored plan.

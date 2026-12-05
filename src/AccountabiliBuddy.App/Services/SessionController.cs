@@ -27,12 +27,17 @@ public sealed class SessionController : IDisposable
     private readonly ConfigurationService _configuration;
     private readonly TimeProvider _timeProvider;
     private readonly DispatcherTimer _timer;
+    private readonly Func<long>? _elapsedMilliseconds;
 
-    public SessionController(SessionEngine engine, ConfigurationService configuration, TimeProvider timeProvider)
+    /// <param name="elapsedMilliseconds">An elapsed-time counter that counts sleep and can't be set (<see cref="Environment.TickCount64"/>),
+    /// to measure the time between ticks; null measures it on <paramref name="timeProvider"/> (checks with a fake clock).</param>
+    public SessionController(
+        SessionEngine engine, ConfigurationService configuration, TimeProvider timeProvider, Func<long>? elapsedMilliseconds = null)
     {
         _engine = engine;
         _configuration = configuration;
         _timeProvider = timeProvider;
+        _elapsedMilliseconds = elapsedMilliseconds;
 
         _engine.StateChanged += (_, state) => StateChanged?.Invoke(this, state);
         _engine.SessionCompleted += (_, state) => SessionCompleted?.Invoke(this, state);
@@ -64,6 +69,7 @@ public sealed class SessionController : IDisposable
 
     // When the timer last ticked, to notice the PC sleeping through a session (ADR 60).
     private DateTimeOffset _lastTickAt;
+    private long _lastTickElapsed;
 
     public event EventHandler<SessionState>? StateChanged;
 
@@ -128,6 +134,7 @@ public sealed class SessionController : IDisposable
         // Tick immediately so a resumed session catches up on phases that ran out while the app was closed.
         CatchUp();
         _lastTickAt = Now;
+        _lastTickElapsed = _elapsedMilliseconds?.Invoke() ?? 0;
         _timer.Start();
         return resume;
     }
@@ -404,11 +411,15 @@ public sealed class SessionController : IDisposable
 
     private void OnTick(object? sender, EventArgs e)
     {
-        // The clock counts sleep, so a jump between ticks means the PC slept with a session running: the same rule as a shutdown.
+        // The counter counts sleep, so a jump between ticks means the PC slept with a session running: the same rule as a shutdown.
+        // Measured on the counter, not the trusted time, so a network-time correction or a clock nudge that moves the time forward
+        // isn't read as time off; the stretch off is that long, up to now.
         DateTimeOffset now = Now;
-        if (State.IsRealSession && now - _lastTickAt >= SessionGapPolicy.ShortGap)
+        long elapsed = _elapsedMilliseconds?.Invoke() ?? 0;
+        TimeSpan sinceLastTick = _elapsedMilliseconds is null ? now - _lastTickAt : TimeSpan.FromMilliseconds(elapsed - _lastTickElapsed);
+        if (State.IsRealSession && sinceLastTick >= SessionGapPolicy.ShortGap)
         {
-            HandleGap(_lastTickAt, null);
+            HandleGap(now - sinceLastTick, null);
             CatchUp();
         }
         else
@@ -417,6 +428,7 @@ public sealed class SessionController : IDisposable
         }
 
         _lastTickAt = now;
+        _lastTickElapsed = elapsed;
         Ticked?.Invoke(this, EventArgs.Empty);
     }
 }
