@@ -1970,7 +1970,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         ProfileDocument document = _configuration.Editing;
         ProfileDocument? shown = keepEdits ? _configShown : null;
         string Text(string field, Func<ProfileDocument, string> saved) =>
-            shown is not null && field != saved(shown) ? field : saved(document);
+            shown is not null && !SameValue(field, saved(shown)) ? field : saved(document);
+
+        // A field that reads as the number it was filled with ("025" or " 30" for 25 or 30, as a save reads it) is no edit of the user's.
+        static bool SameValue(string field, string filled) =>
+            field == filled || (int.TryParse(field.Trim(), out int typed) && int.TryParse(filled, out int was) && typed == was);
 
         FocusMinutes = Text(FocusMinutes, saved => saved.PomodoroDefaults.FocusLength.TotalMinutes.ToString("0"));
         ShortBreakMinutes = Text(ShortBreakMinutes, saved => saved.PomodoroDefaults.ShortBreakLength.TotalMinutes.ToString("0"));
