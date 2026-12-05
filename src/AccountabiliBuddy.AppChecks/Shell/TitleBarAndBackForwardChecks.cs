@@ -163,12 +163,16 @@ internal static class TitleBarAndBackForwardChecks
         string windowXaml = TbRead("MainWindow.axaml");
         int startGroup = windowXaml.IndexOf("x:Name=\"TitleBarStart\"", StringComparison.Ordinal);
         int navButtons = windowXaml.IndexOf("x:Name=\"NavButtons\"", StringComparison.Ordinal);
-        int brandName = windowXaml.IndexOf("Text=\"{DynamicResource Ab.BrandName}\" FontSize=\"12\"", StringComparison.Ordinal);
+        // The app name is the BrandName text (always "AccountabiliBuddy" since 81bb1e5e; the AB / PB badge after it says the mode).
+        int brandName = windowXaml.IndexOf("x:Name=\"BrandName\"", StringComparison.Ordinal);
+        bool brandIsProductName = brandName > 0
+            && windowXaml.IndexOf("Text=\"{x:Static services:AppBrand.ProductName}\"", brandName, StringComparison.Ordinal) is int productAt
+            && productAt > brandName && productAt < windowXaml.IndexOf("/>", brandName, StringComparison.Ordinal);
         string navBlock = navButtons > 0 && brandName > navButtons ? windowXaml[navButtons..brandName] : string.Empty;
         int navEnd = navButtons > 0 ? windowXaml.IndexOf("</StackPanel>", navButtons, StringComparison.Ordinal) : -1;
         string navButtonsOnly = navEnd > navButtons ? windowXaml[navButtons..navEnd] : string.Empty;
         Check("tbfix/buttons: back / forward are the first thing in the title bar's left group, before the app name, then one 1 px line (none to their left)",
-            startGroup > 0 && navButtons > startGroup && brandName > navButtons
+            startGroup > 0 && navButtons > startGroup && brandName > navButtons && brandIsProductName
             && windowXaml[startGroup..navButtons].IndexOf("titleDivider", StringComparison.Ordinal) < 0
             && System.Text.RegularExpressions.Regex.Matches(navBlock, "Classes=\"titleDivider\"").Count == 1);
         Check("tbfix/buttons: tooltips Back · Alt+Left arrow / Forward, accessible names, Material ChevronLeft / ChevronRight (NAV2), bound to the commands (greyed when there's nowhere to go), never giving way",
@@ -306,12 +310,22 @@ internal static class TitleBarAndBackForwardChecks
                 && K(Avalonia.Input.Key.Left, Avalonia.Input.KeyModifiers.Alt | Avalonia.Input.KeyModifiers.Control, false, Other) is null
                 && K(Avalonia.Input.Key.Right, Avalonia.Input.KeyModifiers.Alt | Avalonia.Input.KeyModifiers.Control, false, Other) is null
                 && K(Avalonia.Input.Key.Left, Avalonia.Input.KeyModifiers.Alt, false, Text) is null);
+            // Tasks redesign 4c (46481841): the header's tooltip is the view model's HeaderTip (a bin's and a label column's header alike).
+            string columnXaml = TbRead("Views/TaskColumnView.axaml");
+            string sectionVm = TbRead("ViewModels/TaskSectionViewModel.cs");
+            int headerTipAt = sectionVm.IndexOf("public string HeaderTip => IsLabelColumn", StringComparison.Ordinal);
+            int headerTipEnd = headerTipAt > 0 ? sectionVm.IndexOf(";\n", headerTipAt, StringComparison.Ordinal) : -1;
+            string headerTip = headerTipAt > 0 && headerTipEnd > headerTipAt ? sectionVm[headerTipAt..headerTipEnd] : string.Empty;
             Check("nav2/keys: the column header moves with Ctrl+Alt+Left / Right (step -1 / +1), its tooltips and the grip's say so, and the old Alt-only text is gone",
                 columnCode.Contains("_ = MoveAndKeepFocusAsync(column, e.Key == Key.Left ? -1 : 1);", StringComparison.Ordinal)
-                && TbRead("Views/TaskColumnView.axaml").Contains("Ctrl+Alt+\u2190 / Ctrl+Alt+\u2192 moves the column", StringComparison.Ordinal)
-                && TbRead("Views/TaskColumnView.axaml").Contains("(Ctrl+Alt+\u2190 / Ctrl+Alt+\u2192 on its header)", StringComparison.Ordinal)
-                && !System.Text.RegularExpressions.Regex.IsMatch(TbRead("Views/TaskColumnView.axaml"), "(?<!Ctrl\\+)Alt\\+\u2190")
-                && TbRead("ViewModels/TaskSectionViewModel.cs").Contains("Ctrl+Alt+\u2190 or Ctrl+Alt+\u2192 moves the column", StringComparison.Ordinal));
+                && columnXaml.Contains("<Button x:Name=\"HeaderButton\"", StringComparison.Ordinal) && columnXaml.Contains("<Button x:Name=\"LabelHeaderButton\"", StringComparison.Ordinal)
+                && System.Text.RegularExpressions.Regex.Matches(columnXaml, "KeyDown=\"OnHeaderKeyDown\"").Count == 2
+                && System.Text.RegularExpressions.Regex.Matches(columnXaml, "ToolTip.Tip=\"\\{Binding HeaderTip\\}\"").Count == 2
+                && System.Text.RegularExpressions.Regex.Matches(headerTip, "Ctrl\\+Alt\\+\u2190 / Ctrl\\+Alt\\+\u2192 moves the column").Count == 2
+                && columnXaml.Contains("(Ctrl+Alt+\u2190 / Ctrl+Alt+\u2192 on its header)", StringComparison.Ordinal)
+                && !System.Text.RegularExpressions.Regex.IsMatch(columnXaml, "(?<!Ctrl\\+)Alt\\+\u2190")
+                && !System.Text.RegularExpressions.Regex.IsMatch(sectionVm, "(?<!Ctrl\\+)Alt\\+\u2190"),
+                headerTip);
             string settingsVm = TbRead("ViewModels/TaskSettingsViewModel.cs");
             Check("nav2/keys: Settings' keyboard map lists Alt+Left/Right as Back / forward and Ctrl+Alt+Left/Right as the column move",
                 settingsVm.Contains("new(\"Ctrl+Alt+\u2190 / Ctrl+Alt+\u2192\", \"Move a Shelf column left or right (on its header)\")", StringComparison.Ordinal)
@@ -395,22 +409,28 @@ internal static class TitleBarAndBackForwardChecks
                 && navVm.IndexOf("FinishHistoryMove?.Invoke();", StringComparison.Ordinal) < navVm.IndexOf("IsModalOpen?.Invoke() == true", StringComparison.Ordinal)
                 && windowCode.Contains("viewModel.FinishHistoryMove = () => _historySlide?.FinishNow();", StringComparison.Ordinal)
                 && motionCode.Contains("public HistorySlideRun HistorySlide(Control outgoing, Func<Control> apply, HistoryDirection direction)", StringComparison.Ordinal));
+            // The tab's own fade now sits with the page title swap (00d2357d): both are in the !_historyMoving branch; the slide only shows the page.
+            int fadeBranch = windowCode.IndexOf("if (!_historyMoving)\n        {\n            PageHeader? incoming = HeaderOn(selected);", StringComparison.Ordinal);
+            int fadeElse = fadeBranch > 0 ? windowCode.IndexOf("\n        else\n        {\n            ShowSelected();\n        }", fadeBranch, StringComparison.Ordinal) : -1;
+            string fadeBlock = fadeBranch > 0 && fadeElse > fadeBranch ? windowCode[fadeBranch..fadeElse] : string.Empty;
             Check("nav2/slide: every history move raises HistoryNavigating (buttons, mouse keys and Alt+arrows go through Go; the swipe too); the tab's own fade is skipped while the slide puts the place back; tab clicks keep it",
                 navVm.Contains("HistoryNavigating?.Invoke(this, navigating);", StringComparison.Ordinal)
                 && navVm.Contains("if (!navigating.Handled)", StringComparison.Ordinal)
                 && windowCode.Contains("viewModel.HistoryNavigating += OnHistoryNavigating;", StringComparison.Ordinal)
-                && windowCode.Contains("if (!_historyMoving)\n        {\n            AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab]);", StringComparison.Ordinal)
+                && fadeBlock.Contains("AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab], incoming);", StringComparison.Ordinal)
+                && System.Text.RegularExpressions.Regex.Matches(windowCode, "Motion\\.Current\\?\\.Enter\\(").Count == 1
                 && windowCode.Contains("viewModel.Go(direction);", StringComparison.Ordinal) && windowCode.Contains("viewModel.Go(state.Direction);", StringComparison.Ordinal)
                 && System.Text.RegularExpressions.Regex.Matches(windowCode, "viewModel\\.Go\\(").Count == 3);
             Check("nav2/slide: Animations Off leaves the event unhandled (the view model applies it at once)",
                 windowCode.Contains("if (Services.Motion.Current is not { IsOn: true } motion)\n        {\n            return;\n        }\n\n        e.Handled = true;", StringComparison.Ordinal));
 
             // The swipe wiring: wheel events, the guard, the blockers.
-            Check("nav2/swipe: the window listens to horizontal wheel events (bubble, handled too: a vertical scroller marks them handled), asks the scroll guard and the dialog / prompt / popover blockers, never navigates on a vertical wheel",
+            // The popover blocker: the sync popover moved into the title-bar menu (c5e2a2a1), so an open menu is what blocks now.
+            Check("nav2/swipe: the window listens to horizontal wheel events (bubble, handled too: a vertical scroller marks them handled), asks the scroll guard and the dialog / prompt / title-bar menu blockers, never navigates on a vertical wheel",
                 windowCode.Contains("AddHandler(PointerWheelChangedEvent, OnSwipeWheel, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);", StringComparison.Ordinal)
-                && windowCode.Contains("HorizontalScrollGuard.IsInHorizontalScroller(e.Source as Visual)", StringComparison.Ordinal)
-                && windowCode.Contains("viewModel.IsModalOpen?.Invoke() == true || viewModel.ShowsLeavePrompt || SyncFlyout is { IsOpen: true }", StringComparison.Ordinal)
-                && windowCode.Contains("bool horizontal = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y);", StringComparison.Ordinal));
+                && windowCode.Contains("return viewModel.IsModalOpen?.Invoke() == true || viewModel.ShowsLeavePrompt || viewModel.IsSearchOpen;", StringComparison.Ordinal)
+                && windowCode.Contains("bool horizontal = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y);", StringComparison.Ordinal)
+                && windowCode.Contains("if (horizontal && (IsSwipeBlocked(viewModel) || HorizontalScrollGuard.IsInHorizontalScroller(e.Source as Visual)))", StringComparison.Ordinal));
 
             // The bubble.
             var half = AccountabiliBuddy.App.Services.Navigation.SwipeBubblePlan.For(new AccountabiliBuddy.App.Services.Navigation.SwipeState(SP, HD, 0.5), true);
@@ -491,13 +511,20 @@ internal static class TitleBarAndBackForwardChecks
         Console.WriteLine("  tbfix/contrast: " + string.Join("; ", contrastLines));
 
         // The session control: right, next to the synced devices, with one footprint in every state.
+        // Owner 2026-11-27 (81bb1e5e): right to left the window buttons, the title-bar menu (which took the synced devices' place, c5e2a2a1),
+        // the noise control, then the session control; the right group has no lines between its parts any more.
         int sessionAt = windowXaml.IndexOf("x:Name=\"SessionControl\"", StringComparison.Ordinal);
+        int sessionTagEnd = sessionAt > 0 ? windowXaml.IndexOf("/>", sessionAt, StringComparison.Ordinal) : -1;
+        string sessionTag = sessionAt > 0 && sessionTagEnd > sessionAt ? windowXaml[sessionAt..sessionTagEnd] : string.Empty;
+        int noiseSlotAt = windowXaml.IndexOf("x:Name=\"NoiseSlot\"", StringComparison.Ordinal);
         int endAt = windowXaml.IndexOf("x:Name=\"TitleBarEnd\"", StringComparison.Ordinal);
-        int syncedAt = windowXaml.IndexOf("x:Name=\"SyncedDevicesGroup\"", StringComparison.Ordinal);
-        Check("tbfix/session: the session control sits in the right group just before the synced devices, one 1 px line between them; no centring left",
-            sessionAt > 0 && windowXaml.IndexOf("controls:TitleBarLayout.Slot=\"End\" DataContext=\"{Binding SessionControl}\"", StringComparison.Ordinal) > 0
-            && endAt > sessionAt && syncedAt > endAt
-            && System.Text.RegularExpressions.Regex.Matches(windowXaml[endAt..syncedAt], "titleDivider").Count == 1
+        int menuAt = windowXaml.IndexOf("x:Name=\"TitleMenuButton\"", StringComparison.Ordinal);
+        int barEnd = windowXaml.IndexOf("</controls:TitleBarLayout>", StringComparison.Ordinal);
+        Check("tbfix/session: the session control sits in the right group just before the noise control, then the title-bar menu; no centring left",
+            sessionAt > 0 && sessionTag.Contains("controls:TitleBarLayout.Slot=\"End\"", StringComparison.Ordinal)
+            && sessionTag.Contains("DataContext=\"{Binding SessionControl}\"", StringComparison.Ordinal)
+            && noiseSlotAt > sessionAt && endAt > noiseSlotAt && menuAt > endAt && barEnd > menuAt
+            && windowXaml[sessionTagEnd..noiseSlotAt].IndexOf("controls:TitleBarLayout.Slot=", StringComparison.Ordinal) < 0
             && !Enum.GetNames<AccountabiliBuddy.App.Controls.TitleBarSlot>().Contains("Center"));
         string sessionCode = TbRead("Views/SessionControlView.axaml.cs");
         string sessionXaml = TbRead("Views/SessionControlView.axaml");
@@ -511,8 +538,15 @@ internal static class TitleBarAndBackForwardChecks
             && sessionCode.Contains("if (Services.Motion.Current is { IsOn: false })", StringComparison.Ordinal)
             && sessionCode.Contains("FootprintSnapped?.Invoke(this, EventArgs.Empty)", StringComparison.Ordinal)
             && windowCode.Contains("SessionControl.FootprintSnapped += (_, _) => FadeInTitleBarStart();", StringComparison.Ordinal));
-        Check("tbfix2/session: the footprint never gets narrower than what the control shows (the open extras never spill over the noise control)",
-            sessionCode.Contains("double footprint = Math.Max(EasedFootprint(), full.Width);", StringComparison.Ordinal));
+        // The cemented slot (owner 2026-11-27, 81bb1e5e): the control always takes its whole slot and its extras open leftwards inside it,
+        // each shown whole or left out, so what it shows never reaches past its slot into the noise control.
+        Check("tbfix2/session: the footprint never gets narrower than what the control shows (the open extras never spill over the noise control: they get only the slot's free room, whole or not at all)",
+            sessionCode.Contains("double free = room - resting;", StringComparison.Ordinal)
+            && sessionCode.Contains("double openExtras = !pillShown ? 0\n            : free >= naturalExtras - 0.5 ? naturalExtras\n            : free >= stepAway ? stepAway\n            : 0;", StringComparison.Ordinal)
+            && sessionCode.Contains("double rowWidth = pillShown ? openExtras : double.NaN;", StringComparison.Ordinal)
+            && sessionCode.Contains("double extras = _open ? _extrasTarget : 0;", StringComparison.Ordinal)
+            && sessionCode.Contains("Size given = base.MeasureOverride(new Size(room, availableSize.Height));\n        return new Size(room, given.Height);", StringComparison.Ordinal)
+            && sessionTag.Contains("controls:TitleBarLayout.CementedWidth=", StringComparison.Ordinal));
         Check("tbfix2/extras: Step away is an icon with its name in the tooltip and accessible name; the end time is short (\"ends 11:20\") with the full one in its tooltip",
             sessionXaml.Contains("Command=\"{Binding MainActionCommand}\" ToolTip.Tip=\"{Binding MainActionText}\"", StringComparison.Ordinal)
             && sessionXaml.Contains("AutomationProperties.Name=\"{Binding MainActionText}\"", StringComparison.Ordinal)
@@ -561,18 +595,79 @@ internal static class TitleBarAndBackForwardChecks
         }
 
         var wide = LayOut(1440);
-        var mid = LayOut(1100);
-        var lower = LayOut(1040);
-        var lowest = LayOut(1000);
         var narrow = LayOut(901);
         Check("tbfix/layout: wide, nothing gives way and the session control's right edge sits against the right group",
             wide.Name == 110 && wide.Noise == 230 && Math.Abs(wide.SessionRight - (1440 - 316)) < 0.5 && wide.StartRight <= wide.SessionLeft, wide.ToString());
-        Check("tbfix/layout: narrower, the sound name gives way first (to a short name), then the app name, last the rest of the sound name; back / forward keep their size",
-            mid.Noise < 230 && mid.Noise > 204 && mid.Name == 110 && lower.Noise == 204 && lower.Name is >= 44 and < 110
-            && mid.NavWidth == 56 && lower.NavWidth == 56 && narrow.NavWidth == 56 && narrow.Noise == 156 && narrow.Name == 0,
-            $"1100: {mid} / 1040: {lower} / 901: {narrow}");
-        Check("tbfix2/layout: an app name squeezed below 44 is left out (no lone \"…\") and its room goes back to the sound name",
-            lowest.Name == 0 && lowest.Noise > 204 && lowest.Line2 == 0, lowest.ToString());
+        // The bar as rebuilt (owner 2026-11-27, 81bb1e5e): the left group is back / forward │ the app name and its mode badge; the sound name
+        // is no longer in it but in the noise control's cemented slot at the right. A narrower window takes the noise slot down first, then
+        // the session slot, each to its floor, and only then the app name. The slot widths are the ones MainWindow.axaml sets.
+        int noiseTagEnd = noiseSlotAt > 0 ? windowXaml.IndexOf(">", noiseSlotAt, StringComparison.Ordinal) : -1;
+        string noiseTag = noiseSlotAt > 0 && noiseTagEnd > noiseSlotAt ? windowXaml[noiseSlotAt..noiseTagEnd] : string.Empty;
+        bool slotsAsBuilt = sessionTag.Contains("controls:TitleBarLayout.CementedWidth=\"330\"", StringComparison.Ordinal)
+            && sessionTag.Contains("controls:TitleBarLayout.CementedMinWidth=\"212\" controls:TitleBarLayout.GiveWayOrder=\"2\"", StringComparison.Ordinal)
+            && noiseTag.Contains("controls:TitleBarLayout.CementedWidth=\"228\" controls:TitleBarLayout.CementedMinWidth=\"212\"", StringComparison.Ordinal)
+            && noiseTag.Contains("controls:TitleBarLayout.GiveWayOrder=\"1\"", StringComparison.Ordinal)
+            && windowXaml.Contains("<TextBlock x:Name=\"BrandName\" controls:GiveWayPanel.Order=\"1\" controls:GiveWayPanel.HideBelow=\"44\"", StringComparison.Ordinal)
+            && System.Text.RegularExpressions.Regex.Matches(windowXaml, "controls:GiveWayPanel.Order=").Count == 1;
+        var nowStart = new AccountabiliBuddy.App.Controls.GiveWayPanel();
+        var nowNav = new TitleBarFixedBox(56);
+        var nowLine = new TitleBarFixedBox(19);
+        var nowName = new TitleBarFixedBox(110);
+        var nowBadge = new TitleBarFixedBox(36);
+        AccountabiliBuddy.App.Controls.GiveWayPanel.SetIsDivider(nowLine, true);
+        AccountabiliBuddy.App.Controls.GiveWayPanel.SetOrder(nowName, 1);
+        AccountabiliBuddy.App.Controls.GiveWayPanel.SetHideBelow(nowName, 44);
+        nowStart.Children.AddRange([nowNav, nowLine, nowName, nowBadge]);
+        var nowSession = new TitleBarFixedBox(400);
+        var nowNoise = new TitleBarFixedBox(400);
+        var nowEnd = new TitleBarFixedBox(190);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetCementedWidth(nowSession, 330);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetCementedMinWidth(nowSession, 212);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetGiveWayOrder(nowSession, 2);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetCementedWidth(nowNoise, 228);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetCementedMinWidth(nowNoise, 212);
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetGiveWayOrder(nowNoise, 1);
+        var nowBar = new AccountabiliBuddy.App.Controls.TitleBarLayout();
+        AccountabiliBuddy.App.Controls.TitleBarLayout.SetSlot(nowStart, AccountabiliBuddy.App.Controls.TitleBarSlot.Start);
+        foreach (Avalonia.Controls.Control endChild in new Avalonia.Controls.Control[] { nowSession, nowNoise, nowEnd })
+        {
+            AccountabiliBuddy.App.Controls.TitleBarLayout.SetSlot(endChild, AccountabiliBuddy.App.Controls.TitleBarSlot.End);
+        }
+
+        nowBar.Children.AddRange([nowStart, nowSession, nowNoise, nowEnd]);
+        (double Noise, double Session, double Name, double NavWidth, double Badge, double StartRight, double SessionLeft, double NoiseLeft, double SessionRight) LayOutNow(double width)
+        {
+            nowBar.InvalidateMeasure();
+            nowStart.InvalidateMeasure();
+            foreach (Avalonia.Controls.Control child in nowStart.Children)
+            {
+                child.InvalidateMeasure();
+            }
+
+            nowBar.Measure(new Avalonia.Size(width, 40));
+            nowBar.Arrange(new Avalonia.Rect(0, 0, width, 40));
+            return (nowNoise.Bounds.Width, nowSession.Bounds.Width, nowName.Bounds.Width, nowNav.Bounds.Width, nowBadge.Bounds.Width,
+                nowStart.Bounds.Right, nowSession.Bounds.X, nowNoise.Bounds.X, nowSession.Bounds.Right);
+        }
+
+        var nowWide = LayOutNow(1100);
+        var nowMid = LayOutNow(1000);
+        var nowSmallest = LayOutNow(901);
+        var nowBelow = LayOutNow(850);
+        var nowSqueezed = LayOutNow(800);
+        bool nowNeverOverlaps = new[] { nowWide, nowMid, nowSmallest, nowBelow, nowSqueezed }
+            .All(laid => laid.StartRight <= laid.SessionLeft + 0.5 && laid.SessionRight <= laid.NoiseLeft + 0.5);
+        Check("tbfix/layout: narrower, the sound name gives way first (the noise slot, to its floor), then the session slot, last the app name; back / forward keep their size",
+            slotsAsBuilt
+            && nowWide.Noise == 228 && nowWide.Session == 330 && nowWide.Name == 110
+            && nowMid.Noise is < 228 and > 212 && nowMid.Session == 330 && nowMid.Name == 110
+            && nowSmallest.Noise == 212 && nowSmallest.Session is < 330 and > 212 && nowSmallest.Name == 110
+            && nowBelow.Noise == 212 && nowBelow.Session == 212 && nowBelow.Name is >= 44 and < 110
+            && new[] { nowWide, nowMid, nowSmallest, nowBelow, nowSqueezed }.All(laid => laid.NavWidth == 56) && nowNeverOverlaps,
+            $"1100: {nowWide} / 1000: {nowMid} / 901: {nowSmallest} / 850: {nowBelow}");
+        Check("tbfix2/layout: an app name squeezed below 44 is left out (no lone \"…\"); back / forward and the mode badge keep their size",
+            slotsAsBuilt && nowSqueezed.Name == 0 && nowSqueezed.NavWidth == 56 && nowSqueezed.Badge == 36 && nowSqueezed.Noise == 212 && nowSqueezed.Session == 212
+            && nowSqueezed.StartRight <= nowSqueezed.SessionLeft + 0.5, nowSqueezed.ToString());
         Check("tbfix/layout: at 901 the left group stops before the session control (its extras' room took the rest), the right edge stays, and the empty app name's line is dropped",
             narrow.StartRight <= narrow.SessionLeft + 0.5 && Math.Abs(narrow.SessionRight - (901 - 316)) < 0.5 && narrow.SessionRight - narrow.SessionLeft >= 152
             && narrow.Line2 == 0 && wide.Line2 == 1, narrow.ToString());
