@@ -2562,6 +2562,40 @@ public partial class App : Application
                 _ => null,
             };
         };
+        // PC-SYNC-5: work hours go through their guard too, by its own rules: on and added apps at once; off and removed apps
+        // refused while work is left today (stop for today first). A backup's "stopped for today" is never taken over.
+        if (_workHours is { } restoredWorkHours)
+        {
+            backups.DeviceRestorers["workHours"] = async value =>
+            {
+                if (System.Text.Json.JsonSerializer.Deserialize<WorkHoursSettings>(value, AccountabiliBuddy.Core.Sync.SyncJson.Options) is not { } wanted)
+                {
+                    return null;
+                }
+
+                var refused = new List<string>();
+                IReadOnlyList<string> apps = wanted.Apps ?? WorkHoursSettings.DefaultApps;
+                if (!await restoredWorkHours.SetAppsAsync(apps))
+                {
+                    // Removing apps waits for a day with no work left: the backup's apps are added, none taken off.
+                    await restoredWorkHours.SetAppsAsync(restoredWorkHours.Settings.Apps.Union(apps));
+                    refused.Add("no app was taken off the list");
+                }
+
+                if (wanted.On && !restoredWorkHours.Settings.On)
+                {
+                    await restoredWorkHours.TurnOnAsync();
+                }
+                else if (!wanted.On && restoredWorkHours.Settings.On && !await restoredWorkHours.TurnOffAsync())
+                {
+                    refused.Add("work hours stay on");
+                }
+
+                return refused.Count == 0
+                    ? null
+                    : $"Work hours: {string.Join(" and ", refused)}, as work is left today. Change it in Settings once you've stopped for today.";
+            };
+        }
         // ADR 76: the Tasks settings go through their service too: more actions per session than now waits like any looser change
         // (refused during a focus session), and a waiting change in the backup is never taken over.
         foreach (GuidanceMode tasksMode in new[] { GuidanceMode.Guarding, GuidanceMode.Companion })
