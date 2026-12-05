@@ -525,6 +525,8 @@ public sealed partial class ProfilesViewModel : ObservableObject
                 }
 
                 _shownKeys.Remove(editor.Id);
+                // Not known any more: restored later (while edits are unsaved here), it comes back rather than being deleted on Save.
+                _knownProfileIds.Remove(editor.Id);
                 Profiles.Remove(editor);
                 if (SelectedProfile == editor)
                 {
