@@ -51,11 +51,18 @@ internal static class SessionLayoutChecks
         SessionChecklist recorded = SessionConsumed.Recorded(endedToQueued);
         Check("m5rev/end: the record of an end with the outcome leaves the returned open tasks out and counts them as taken off open",
             recorded.Tasks.Select(t => t.Id).SequenceEqual([G(9411)]) && recorded.DroppedOpen == ended.DroppedOpen + 1 && !recorded.AllDone && recorded.UnfinishedToQueued);
-        Check("m5rev/end: a plain end's record is the checklist as it was", ReferenceEquals(SessionConsumed.Recorded(ended), ended));
+        SessionChecklist recordedPlain = SessionConsumed.Recorded(ended);
+        Check("m5rev/end (#51, ADR 95): a plain end's record also leaves its open tasks out (they went back to Next), counts them as taken off open and keeps them apart for goals",
+            recordedPlain.Tasks.Select(t => t.Id).SequenceEqual([G(9411)]) && recordedPlain.DroppedOpen == ended.DroppedOpen + 1 && !recordedPlain.AllDone
+            && recordedPlain.ReturnedOpen is { Count: 1 } kept && kept[0].Id == G(9410));
+        SessionChecklist doneOnly = new SessionChecklist(now.AddHours(-1), true, [doneTask]);
+        Check("m5rev/end (#51): with nothing open, a plain end's record is the checklist as it was",
+            ReferenceEquals(SessionConsumed.Recorded(doneOnly), doneOnly));
         Check("m5rev/end: with the outcome but nothing open, the record is as it was (still 'all done')",
             SessionConsumed.Recorded(new SessionChecklist(now.AddHours(-1), true, [doneTask]) with { UnfinishedToQueued = true }) is { AllDone: true, DroppedOpen: 0 });
-        Check("m5/end: only the open tasks go back, and only with the outcome",
-            SessionConsumed.ReturnedToQueued(endedToQueued).Select(t => t.Id).SequenceEqual([G(9410)]) && SessionConsumed.ReturnedToQueued(ended).Count == 0);
+        Check("m5/end (#51, ADR 95): only the open tasks go back, after any end: to Queued with the outcome, to Next otherwise",
+            SessionConsumed.Returned(endedToQueued).Select(t => t.Id).SequenceEqual([G(9410)]) && SessionConsumed.Returned(ended).Select(t => t.Id).SequenceEqual([G(9410)])
+            && SessionConsumed.ReturnBin(endedToQueued) == TaskBin.Queued && SessionConsumed.ReturnBin(ended) == TaskBin.Next);
         string json = JsonSerializer.Serialize(endedToQueued, SyncJson.Options);
         SessionChecklist? q4back = JsonSerializer.Deserialize<SessionChecklist>(json, SyncJson.Options);
         string q4plainJson = JsonSerializer.Serialize(ended, SyncJson.Options);
