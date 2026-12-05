@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import com.accountabilibuddy.companion.ui.settings.rememberResumeCount
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,13 @@ internal fun CalendarRulesSection() {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
         if (ok) app.watchCalendar()
+    }
+    // Access granted in system settings shows as soon as the user is back; watchCalendar is idempotent.
+    val resumes = rememberResumeCount()
+    LaunchedEffect(resumes) {
+        val now = app.calendarOverlay.hasPermission()
+        if (now && !granted) app.watchCalendar()
+        granted = now
     }
     LaunchedEffect(granted) {
         calendars = if (granted) withContext(Dispatchers.IO) { app.calendarOverlay.calendars() } else emptyList()
