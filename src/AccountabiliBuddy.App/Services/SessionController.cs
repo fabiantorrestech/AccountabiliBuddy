@@ -459,7 +459,8 @@ public sealed class SessionController : IDisposable
         MoveOnByClockStep(now - _lastTickAt - sinceLastTick);
         if (State.IsRealSession && sinceLastTick >= SessionGapPolicy.ShortGap)
         {
-            HandleGap(now - sinceLastTick, null);
+            // Without a counter it is the last tick itself (never subtracted, so a fake clock that never ticked can't overflow).
+            HandleGap(_elapsedMilliseconds is null ? _lastTickAt : now - sinceLastTick, null);
             CatchUp();
         }
         else
