@@ -77,6 +77,10 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- The phone's text-to-speech engine, to say the headphones' name before auto-play (offline voices only). -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <!-- Other blockers, shown as installed or not (Settings → Permissions & setup); nothing of theirs is read. -->
         <package android:name="cz.mobilesoft.appblock" />
         <package android:name="com.stayfocused" />

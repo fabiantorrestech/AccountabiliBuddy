@@ -141,12 +141,28 @@ internal sealed class AddBoxInput
         _typedQueued = true;
         Dispatcher.UIThread.Post(() =>
         {
+            if (!_typedQueued)
+            {
+                return;
+            }
+
             _typedQueued = false;
             if (_box.IsFocused)
             {
                 _model?.Typed(_box.CaretIndex);
             }
         }, DispatcherPriority.Background);
+    }
+
+    // Enter and Tab (Input priority) can come before the queued Typed: bring the "@" / "#" list up to the text first, so a fast
+    // "@Deep Work" + Enter picks from the list for the whole word, not one built for an earlier keystroke.
+    private void RunPendingTyped(AddBoxViewModel model)
+    {
+        if (_typedQueued)
+        {
+            _typedQueued = false;
+            model.Typed(_box.CaretIndex);
+        }
     }
 
     // Tunnel: ahead of the text box's own keys.
@@ -166,6 +182,7 @@ internal sealed class AddBoxInput
                 e.Handled = model.MoveSuggestion(-1);
                 break;
             case Key.Tab when e.KeyModifiers == KeyModifiers.None:
+                RunPendingTyped(model);
                 e.Handled = model.PickSelectedSuggestion();
                 break;
             case Key.Enter when e.KeyModifiers == KeyModifiers.Control && model.HasDetails:
@@ -174,6 +191,7 @@ internal sealed class AddBoxInput
                 e.Handled = true;
                 break;
             case Key.Enter when e.KeyModifiers == KeyModifiers.None:
+                RunPendingTyped(model);
                 if (!model.PickSelectedSuggestion())
                 {
                     model.SubmitCommand.Execute(null);

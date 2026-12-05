@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using AccountabiliBuddy.Core.Domain;
 
@@ -12,9 +13,6 @@ public static partial class TaskTitleHelp
     public const int SoftLimit = 60;
     public const int CounterFrom = 50;
 
-    [GeneratedRegex(@"(^|\s)@([\w-]+)")]
-    private static partial Regex LabelWord();
-
     [GeneratedRegex(@"(^|\s)#([\w-]+)")]
     private static partial Regex TagWord();
 
@@ -23,22 +21,29 @@ public static partial class TaskTitleHelp
 
     /// <summary>
     /// Typed text as the add box reads it: "@work" names the label when one has that name (any other "@word" stays text), "#home" is a
-    /// tag; both leave the title, whose spaces are tidied.
+    /// tag; both leave the title, whose spaces are tidied. A label's name may hold spaces: at each "@" the longest existing name that
+    /// matches there (<see cref="TaskLabelMentions.Match"/>) is the label, and what follows it stays in the title.
     /// </summary>
     public static TaskTypedTitle Parse(string text, IReadOnlyList<TaskLabel> labels)
     {
         Guid? label = null;
-        string rest = LabelWord().Replace(text, match =>
+        var kept = new StringBuilder();
+        int position = 0;
+        while (position < text.Length)
         {
-            TaskLabel? named = labels.FirstOrDefault(candidate => candidate.IsLive && string.Equals(candidate.Name, match.Groups[2].Value, StringComparison.OrdinalIgnoreCase));
-            if (named is null)
+            TaskLabelMention? mention = text[position] == '@' ? TaskLabelMentions.Match(text, position, labels) : null;
+            if (mention is null)
             {
-                return match.Value;
+                kept.Append(text[position]);
+                position++;
+                continue;
             }
 
-            label ??= named.Id;
-            return match.Groups[1].Value;
-        });
+            label ??= mention.Label.Id;
+            position = mention.End;
+        }
+
+        string rest = kept.ToString();
         var tags = new List<string>();
         rest = TagWord().Replace(rest, match =>
         {

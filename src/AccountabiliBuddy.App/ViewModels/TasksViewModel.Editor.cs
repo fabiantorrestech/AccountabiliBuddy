@@ -206,7 +206,6 @@ public sealed partial class TasksViewModel
             return;
         }
 
-        _draft.Dispose();
         _draft = null;
         RaiseEditor();
         AddBox.Open();
@@ -247,7 +246,7 @@ public sealed partial class TasksViewModel
 
             if (destination == TaskBin.Session)
             {
-                TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id]);
+                TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id], jumpTaskId: id);
                 if (outcome.NeedsRoom.Count > 0)
                 {
                     OfferSwap(outcome.NeedsRoom, fallback: "This session is full, so “" + TaskToasts.Short(title) + "” went to Queued.");
@@ -260,7 +259,6 @@ public sealed partial class TasksViewModel
             return;
         }
 
-        draft.Dispose();
         _draft = null;
         RaiseEditor();
         AddBox.ClearAfterDetails();

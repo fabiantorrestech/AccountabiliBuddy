@@ -165,7 +165,7 @@ public sealed class SyncActionsService
                 SyncActionResult result;
                 try
                 {
-                    result = await ApplyOneAsync(action.Action, action.From, now);
+                    result = await ApplyOneAsync(action.Action, action.From, action.FromId, now);
                 }
                 catch (Exception exception) when (exception is not SqliteException)
                 {
@@ -214,7 +214,7 @@ public sealed class SyncActionsService
         return now - firstSeen > freshness || now - action.At > MadeTooLongAgo;
     }
 
-    private async Task<SyncActionResult> ApplyOneAsync(SyncAction action, string from, DateTimeOffset now)
+    private async Task<SyncActionResult> ApplyOneAsync(SyncAction action, string from, Guid fromId, DateTimeOffset now)
     {
         switch (action.Kind)
         {
@@ -272,7 +272,7 @@ public sealed class SyncActionsService
             case SyncAction.KindDayPlanEdit:
                 return await EditPlanAsync(action, now);
             case SyncAction.KindNoise:
-                return await ControlNoiseAsync(action, now);
+                return await ControlNoiseAsync(action, fromId, now);
             case SyncAction.KindTaskAdd:
             case SyncAction.KindTaskEdit:
             case SyncAction.KindTaskReorder:
@@ -461,7 +461,7 @@ public sealed class SyncActionsService
     }
 
     // ADR 36 by ADR 42's transport: the noise player's own buttons. Never worth applying late, and allowed in a session.
-    private async Task<SyncActionResult> ControlNoiseAsync(SyncAction action, DateTimeOffset now)
+    private async Task<SyncActionResult> ControlNoiseAsync(SyncAction action, Guid fromId, DateTimeOffset now)
     {
         if (IsLate(action, ControlFresh, now))
         {
@@ -471,6 +471,28 @@ public sealed class SyncActionsService
         if (Read<SyncNoiseRequest>(action.Text) is not SyncNoiseRequest request || !RemoteNoiseControl.IsValid(request))
         {
             return Invalid(action, "The PC couldn't read this request.");
+        }
+
+        // ADR 96: a takeover pause applies only while the sender's claim (never later than the action) beats this PC's own on the same
+        // headphones. One whose claim can't be read changes nothing: it is never taken as a plain pause.
+        if (request.Op == SyncNoiseRequest.OpPause && TakeoverClaim(action.Text) is (true, var sent))
+        {
+            if (sent is null)
+            {
+                return Ok(action);
+            }
+
+            SyncHeadphone takeover = HeadphoneHandover.Clamp(sent, action.At);
+            SyncHeadphone? own = _noise.Headphone?.Invoke();
+            if (own is null || !string.Equals(own.Id, takeover.Id, StringComparison.Ordinal))
+            {
+                return Ok(action);
+            }
+
+            if (!HeadphoneHandover.Wins(fromId, takeover.ConnectedAt, _identity.DeviceId, own.ConnectedAt))
+            {
+                return Refused(action, $"{_identity.DeviceName} took the headphones later, so it kept playing.");
+            }
         }
 
         string? error = await _noise.ApplyAsync(request, _identity.DeviceName);
@@ -520,7 +542,7 @@ public sealed class SyncActionsService
     {
         Guid self = _identity.DeviceId;
         return _received.Active
-            .SelectMany(device => (device.File.Actions ?? []).Select(action => new SentAction(action, device.File.Device.Name, device.ReceivedAt)))
+            .SelectMany(device => (device.File.Actions ?? []).Select(action => new SentAction(action, device.File.Device.Name, device.File.Device.DeviceId, device.ReceivedAt)))
             .Where(sent => sent.Action.Target == self);
     }
 
@@ -563,5 +585,22 @@ public sealed class SyncActionsService
 
     /// <param name="From">The sending device's name.</param>
     /// <param name="ReceivedAt">When its newest file arrived here (this PC's clock).</param>
-    private sealed record SentAction(SyncAction Action, string From, DateTimeOffset ReceivedAt);
+    private sealed record SentAction(SyncAction Action, string From, Guid FromId, DateTimeOffset ReceivedAt);
+
+    // ADR 96: whether a noise request carries a takeover's "headphone" (Present), and the claim in it (null when it can't be read).
+    private static (bool Present, SyncHeadphone? Claim) TakeoverClaim(string? text)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(text ?? "{}");
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(TakeoverRequest.HeadphoneKey, out JsonElement headphone)
+                ? (true, SyncHeadphoneConverter.FromElement(headphone))
+                : (false, null);
+        }
+        catch (JsonException)
+        {
+            return (false, null);
+        }
+    }
 }

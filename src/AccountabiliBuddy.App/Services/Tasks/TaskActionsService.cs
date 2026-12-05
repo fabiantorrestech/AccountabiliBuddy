@@ -71,9 +71,10 @@ public sealed class TaskActionsService
     /// are added anyway (the reason is kept for the review, as "Add anyway" always did). The room check is skipped only for an add that
     /// is recorded as over the limit: with no session running, a task that doesn't fit This session's draft records the reason here
     /// (the session add records it itself when no action is free at all); a reason that is too short adds nothing. Not on the undo
-    /// stack: a place in a session is the session's to take back.
+    /// stack: a place in a session is the session's to take back. <paramref name="jumpTaskId"/> (a single add's new task) makes the one
+    /// "1 task → This session" toast carry that id, so a click on it jumps to the task's row.
     /// </summary>
-    public async Task<TaskMoveOutcome> MoveToSessionAsync(IReadOnlyList<Guid> ids, string? overLimitReason = null)
+    public async Task<TaskMoveOutcome> MoveToSessionAsync(IReadOnlyList<Guid> ids, string? overLimitReason = null, Guid? jumpTaskId = null)
     {
         if (_session is null)
         {
@@ -158,7 +159,7 @@ public sealed class TaskActionsService
 
         if (moved > 0)
         {
-            Announce(moved == 1 ? "1 task → This session" : moved + " tasks → This session", canUndo: false);
+            Announce(moved == 1 ? "1 task → This session" : moved + " tasks → This session", canUndo: false, taskId: moved == 1 ? jumpTaskId : null);
         }
 
         return new TaskMoveOutcome(moved, needsRoom);
@@ -298,9 +299,16 @@ public sealed class TaskActionsService
 
     // ---- removing ----
 
-    public Task<bool> DeleteAsync(IReadOnlyList<Guid> ids, string? toast = null)
+    public async Task<bool> DeleteAsync(IReadOnlyList<Guid> ids, string? toast = null)
     {
-        return RunAsync(TaskActionKind.Delete, ids.Count, (lists, self, now) => TaskActions.Delete(lists, ids, now, self), toast);
+        bool deleted = await RunAsync(TaskActionKind.Delete, ids.Count, (lists, self, now) => TaskActions.Delete(lists, ids, now, self), toast);
+        if (deleted && _session is not null)
+        {
+            // A task a session sent back to Next and the user then deleted no longer counts in that session's record.
+            await _session.DropReturnedAsync(ids);
+        }
+
+        return deleted;
     }
 
     public Task<bool> ArchiveAsync(IReadOnlyList<Guid> ids, string? toast = null)
@@ -583,9 +591,9 @@ public sealed class TaskActionsService
     }
 
     /// <summary>Shows a toast for something another service did (the tidy-up's "Tidied 4 of 5 tasks").</summary>
-    public void Announce(string text, bool canUndo, bool explains = false)
+    public void Announce(string text, bool canUndo, bool explains = false, Guid? taskId = null)
     {
-        Toast?.Invoke(this, new TaskToastEventArgs(text, canUndo, explains));
+        Toast?.Invoke(this, new TaskToastEventArgs(text, canUndo, explains, taskId));
     }
 
     // Runs a pure action over the lists; when it changed something, keeps it on the undo stack and raises its toast (or
@@ -610,7 +618,9 @@ public sealed class TaskActionsService
         TaskActionKind recorded = count > 1 && kind is TaskActionKind.Edit or TaskActionKind.Delete or TaskActionKind.Move ? TaskActionKind.Bulk : kind;
         string text = toast ?? result.Toast;
         _undo.Push(TaskUndoRules.Capture(before, result.Affected, recorded, text, result.Lists, at));
-        Announce(text, canUndo: true);
+        // A single add's toast can take the user to the new task.
+        Guid? added = kind == TaskActionKind.Add && result.Affected.Count == 1 ? result.Affected[0] : null;
+        Announce(text, canUndo: true, taskId: added);
         return true;
     }
 

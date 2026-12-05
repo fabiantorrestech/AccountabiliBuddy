@@ -147,7 +147,7 @@ public static class TaskListRules
         return applied with
         {
             Bin = bin,
-            PrevBin = done ? TaskBin.Session : bin == TaskBin.Queued ? TaskBin.Session : applied.PrevBin,
+            PrevBin = done || bin is TaskBin.Queued or TaskBin.Next ? TaskBin.Session : applied.PrevBin,
             Position = position,
             DoneAt = done ? applied.DoneAt ?? now : null,
         };

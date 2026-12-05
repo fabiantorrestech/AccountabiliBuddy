@@ -156,7 +156,7 @@ public sealed partial class TasksViewModel : IAddBoxHost
 
         if (request.Destination == TaskBin.Session)
         {
-            TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id]);
+            TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id], jumpTaskId: id);
             if (outcome.NeedsRoom.Count > 0)
             {
                 // It waits in Queued (never To sort); "This session is full" offers a swap or "Add anyway".

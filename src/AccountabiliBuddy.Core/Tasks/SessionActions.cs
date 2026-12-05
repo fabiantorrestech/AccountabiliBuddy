@@ -63,8 +63,8 @@ public static class SessionActions
     }
 
     /// <summary>
-    /// The session's numbered places in the checklist's order (Quiet view: one row per place). Finished tasks hold a place but have
-    /// no number, so they are not listed.
+    /// The session's numbered places in the checklist's order (Quiet view: each place a numbered line; a task's places share its row).
+    /// Finished tasks hold a place but have no number, so they are not listed.
     /// </summary>
     public static IReadOnlyList<SessionSlot> Slots(SessionChecklist checklist)
     {

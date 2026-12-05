@@ -185,6 +185,43 @@ public sealed partial class TasksViewModel
         RefreshEndedNotice();
     }
 
+    // ---- AB fixes #51: "From last session" on Today's This session, before the next session starts ----
+
+    /// <summary>The tasks the last session left open, back in Next: "Add again" moves one into This session (the session's cap decides).</summary>
+    public FromLastSessionViewModel FromLastSession { get; }
+
+    private void RefreshFromLastSession()
+    {
+        FromLastSession.Show(_tasks.ReturnedFromLastSession()
+            .Select(task => (task.Id, task.Title, StepsDone(task)))
+            .ToList());
+
+        static string? StepsDone(TaskItem task) => task.Steps is { Count: > 0 } steps
+            ? $"{steps.Count(step => step.IsDone)} of {steps.Count} steps done"
+            : null;
+    }
+
+    // "Add again": the same task moves from Next into This session through the session's cap; a full session says so (the swap dialog), as
+    // every move into This session does. Only while it is still offered (never once a session runs).
+    private async Task AddAgainFromLastSessionAsync(Guid id)
+    {
+        Notice = string.Empty;
+        if (_actions is null || _tasks.ReturnedFromLastSession().All(task => task.Id != id))
+        {
+            return;
+        }
+
+        TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id], jumpTaskId: id);
+        if (outcome.NeedsRoom.Count > 0)
+        {
+            OfferSwap(outcome.NeedsRoom);
+        }
+        else if (outcome.Moved > 0)
+        {
+            await _tasks.ForgetReturnedTaskAsync(id);
+        }
+    }
+
     // ---- "Session ended at 12:52 AM" (P4), above the add box while Tasks is on screen ----
 
     /// <summary>The notice shows: a session ended, Tasks still has its layout, and the notice wasn't closed or counted down.</summary>
@@ -306,45 +343,86 @@ public sealed partial class TasksViewModel
         OnPropertyChanged(nameof(IsSessionViewChanged));
     }
 
-    // ---- This session's rows while a session runs: Quiet (one row per place) or Grouped (each task with its steps) ----
+    // ---- This session's rows while a session runs: Quiet (each task with its focused steps) or Grouped (each task with its steps) ----
 
     private SessionTaskView SessionViewNow => _layoutActive ? _layoutSettings.SessionView : TaskSettings?.Current.SessionView ?? SessionTaskView.Quiet;
 
-    private List<TaskListRowViewModel> LiveSessionRows(SessionChecklist current, IReadOnlyDictionary<Guid, TaskItem> stored, Guid? runningId)
+    private List<TaskListRowViewModel> LiveSessionRows(SessionChecklist current, Guid? runningId)
     {
         IReadOnlyList<SessionSlot> slots = SessionActions.Slots(current);
-        IReadOnlyCollection<Guid> focused = (IReadOnlyCollection<Guid>?)current.FocusedSteps?.ToHashSet() ?? [];
-        var rows = new List<TaskListRowViewModel>();
         if (SessionViewNow == SessionTaskView.Quiet)
         {
-            foreach (SessionSlot slot in slots)
-            {
-                SessionTask task = current.Tasks.First(candidate => candidate.Id == slot.TaskId);
-                rows.Add(slot.StepId is Guid stepId
-                    ? StepRow(current, task, stepId, slot.Number, stored)
-                    : SessionTaskRow(task, slot.Number, runningId, []));
-            }
-
-            return rows;
+            return QuietSessionRows(current, slots, runningId);
         }
 
+        IReadOnlyCollection<Guid> focused = (IReadOnlyCollection<Guid>?)current.FocusedSteps?.ToHashSet() ?? [];
+        var rows = new List<TaskListRowViewModel>();
         foreach (SessionTask task in current.Tasks.Where(task => !task.IsDone))
         {
             List<SessionSlot> own = slots.Where(slot => slot.TaskId == task.Id).ToList();
             int number = own.FirstOrDefault(slot => slot.StepId is null)?.Number ?? 0;
-            rows.Add(SessionTaskRow(task, number, runningId, task.Subtasks.Count > 0 ? GroupedLines(task, focused, own) : []));
+            rows.Add(SessionTaskRow(task, number, runningId, task.Subtasks.Count > 0 ? GroupedLines(task, focused, own) : [], wholeTick: true));
         }
 
         return rows;
     }
 
-    private TaskListRowViewModel SessionTaskRow(SessionTask task, int number, Guid? runningId, IReadOnlyList<SessionStepLineViewModel> lines)
+    // Quiet view and the preview before a session (owner, AB fixes #50): one row per task, never one per focused step. A task whose
+    // places are its focused steps shows those steps under it, numbered by their places and ticked from there; a task holding its own
+    // place keeps its number. Nothing of Grouped's (done, skipped and upcoming steps, "+N more") is shown: Grouped is the looser view.
+    private List<TaskListRowViewModel> QuietSessionRows(SessionChecklist checklist, IReadOnlyList<SessionSlot> slots, Guid? runningId)
+    {
+        var rows = new List<TaskListRowViewModel>();
+        // A task's places are next to each other in the slots (the checklist's order), so grouping keeps the order.
+        foreach (IGrouping<Guid, SessionSlot> places in slots.GroupBy(slot => slot.TaskId))
+        {
+            SessionTask task = checklist.Tasks.First(candidate => candidate.Id == places.Key);
+            List<SessionSlot> own = places.ToList();
+            int number = own.FirstOrDefault(slot => slot.StepId is null)?.Number ?? 0;
+            List<SessionStepLineViewModel> lines = FocusedStepLines(task, own);
+            // A header over focused steps has no tick: it would finish the task's open steps along with it (the Done rule); each step ticks itself.
+            rows.Add(SessionTaskRow(task, number, runningId, lines, wholeTick: lines.Count == 0));
+        }
+
+        return rows;
+    }
+
+    // A task's focused steps (its places), in its own step order: the place's number, a check box, the letter and the title.
+    private List<SessionStepLineViewModel> FocusedStepLines(SessionTask task, IReadOnlyList<SessionSlot> own)
+    {
+        Guid? currentStepId = CurrentStepId();
+        var lines = new List<SessionStepLineViewModel>();
+        foreach (SessionSlot slot in own)
+        {
+            if (slot.StepId is not Guid stepId)
+            {
+                continue;
+            }
+
+            int index = task.Subtasks.ToList().FindIndex(step => step.Id == stepId);
+            lines.Add(SessionStepLineViewModel.Focused(
+                TaskStepLetters.Of(index), task.Subtasks[index].Title, slot.Number, new AsyncRelayCommand(() => _tasks.SetTickedAsync(stepId, true)),
+                isCurrent: stepId == currentStepId));
+        }
+
+        return lines;
+    }
+
+    // The step the running session shows now (the one the Now badge and the running row belong to); none before a session starts.
+    private Guid? CurrentStepId()
+    {
+        return _tasks.IsLive ? _tasks.Current.Shown?.Subtask?.Id : null;
+    }
+
+    // wholeTick: the task's own check box (and Space) finishes the whole task; off on a header whose focused steps tick one by one.
+    private TaskListRowViewModel SessionTaskRow(
+        SessionTask task, int number, Guid? runningId, IReadOnlyList<SessionStepLineViewModel> lines, bool wholeTick)
     {
         TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
         Guid id = task.Id;
         return MakeRow(
             new TaskRowKey(TaskRowKind.Session, id), task.Title, SessionLine(task), category?.Name, category?.Color,
-            number: number, isNow: id == runningId, categoryId: task.CategoryId, toggle: () => _tasks.SetTickedAsync(id, true), stepLines: lines,
+            number: number, isNow: id == runningId, categoryId: task.CategoryId, toggle: wholeTick ? () => _tasks.SetTickedAsync(id, true) : null, stepLines: lines,
             nowSteps: id == runningId && lines.Count == 0 ? NowStepsOf(task) : null, checklistMinutes: task.EstimateMinutes);
     }
 
@@ -366,48 +444,10 @@ public sealed partial class TasksViewModel
         return steps;
     }
 
-    // Quiet view: a focused step as its own row, with its letter chip and "↳ task · ● label · 142b ▾".
-    private TaskListRowViewModel StepRow(SessionChecklist current, SessionTask task, Guid stepId, int number, IReadOnlyDictionary<Guid, TaskItem> stored)
-    {
-        int index = task.Subtasks.ToList().FindIndex(step => step.Id == stepId);
-        SessionSubtask step = task.Subtasks[index];
-        string letter = TaskStepLetters.Of(index);
-        TaskItem? item = stored.TryGetValue(task.Id, out TaskItem? held) ? held : null;
-        TaskCategory? category = _tasks.Categories.FirstOrDefault(candidate => candidate.Id == task.CategoryId);
-        string taskNumberText = NumberTextOf(task.Id, item);
-        string idText = taskNumberText.Length > 0 ? taskNumberText + letter : string.Empty;
-        // The step's own time limit, else its task's (boards B-PC-Idle / B-PC-Session: every row has its time at the right).
-        int? minutes = item?.Steps?.FirstOrDefault(candidate => candidate.Id == stepId)?.EstimateMinutes ?? item?.EstimateMinutes ?? task.EstimateMinutes;
-        var key = new TaskRowKey(TaskRowKind.Session, stepId);
-        var owner = new TaskRowKey(TaskRowKind.Session, task.Id);
-        // The running item (board B-PC-Session: tinted, Now, its steps open): the step the session shows, also when none was picked
-        // (the first open step of the first open task). Never before a session (the preview's rows are not running).
-        bool isNow = _tasks.IsLive && current.Shown?.Subtask?.Id == stepId;
-        Guid taskId = task.Id;
-        return new TaskListRowViewModel(
-            key, step.Title, string.Empty, (_, _) => OpenOwner(owner), number, isNow,
-            () => _tasks.SetTickedAsync(stepId, true), menu: () => MenuFor(owner))
-        {
-            OwnerKey = owner,
-            Finishes = _finishes,
-            IsFinishing = _finishes.IsPending(key),
-            IsCollapsing = _finishes.IsFolding(key),
-            NumberText = idText,
-            TimeText = minutes is int stepMinutes ? EstimateText.Of(stepMinutes) : string.Empty,
-            StepLetter = letter,
-            // The whole title: the row trims it with "…" only when it runs out of room (it used to be cut to the toast's short form).
-            StepSourceTitle = task.Title,
-            StepSourceLabel = category?.Name ?? string.Empty,
-            StepSourceBrush = TaskCategoryBrushes.Of(category?.Color),
-            StepSourceId = idText,
-            StepList = () => StepListFor(taskId),
-            NowSteps = isNow ? NowStepsOf(task) : [],
-        };
-    }
-
     // Grouped view: done steps folded, focused ones numbered, skipped ones marked, the next two greyed, "+N more steps".
     private List<SessionStepLineViewModel> GroupedLines(SessionTask task, IReadOnlyCollection<Guid> focused, IReadOnlyList<SessionSlot> own)
     {
+        Guid? currentStepId = CurrentStepId();
         var lines = new List<SessionStepLineViewModel>();
         string done = SessionStepGroups.DoneLetters(task);
         if (done.Length > 0)
@@ -429,7 +469,8 @@ public sealed partial class TasksViewModel
             if (focused.Contains(stepId))
             {
                 int number = own.FirstOrDefault(slot => slot.StepId == stepId)?.Number ?? 0;
-                lines.Add(SessionStepLineViewModel.Focused(letter, step.Title, number, new AsyncRelayCommand(() => _tasks.SetTickedAsync(stepId, true))));
+                lines.Add(SessionStepLineViewModel.Focused(
+                    letter, step.Title, number, new AsyncRelayCommand(() => _tasks.SetTickedAsync(stepId, true)), isCurrent: stepId == currentStepId));
             }
             else if (skipped.Contains(stepId))
             {

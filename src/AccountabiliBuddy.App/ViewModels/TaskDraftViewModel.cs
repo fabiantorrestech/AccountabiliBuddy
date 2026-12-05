@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Globalization;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Tasks;
@@ -13,27 +12,25 @@ namespace AccountabiliBuddy.App.ViewModels;
 /// <summary>
 /// A new task in the task editor popup (Tasks redesign item 5, SPEC "Task editor popup", board 08): opened from the add box's Details
 /// (or Ctrl+Enter while typing) with what was typed: the title, the "@" label and "#" tags. The bin pill picks where it goes, and that bin
-/// is the add box's own "Add to [bin]" (one value: <see cref="AddBoxViewModel.Destination"/>). Steps, notes, the time limit, the highlight
+/// is this one add's own "Add to [bin]": it starts at the add box's destination and never changes it (Cancel leaves the box as it was). Steps, notes, the time limit, the highlight
 /// and the due date (Next and Later only, as for a task that exists) are kept here until "Add to [bin]" or Ctrl+Enter adds it as one
 /// action; Cancel or Esc goes back to the add box, which still holds its text and chips. Titles, steps and notes are the user's text:
 /// never logged.
 /// </summary>
-public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
+public sealed partial class TaskDraftViewModel : ObservableObject
 {
     private readonly TasksViewModel _owner;
-    private readonly AddBoxViewModel _box;
     private readonly List<string> _tags;
 
     public TaskDraftViewModel(TasksViewModel owner, AddBoxViewModel box, string title, Guid? labelId, IReadOnlyList<string> tags, int? estimateMinutes)
     {
         _owner = owner;
-        _box = box;
         _tags = tags.ToList();
         Title = title;
         Note = NewStepText = CustomEstimateText = string.Empty;
         LabelId = labelId;
         EstimateMinutes = estimateMinutes;
-        _box.PropertyChanged += OnBoxPropertyChanged;
+        Bin = box.Destination;
     }
 
     /// <summary>The title, from the add box's text; changed here, it does not change the box.</summary>
@@ -42,15 +39,17 @@ public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
 
     // ---- the pill row ----
 
-    /// <summary>Where it goes: the add box's own destination (its "Add to [bin]" button follows a pick here, and the other way round).</summary>
-    public TaskBin Bin => _box.Destination;
+    /// <summary>Where this one task goes; starts at the add box's destination, and a pick here applies to this add only.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AddText), nameof(ShowsDue))]
+    public partial TaskBin Bin { get; set; }
 
     /// <summary>The primary button: "Add to To sort".</summary>
-    public string AddText => _box.DestinationText;
+    public string AddText => "Add to " + TaskBins.Name(Bin);
 
-    /// <summary>The bin pill's pick: the add box's destination changes with it.</summary>
+    /// <summary>The bin pill's pick: this add's bin changes, the add box's destination does not.</summary>
     [RelayCommand]
-    private void PickBin(TaskBin bin) => _box.Destination = bin;
+    private void PickBin(TaskBin bin) => Bin = bin;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LabelName), nameof(LabelBrush))]
@@ -191,11 +190,6 @@ public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
     /// <summary>The due date, only where it shows.</summary>
     public DateOnly? DueOn => ShowsDue && DueDate is DateTime date ? DateOnly.FromDateTime(date) : null;
 
-    public void Dispose()
-    {
-        _box.PropertyChanged -= OnBoxPropertyChanged;
-    }
-
     private void ToggleTag(string tag)
     {
         if (TaskLabels.Has(_tags, tag))
@@ -230,13 +224,4 @@ public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void OnBoxPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(AddBoxViewModel.Destination))
-        {
-            OnPropertyChanged(nameof(Bin));
-            OnPropertyChanged(nameof(AddText));
-            OnPropertyChanged(nameof(ShowsDue));
-        }
-    }
 }

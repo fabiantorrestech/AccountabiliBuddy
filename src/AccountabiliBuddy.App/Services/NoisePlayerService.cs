@@ -34,6 +34,9 @@ public sealed class NoisePlayerService : IDisposable
     // Before the player exists, Previous/Next only move this.
     private int _index;
 
+    // ADR 96: whether the player was playing when its state was last handled; a start from not playing raises PlayStarted.
+    private bool _playingAnnounced;
+
     /// <param name="createPlayer">Makes the player; called on the first Play.</param>
     /// <param name="createHotkey">Makes one global shortcut (one per action).</param>
     /// <param name="headphones">Tells whether headphones are connected and when they go; watching starts only with the lock or "Stop when headphones disconnect" on.</param>
@@ -61,6 +64,20 @@ public sealed class NoisePlayerService : IDisposable
     /// key, headphones going, the lock turned on while playing), so the title bar can say so once each time (owner 2026-11-14).
     /// </summary>
     public event EventHandler? HeadphonesNeeded;
+
+    /// <summary>
+    /// ADR 96: the player started playing, so this PC takes the multipoint headphones it plays on. Every start is the user's (Play, the
+    /// play/pause shortcut, the media keys, Windows' media pop-up, the headphones' own button), auto-play on connect, or another device's
+    /// command: the PC's player never resumes by itself. Not raised for a play the lock refused, nor when it moves to the next file.
+    /// Raised on the UI thread, before <see cref="Changed"/> says it plays.
+    /// </summary>
+    public event EventHandler? PlayStarted;
+
+    /// <summary>
+    /// ADR 96: true while playing and that start was already announced (<see cref="PlayStarted"/>); false for a start not handled yet, so
+    /// the takeover check never judges a play before its claim was re-stamped.
+    /// </summary>
+    public bool IsPlayingAnnounced => _playingAnnounced && IsPlaying;
 
     public NoiseSettings Settings => _settings.Current;
 
@@ -371,7 +388,17 @@ public sealed class NoisePlayerService : IDisposable
             _settings.SaveSoon(_settings.Current with { LastFile = name });
         }
 
+        // ADR 96: a start is announced before Changed, so whatever Changed runs (the takeover check) sees the re-stamped claim.
+        bool playing = IsPlaying;
+        bool started = playing && !_playingAnnounced;
+        _playingAnnounced = playing;
+        if (started)
+        {
+            PlayStarted?.Invoke(this, EventArgs.Empty);
+        }
+
         Changed?.Invoke(this, EventArgs.Empty);
+
         if (IsPlaying && _settings.Current.LockedToHeadphones)
         {
             // Media keys and Windows' media pop-up start the player directly; the lock still holds.

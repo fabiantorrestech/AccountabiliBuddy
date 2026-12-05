@@ -20,13 +20,26 @@ public static class SetupFeatures
     /// <summary>ADR 94: come-backs and session notes are To sort tasks now (an information page; Got it marks it dealt with on this PC).</summary>
     public const string NotesToSortId = "tasks.notesToSort";
 
+    /// <summary>Item 40: say the headphones' name before auto-play (its page turns it on; Next marks it dealt with on this PC).</summary>
+    public const string HeadphoneNameId = "headphones.sayName";
+
     public static IReadOnlyList<SetupFeature> All(ColdTurkeyKeysService keys, ColdTurkeyService coldTurkey, Sync.SyncSettingsService sync,
         ConfigurationService configuration, StartNudgeService startNudge, DpAssistantService dpAssistant, Theming.AppTheme appearance,
         SessionTasksService tasks, PlanHelperDismissals planHelper, OverlaySettingsService overlay, CalendarOverlayStore calendarOverlay, QuitGuardService quitGuard,
         ShutdownService shutdown, GuidanceModeService guidance, Tasks.TaskStore taskStore, Tasks.TaskAccountSettingsService taskAccount,
         Tasks.TaskCalendarExportService? taskExport, Tasks.TaskReminderSettingsService? taskReminderSettings, Func<bool> hasPhones,
-        Goals.GoalsService? goals = null, Today.TodayLayoutService? todayLayout = null, Sync.DeviceRolesService? deviceRoles = null) => new[]
+        Goals.GoalsService? goals = null, Today.TodayLayoutService? todayLayout = null, Sync.DeviceRolesService? deviceRoles = null,
+        HeadphoneAutoPlayService? headphones = null) => new[]
     {
+        // Item 40: say "Noise on <name>" before auto-play. Offered once "Play when headphones connect" is set up (wired, or Bluetooth with
+        // devices chosen); set up when the switch is on, or once its page was seen (Next marks it dealt with on this PC, setup.features).
+        new SetupFeature(
+            HeadphoneNameId, "0.1.165",
+            "Say the headphones' name before the noise starts",
+            "When your focus headphones connect, the PC can say \"Noise on Pixel Buds\" in them before the noise starts, with a voice installed on this PC.",
+            IsRelevant: () => headphones is { Current.IsOn: true },
+            IsSetUp: () => headphones is null || headphones.AnnouncesNameInEitherMode(),
+            Step: ViewModels.AssistantStep.HeadphoneName),
         // ADR 94: come-backs and session notes are To sort tasks (notes are converted by themselves, nothing to do). Only with the task list in
         // use; Got it marks the page dealt with on this PC (setup.features), so it is never set up otherwise.
         new SetupFeature(

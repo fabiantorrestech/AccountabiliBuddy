@@ -1,6 +1,8 @@
 package com.accountabilibuddy.companion.ui.sheets
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,13 +33,20 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +58,18 @@ import com.accountabilibuddy.companion.ui.NoWindowAnimationWhenOff
 import com.accountabilibuddy.companion.ui.abVerticalScroll
 import kotlinx.coroutines.launch
 import com.accountabilibuddy.companion.ui.theme.Ab
+
+/** The least a typed-in sheet keeps above the keyboard when the window has that room (AB-Bugs #28). */
+private val TYPED_SHEET_MIN = 260.dp
+
+/** A typed-in sheet shorter than this (header, footer and a field don't all fit) scrolls its header and footer with the content. */
+private val TYPED_SHEET_COMPACT = 200.dp
+
+/** Windows shorter than this (dp) may rise for the keyboard even in portrait (a split screen). */
+private const val SHORT_WINDOW_DP = 480
+
+/** The keyboard height (dp) over which a short sheet's rise eases in. */
+private const val RISE_EASE_DP = 100
 
 /**
  * The round 2 phone sheet (brief §3.7; R7 reuses it): one of two fixed heights ([AbSheetHeight]), a drag handle, the [title] with a
@@ -127,16 +149,59 @@ fun AbSheet(
         // the top of the screen (owner, 2026-11-23); so the sheet takes the keyboard's height off its own, read at layout time so the
         // keyboard's slide doesn't recompose the sheet on every frame. Nav-bar padding nests inside that padding, so it isn't counted twice.
         val keyboard = WindowInsets.ime
+        val statusBar = WindowInsets.statusBars
+        // AB-Bugs #28: with little room above the keyboard (a phone in landscape, a split screen) the fixed header and footer took all
+        // of it and the keyboard hid the field. Then the sheet rises as far as it can ([TYPED_SHEET_MIN]) and, still short of room
+        // ([compact], [TYPED_SHEET_COMPACT]), the header and the footer scroll with the content, which opens scrolled to just below the
+        // title, so the field shows at the top. Every height is kept between 0 and what the sheet is given, so no window size or
+        // keyboard can make the measuring throw.
+        var compact by remember { mutableStateOf(false) }
+        val scroll = rememberScrollState()
+        var headerPx by remember { mutableIntStateOf(0) }
+        // Going compact moves the header into the scrolled content; it is scrolled out of sight by its own height, and leaving compact
+        // scrolls back by what was applied, so the content keeps its place both ways. While a field in the content has focus nothing is
+        // scrolled: the content then keeps its screen position (the header only adds room above), so a focused field is never pushed away.
+        var applied by remember { mutableIntStateOf(0) }
+        var contentFocused by remember { mutableStateOf(false) }
+        LaunchedEffect(compact, headerPx) {
+            val target = if (compact && !contentFocused) headerPx else 0
+            if (target != applied) {
+                scroll.scrollBy((target - applied).toFloat())
+                applied = target
+            }
+        }
+        // Rising for the keyboard (below) is for a window with little height; in portrait the sheet's top edge stays put (owner, 2026-11-23).
+        val config = LocalConfiguration.current
+        val mayRise = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < SHORT_WINDOW_DP
         val sheetSize = if (aboveKeyboard) {
             Modifier.layout { measurable, constraints ->
-                val height = (sheetHeight.roundToPx() - keyboard.getBottom(this)).coerceIn(0, constraints.maxHeight)
+                val ime = keyboard.getBottom(this)
+                val least = TYPED_SHEET_MIN.roundToPx()
+                val full = sheetHeight.roundToPx()
+                // It rises no higher than the status bar's lower edge (the sheet's room reaches the top of the screen).
+                val room = constraints.maxHeight - statusBar.getTop(this)
+                val wanted = if (ime > 0) {
+                    if (mayRise) {
+                        // The floor eases in over the keyboard's first 100 dp, so a sheet shorter than it doesn't jump when the keyboard starts.
+                        val floor = maxOf(minOf(least, room), full)
+                        val t = (ime / RISE_EASE_DP.dp.toPx()).coerceIn(0f, 1f)
+                        maxOf(full - ime, (full + (floor - full) * t).toInt())
+                    } else {
+                        full - ime
+                    }
+                } else {
+                    full
+                }
+                val height = wanted.coerceAtMost(constraints.maxHeight).coerceAtLeast(0)
+                val short = height < TYPED_SHEET_COMPACT.roundToPx()
+                if (compact != short) compact = short
                 val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
                 layout(placeable.width, placeable.height) { placeable.place(0, 0) }
             }
         } else {
             Modifier.height(sheetHeight)
         }
-        Column(Modifier.fillMaxWidth().then(sheetSize).navigationBarsPadding()) {
+        val header: @Composable () -> Unit = {
             Row(
                 Modifier.fillMaxWidth().padding(start = if (onBack != null) 4.dp else 24.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -160,15 +225,25 @@ fun AbSheet(
                 }
                 titleAction?.invoke()
             }
-            Column(
-                Modifier.weight(1f).fillMaxWidth().abVerticalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.Top,
-                content = content,
-            )
+        }
+        val foot: @Composable () -> Unit = {
             if (footer != null) {
                 HorizontalDivider(color = colors.line, thickness = 1.dp)
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = footer)
             }
+        }
+        // The content keeps its place in the tree whichever way the header and footer sit, so a focused field keeps its focus.
+        Column(Modifier.fillMaxWidth().then(sheetSize).navigationBarsPadding()) {
+            if (!compact) header()
+            Column(
+                Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentFocused = it.hasFocus }.abVerticalScroll(scroll).padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.Top,
+            ) {
+                if (compact) Box(Modifier.onSizeChanged { headerPx = it.height }) { header() }
+                content()
+                if (compact) foot()
+            }
+            if (!compact) foot()
         }
     }
 }

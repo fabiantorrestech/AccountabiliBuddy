@@ -71,7 +71,9 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         _time = time;
         _layout = layout;
         Toasts = new TaskToastViewModel(tasks);
+        Toasts.UseJump(GoToTaskById, ShowAndGoToTask);
         TodayTabPanel = new TaskSectionsPanelViewModel("todaytab", layout);
+        FromLastSession = new FromLastSessionViewModel(AddAgainFromLastSessionAsync, tasks.DismissReturnedAsync);
         Shelf = new ShelfViewModel(new TaskSectionsPanelViewModel("shelf", layout));
         TodayStrip = new TodayStripViewModel(DropOnTodayAsync, () => OpenTodayRequested?.Invoke(this, EventArgs.Empty));
         Shelf.Panel.TodayStrip = TodayStrip;
@@ -1206,34 +1208,20 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         int readyActions = 0;
         if (live)
         {
-            // The running session: one row per place (Quiet) or each task with its steps (Grouped), numbered by its places.
-            sessionRows.AddRange(LiveSessionRows(current, stored, runningId));
+            // The running session: each task with its focused steps (Quiet) or with its steps (Grouped), numbered by its places.
+            sessionRows.AddRange(LiveSessionRows(current, runningId));
         }
 
-        // Before a session (round 2 board B-PC-Idle, Q517): This session lists what a session started now would focus, one row per
-        // place: a task with open steps shows its next steps (letter chip, "↳ task · ● label · 142b"), the rule the start itself uses
-        // (SessionActions.StartFocus), so starting focuses exactly these rows. Queued tasks stay whole rows.
+        // Before a session (round 2 board B-PC-Idle, Q517): This session lists what a session started now would focus, numbered by
+        // place: a task with open steps shows its next steps under it (AB fixes #50: one row per task), the rule the start itself uses
+        // (SessionActions.StartFocus), so starting focuses exactly these steps. Queued tasks stay whole rows.
         if (!live)
         {
             SessionChecklist preview = _tasks.StartPreview() ?? current;
-            foreach (SessionSlot slot in SessionActions.Slots(preview))
-            {
-                SessionTask task = preview.Tasks.First(candidate => candidate.Id == slot.TaskId);
-                if (slot.StepId is Guid stepId)
-                {
-                    sessionRows.Add(StepRow(preview, task, stepId, slot.Number, stored));
-                    continue;
-                }
-
-                TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
-                Guid id = task.Id;
-                sessionRows.Add(MakeRow(
-                    new TaskRowKey(TaskRowKind.Session, id), task.Title, SessionLine(task), category?.Name, category?.Color,
-                    number: slot.Number, isNow: id == runningId, categoryId: task.CategoryId, toggle: () => _tasks.SetTickedAsync(id, true),
-                    checklistMinutes: task.EstimateMinutes));
-            }
-
-            readyActions = sessionRows.Count;
+            IReadOnlyList<SessionSlot> previewSlots = SessionActions.Slots(preview);
+            sessionRows.AddRange(QuietSessionRows(preview, previewSlots, runningId));
+            // Ready counts places (actions), not rows: a task's focused steps share its row.
+            readyActions = previewSlots.Count;
             HashSet<Guid> inPreview = preview.Tasks.Select(task => task.Id).ToHashSet();
             foreach (SessionTask task in current.Tasks.Where(task => !task.IsDone && !inPreview.Contains(task.Id)))
             {
@@ -1252,6 +1240,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
         Replace(_sessionRows, sessionRows);
         Replace(_queuedRows, queuedRows);
+        RefreshFromLastSession();
 
         // Finished today: ticked tasks of the running checklist and of sessions that ended today (and Later tasks ticked off).
         var doneRows = new List<TaskListRowViewModel>();
@@ -1325,6 +1314,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         // Owner (AB-Improvements #35): a "+" on This session adds a task without going to the Tasks page (through the session's cap;
         // a full session leaves it in Queued, as every add to This session does).
         session.UseAdd(this, TaskBin.Session, "Add to This session");
+        session.FromLastSession = FromLastSession;
         TaskSectionViewModel queued = panel.Section("queued", _queuedRows, quiet: true, canPin: true, opensByDefault: false);
         queued.Title = "Queued";
         queued.Bin = TaskBin.Queued;

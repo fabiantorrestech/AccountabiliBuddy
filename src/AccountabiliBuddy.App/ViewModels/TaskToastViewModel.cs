@@ -33,6 +33,10 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
     private Func<Task>? _undo;
     private Guid? _deletedEntry;
     private bool _isHovered;
+    private Guid? _jumpTaskId;
+    private Func<Guid, TaskJumpOutcome>? _goTo;
+    private Func<Guid, TaskJumpOutcome>? _showAndGoTo;
+    private Action? _action;
 
     public TaskToastViewModel(SessionTasksService tasks)
     {
@@ -57,6 +61,22 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial bool HasUndo { get; set; }
 
+    /// <summary>A click on the toast's text jumps to the task it is about (a single add's toast).</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(JumpCommand))]
+    [NotifyPropertyChangedFor(nameof(JumpTip))]
+    public partial bool CanJump { get; set; }
+
+    /// <summary>The tooltip of the text while a click on it jumps to the task.</summary>
+    public string? JumpTip => CanJump ? "Go to the task" : null;
+
+    /// <summary>A second button next to the text ("Show" on the hidden-by-the-view line).</summary>
+    [ObservableProperty]
+    public partial bool HasAction { get; set; }
+
+    [ObservableProperty]
+    public partial string ActionText { get; set; } = string.Empty;
+
     /// <summary>The timer bar's share of the toast's width: 1 when it appears, 0 when it goes.</summary>
     [ObservableProperty]
     public partial double Left { get; set; }
@@ -75,6 +95,16 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
         store.Notice += OnStoreNotice;
     }
 
+    /// <summary>
+    /// The page's two ways to a task by its id: <paramref name="goTo"/> scrolls to it where the view shows it, <paramref name="showAndGoTo"/>
+    /// first clears what hides it (search, filters, the hidden Shelf, another label page) for now.
+    /// </summary>
+    public void UseJump(Func<Guid, TaskJumpOutcome> goTo, Func<Guid, TaskJumpOutcome> showAndGoTo)
+    {
+        _goTo = goTo;
+        _showAndGoTo = showAndGoTo;
+    }
+
     /// <summary>A plain line (4 seconds), e.g. "Copied 142 · Draft Q4…".</summary>
     public void Say(string text)
     {
@@ -85,10 +115,15 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
     /// Shows <paramref name="text"/> for <paramref name="length"/>, replacing whatever shows; <paramref name="undo"/> (when given) is
     /// what Undo and Ctrl+Z do while it shows.
     /// </summary>
-    public void Show(string text, TaskToastLength length, Func<Task>? undo)
+    public void Show(string text, TaskToastLength length, Func<Task>? undo, string? actionText = null, Action? action = null)
     {
         _deletedEntry = null;
+        _jumpTaskId = null;
+        CanJump = false;
         _undo = undo;
+        _action = action;
+        ActionText = actionText ?? string.Empty;
+        HasAction = action is not null;
         Text = text;
         HasUndo = undo is not null;
         _clock = TaskToastClock.Start(TaskToastTiming.For(length), Now);
@@ -164,6 +199,54 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
         }
     }
 
+    // A click on the text of a single add's toast: the task's row takes the keyboard, or the toast says why it can't.
+    [RelayCommand(CanExecute = nameof(CanJump))]
+    private void Jump()
+    {
+        if (_jumpTaskId is not Guid id || _goTo is null)
+        {
+            return;
+        }
+
+        // The toast that offered Undo keeps it when it turns into the "hidden" explanation.
+        Func<Task>? keptUndo = _undo;
+        switch (_goTo(id))
+        {
+            case TaskJumpOutcome.Hidden:
+                Show("Hidden by the current view", TaskToastLength.Explanation, keptUndo, "Show", () => ShowTask(id));
+                break;
+            case TaskJumpOutcome.Gone:
+                Show(TaskGoneText, TaskToastLength.Plain, undo: null);
+                break;
+        }
+    }
+
+    [RelayCommand]
+    private void RunAction()
+    {
+        _action?.Invoke();
+    }
+
+    // "Show": the view's own hiding is cleared for now (never a saved setting), then the jump.
+    private void ShowTask(Guid id)
+    {
+        TaskJumpOutcome outcome = _showAndGoTo?.Invoke(id) ?? TaskJumpOutcome.Hidden;
+        switch (outcome)
+        {
+            case TaskJumpOutcome.Jumped:
+                Hide();
+                break;
+            case TaskJumpOutcome.Gone:
+                Show(TaskGoneText, TaskToastLength.Plain, undo: null);
+                break;
+            default:
+                Show("Still hidden: this view's own settings leave it out", TaskToastLength.Explanation, undo: null);
+                break;
+        }
+    }
+
+    private const string TaskGoneText = "That task is gone";
+
     [RelayCommand]
     private void Dismiss()
     {
@@ -189,6 +272,8 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
 
         TaskActionsService? actions = _actions;
         Show(e.Text, TaskToastTiming.LengthOf(e.CanUndo, e.Explains), e.CanUndo && actions is not null ? () => actions.UndoAsync() : null);
+        _jumpTaskId = e.TaskId;
+        CanJump = e.TaskId is not null && _goTo is not null;
     }
 
     private void OnStoreNotice(object? sender, TaskToastEventArgs e)
@@ -242,6 +327,10 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
         HasUndo = false;
         _undo = null;
         _deletedEntry = null;
+        _jumpTaskId = null;
+        CanJump = false;
+        _action = null;
+        HasAction = false;
         Left = 0;
     }
 }

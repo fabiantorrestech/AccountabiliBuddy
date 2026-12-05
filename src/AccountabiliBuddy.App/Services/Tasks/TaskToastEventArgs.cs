@@ -6,11 +6,12 @@ namespace AccountabiliBuddy.App.Services.Tasks;
 /// </summary>
 public sealed class TaskToastEventArgs : EventArgs
 {
-    public TaskToastEventArgs(string text, bool canUndo, bool explains = false)
+    public TaskToastEventArgs(string text, bool canUndo, bool explains = false, Guid? taskId = null)
     {
         Text = text;
         CanUndo = canUndo;
         Explains = explains;
+        TaskId = taskId;
     }
 
     public string Text { get; }
@@ -20,4 +21,7 @@ public sealed class TaskToastEventArgs : EventArgs
 
     /// <summary>An explanation: 7 seconds.</summary>
     public bool Explains { get; }
+
+    /// <summary>The one task a single add made: a click on the toast jumps to it. Null for every other toast (and for bulk adds).</summary>
+    public Guid? TaskId { get; }
 }

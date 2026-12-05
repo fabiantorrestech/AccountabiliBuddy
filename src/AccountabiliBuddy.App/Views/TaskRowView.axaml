@@ -341,6 +341,13 @@
             <Setter Property="FontSize" Value="16" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
+        <!-- The step the session shows now, among a task's focused steps: the running row's emphasis (semibold, number in the accent). -->
+        <Style Selector="TextBlock.stepNow">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.muted.stepNow">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
         <Style Selector="StackPanel.todayRows Panel.listItem.now TextBlock.rowNumber">
             <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
             <Setter Property="FontWeight" Value="Bold" />
@@ -504,6 +511,15 @@
             <Setter Property="VerticalAlignment" Value="Top" />
             <Setter Property="Margin" Value="0,2,0,0" />
         </Style>
+        <!-- A This session task whose focused steps are listed under it (AB fixes #50): its box, Now and time stay on the title's line. -->
+        <Style Selector="Grid.rowGrid.stepsOpen > StackPanel.leadCell">
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="10,1,0,0" />
+        </Style>
+        <Style Selector="Grid.rowGrid.stepsOpen > StackPanel.rowEnd">
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
         <Style Selector="Grid.rowGrid.nowOpen Border.letterChip">
             <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
         </Style>
@@ -596,7 +612,7 @@
                     AutomationProperties.Name="{Binding Title}">
                 <Panel>
                 <Border Classes="focusRing" />
-                <Grid Classes="rowGrid" Classes.nowOpen="{Binding HasNowSteps}" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,4,0">
+                <Grid Classes="rowGrid" Classes.nowOpen="{Binding HasNowSteps}" Classes.stepsOpen="{Binding PlacesAreSteps}" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,4,0">
                     <StackPanel Grid.Column="0" Classes="leadCell" Orientation="Horizontal" Spacing="6" MinWidth="22">
                         <!-- Label dot "By the check box" (Tasks redesign 3.76): the 8 px dot left of the check box, in a Shelf column and on Today;
                              a column also keeps it for "Pill before". "Under the task" puts the dot on the sub-line instead. -->
@@ -625,6 +641,10 @@
                                 </MultiBinding>
                             </TextBlock.IsVisible>
                         </TextBlock>
+                        <!-- A task whose focused steps hold its places has no number: its box keeps the numbered rows' line (AB fixes #50). -->
+                        <Border Width="{Binding NumberWidth}" IsVisible="{Binding PlacesAreSteps}" />
+                        <!-- No whole-task tick on such a header in Quiet: the gap keeps the title where the ticked rows have it. -->
+                        <Border Width="20" IsVisible="{Binding HasUntickableStepsHeader}" />
                         <CheckBox IsChecked="{Binding ShowsTicked, Mode=OneWay}" Command="{Binding ToggleCommand}" IsVisible="{Binding ShowsDoneTick}"
                                   MinWidth="0" Padding="0" VerticalAlignment="Center" AutomationProperties.Name="{Binding MarkDoneName}"
                                   ToolTip.Tip="Finish (untick to open it again)" />
@@ -712,12 +732,14 @@
                             </ItemsControl>
                         </Grid>
                         </Panel>
-                        <Panel Classes="tasksOnly" IsVisible="{Binding !$self.(views:TaskColumnScope.IsColumn)}">
+                        <Panel Classes="tasksOnly">
+                        <Panel IsVisible="{Binding !$self.(views:TaskColumnScope.IsColumn)}">
                         <Grid Classes="rowSub" ColumnDefinitions="Auto,*" IsVisible="{Binding ShowsSubText}">
                             <mi:MaterialIcon Kind="SubdirectoryArrowRight" Width="12" Height="12" Margin="0,2,4,0" Foreground="{DynamicResource Ab.Muted}"
                                              VerticalAlignment="Top" />
                             <TextBlock Grid.Column="1" Classes="muted" Text="{Binding SubText}" FontSize="12" TextWrapping="Wrap" />
                         </Grid>
+                        </Panel>
                         </Panel>
                         <!-- A narrow column (under 340 px): "Add to Today →" goes under the sub-line, so the title keeps its room. -->
                         <Panel Classes="narrowAddSlot">
@@ -774,20 +796,20 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <!-- Grouped view: the task's steps under it. -->
+                        <!-- The task's steps under it: Quiet (its focused steps) and Grouped (focused, skipped, next). -->
                         <ItemsControl ItemsSource="{Binding StepLines}" IsVisible="{Binding HasStepLines}" Margin="0,2,0,0">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:SessionStepLineViewModel">
                                     <StackPanel Orientation="Horizontal" Spacing="6" MinHeight="24" Opacity="{Binding LineOpacity}">
-                                        <TextBlock Classes="muted" Text="{Binding Number}" FontFamily="{DynamicResource Ab.NumeralFont}" FontSize="12.5"
-                                                   MinWidth="12" VerticalAlignment="Center" IsVisible="{Binding IsNumbered}" />
+                                        <TextBlock Classes="muted" Classes.stepNow="{Binding IsCurrent}" Text="{Binding Number}" FontFamily="{DynamicResource Ab.NumeralFont}"
+                                                   FontSize="12.5" MinWidth="12" VerticalAlignment="Center" IsVisible="{Binding IsNumbered}" />
                                         <CheckBox IsChecked="False" Command="{Binding ToggleCommand}" IsVisible="{Binding CanToggle}" MinWidth="0" Padding="0"
                                                   VerticalAlignment="Center" AutomationProperties.Name="Finish this step" ToolTip.Tip="Finish this step" />
                                         <Border Classes="letterChip" IsVisible="{Binding HasLetter}">
                                             <TextBlock Text="{Binding Letter}" />
                                         </Border>
-                                        <TextBlock Text="{Binding Text}" FontSize="13" VerticalAlignment="Center" MaxWidth="360" TextTrimming="CharacterEllipsis"
-                                                   Classes.muted="{Binding IsSummary}" />
+                                        <TextBlock Classes.stepNow="{Binding IsCurrent}" Text="{Binding Text}" FontSize="13" VerticalAlignment="Center" MaxWidth="360"
+                                                   TextTrimming="CharacterEllipsis" Classes.muted="{Binding IsSummary}" />
                                         <Border Classes="skippedTag" IsVisible="{Binding IsSkipped}">
                                             <TextBlock Classes="muted" Text="skipped" FontSize="11" />
                                         </Border>
@@ -799,7 +821,8 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Panel Classes="tasksOnly" IsVisible="{Binding !$self.(views:TaskColumnScope.IsColumn)}">
+                        <Panel Classes="tasksOnly">
+                        <Panel IsVisible="{Binding !$self.(views:TaskColumnScope.IsColumn)}">
                         <DockPanel Classes="rowSub">
                             <DockPanel.IsVisible>
                                 <MultiBinding Converter="{x:Static views:TaskRowView.DetailLineShown}">
@@ -831,6 +854,7 @@
                             </ItemsControl.ItemsPanel>
                         </ItemsControl>
                         </DockPanel>
+                        </Panel>
                         </Panel>
                     </StackPanel>
                     <!-- The label chip (Label style Dot; a click opens the picker, the same as ⋯ › Label) or, on a row with none, the quiet "+ label". -->

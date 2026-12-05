@@ -11,31 +11,52 @@ namespace AccountabiliBuddy.App.Views;
 /// <summary>
 /// The title bar's session control. The running pill opens its extras (Step away, the end time, the session menu with End) while
 /// the pointer is on it, while the keyboard focus is in it (Tab, not a click), while its menu is open, and always while away
-/// (I'm back). Motion "Off": it opens at once and the ended target doesn't fade.
+/// (I'm back). Motion "Off": it opens at once and the ended target doesn't fade. The hover area is a transparent zone as wide as the
+/// open pill (set when it starts opening) and the pointer leaving closes it only after a short wait, so a pill that grows or shrinks
+/// under a resting pointer cannot make it open and close in a loop (bug 24).
 /// </summary>
 public partial class SessionControlView : UserControl
 {
     private const string OpenClass = "open";
     private const string FadeClass = "fade";
+    private static readonly TimeSpan CloseDelay = TimeSpan.FromMilliseconds(150);
 
     private Transitions? _extrasTransitions;
     private SessionControlViewModel? _viewModel;
     private bool _pointerOver;
     private bool _keyboardFocus;
     private bool _menuOpen;
+    private bool _open;
+
+    // The extras' width when open (what fits in the slot) and the open pill's width, from the last measure.
+    private double _extrasTarget;
+    private double _openPillWidth;
+
+    // The pointer leaving only closes the pill once it has stayed away for CloseDelay; coming back cancels it.
+    private readonly DispatcherTimer _closeTimer = new() { Interval = CloseDelay };
 
     public SessionControlView()
     {
         InitializeComponent();
-        Pill.PointerEntered += (_, _) =>
+        _closeTimer.Tick += (_, _) =>
         {
+            _closeTimer.Stop();
+            _pointerOver = false;
+            UpdateOpen();
+        };
+        HoverZone.PointerEntered += (_, _) =>
+        {
+            _closeTimer.Stop();
             _pointerOver = true;
             UpdateOpen();
         };
-        Pill.PointerExited += (_, _) =>
+        HoverZone.PointerExited += (_, _) =>
         {
-            _pointerOver = false;
-            UpdateOpen();
+            if (_pointerOver)
+            {
+                _closeTimer.Stop();
+                _closeTimer.Start();
+            }
         };
         Pill.AddHandler(GotFocusEvent, OnPillGotFocus);
         Pill.AddHandler(LostFocusEvent, OnPillLostFocus);
@@ -91,23 +112,34 @@ public partial class SessionControlView : UserControl
         Size full = base.MeasureOverride(new Size(double.PositiveInfinity, availableSize.Height));
 
         // The extras' natural width is read from their row, which measures its children unconstrained whatever width it is given
-        // (closed, the Border's animated MaxWidth is 0); the part always shown is what's left once the extras' current width is out.
-        double shownExtras = Pill.IsVisible ? Extras.DesiredSize.Width : 0;
-        double resting = full.Width - shownExtras;
-        double naturalExtras = Pill.IsVisible ? Math.Min(ExtrasRow.NaturalWidth, ExtrasOpenMaxWidth) : 0;
+        // (closed, the Border's MaxWidth is 0); the part always shown is the pill without the extras' current width. Both widths come
+        // from the same measure, and none of this depends on how far the extras' animation has got.
+        bool pillShown = HoverZone.IsVisible;
+        double shownExtras = pillShown ? Extras.DesiredSize.Width : 0;
+        double resting = (pillShown ? Pill.DesiredSize.Width : full.Width) - shownExtras;
+        double naturalExtras = pillShown ? Math.Min(ExtrasRow.NaturalWidth, ExtrasOpenMaxWidth) : 0;
         double room = bounded ? availableSize.Width : Math.Max(full.Width, resting + naturalExtras);
         double free = room - resting;
         double stepAway = Math.Min(StepAwayPill.DesiredSize.Width, naturalExtras);
-        double openExtras = !Pill.IsVisible ? 0
+        double openExtras = !pillShown ? 0
             : free >= naturalExtras - 0.5 ? naturalExtras
             : free >= stepAway ? stepAway
             : 0;
 
-        // Cap the extras' row at what fits: the end time drops out (HideBelow), or the row closes to nothing; never a trimmed "ends …".
-        double cap = Pill.IsVisible && openExtras < naturalExtras ? openExtras : double.PositiveInfinity;
-        if (!SameWidth(ExtrasRow.MaxWidth, cap))
+        // The extras' row is given exactly what fits (its natural width, or less: the end time drops out (HideBelow), or the row is
+        // nothing; never a trimmed "ends …"), so it does not re-flow while the Border around it animates its MaxWidth to that width.
+        // Written only when the room or the content changes.
+        double rowWidth = pillShown ? openExtras : double.NaN;
+        if (!SameWidth(ExtrasRow.Width, rowWidth))
         {
-            ExtrasRow.MaxWidth = cap;
+            ExtrasRow.Width = rowWidth;
+        }
+
+        if (!SameWidth(_extrasTarget, openExtras) || !SameWidth(_openPillWidth, resting + openExtras))
+        {
+            _extrasTarget = openExtras;
+            _openPillWidth = resting + openExtras;
+            ApplyOpenSize();
         }
 
         Size given = base.MeasureOverride(new Size(room, availableSize.Height));
@@ -115,7 +147,7 @@ public partial class SessionControlView : UserControl
     }
 
     private static bool SameWidth(double a, double b) =>
-        (double.IsPositiveInfinity(a) && double.IsPositiveInfinity(b)) || Math.Abs(a - b) < 0.5;
+        (double.IsNaN(a) && double.IsNaN(b)) || Math.Abs(a - b) < 0.5;
 
     protected override void OnDataContextChanged(EventArgs e)
     {
@@ -144,6 +176,7 @@ public partial class SessionControlView : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         Services.Motion.SpeedChanged -= OnMotionChanged;
+        _closeTimer.Stop();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -162,6 +195,13 @@ public partial class SessionControlView : UserControl
     {
         if (e.PropertyName is nameof(SessionControlViewModel.ForcesOpen) or nameof(SessionControlViewModel.IsRunningOrAway))
         {
+            // The session ended: a hover or a pending close from before must not open the next session's pill at once.
+            if (_viewModel is not { IsRunningOrAway: true })
+            {
+                _closeTimer.Stop();
+                _pointerOver = false;
+            }
+
             UpdateOpen();
         }
     }
@@ -191,6 +231,25 @@ public partial class SessionControlView : UserControl
     {
         bool open = _viewModel is { IsRunningOrAway: true }
             && (_viewModel.ForcesOpen || _pointerOver || _menuOpen || (_keyboardFocus && Pill.IsKeyboardFocusWithin));
+        _open = open;
         Pill.Classes.Set(OpenClass, open);
+        ApplyOpenSize();
+    }
+
+    // Open: the extras animate to their real width, and the hover zone is as wide as the open pill from this moment, not as the
+    // animation gets there. Closed: both go back to nothing extra (the zone is the pill itself).
+    private void ApplyOpenSize()
+    {
+        double extras = _open ? _extrasTarget : 0;
+        if (!SameWidth(Extras.MaxWidth, extras))
+        {
+            Extras.MaxWidth = extras;
+        }
+
+        double zone = _open ? _openPillWidth : 0;
+        if (!SameWidth(HoverZone.MinWidth, zone))
+        {
+            HoverZone.MinWidth = zone;
+        }
     }
 }

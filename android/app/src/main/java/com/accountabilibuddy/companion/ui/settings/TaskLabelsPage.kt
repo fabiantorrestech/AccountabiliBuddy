@@ -145,6 +145,8 @@ private fun LabelSheet(label: TaskLabel?, lists: com.accountabilibuddy.shared.ta
     var name by rememberSaveable(label?.id) { mutableStateOf(label?.name ?: "") }
     var base by rememberSaveable(label?.id) { mutableStateOf(TaskLabelColors.opaque(startColor)) }
     var typed by rememberSaveable(label?.id) { mutableStateOf("") }
+    // The wheel's colour while a finger is down (preview only); null once committed.
+    var wheelLive by remember { mutableStateOf<String?>(null) }
     var opacity by remember(label?.id) { mutableFloatStateOf(TaskLabelColors.opacityOf(startColor).toFloat()) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var sharedAsk by remember { mutableStateOf(com.accountabilibuddy.shared.tasks.ScopeAsk<String>()) }
@@ -198,6 +200,7 @@ private fun LabelSheet(label: TaskLabel?, lists: com.accountabilibuddy.shared.ta
                     )
                 }
             }
+            HsvWheel(base, onLive = { wheelLive = it }, onCommit = { base = it; typed = TaskLabelColors.withOpacity(it, opacity.toDouble()); wheelLive = null }, Modifier.fillMaxWidth())
             AbTextField(
                 typed, { typed = it.take(24); TaskLabelColors.typed(it)?.let { ok -> base = TaskLabelColors.opaque(ok); opacity = TaskLabelColors.opacityOf(ok).toFloat() } },
                 "Your own colour (#RRGGBB or rgba)", Modifier.fillMaxWidth(), isError = !typedOk, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
@@ -209,7 +212,7 @@ private fun LabelSheet(label: TaskLabel?, lists: com.accountabilibuddy.shared.ta
                 colors = SliderDefaults.colors(thumbColor = colors.ink, activeTrackColor = colors.ink, inactiveTrackColor = colors.surface2),
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(28.dp).background((labelColor(base) ?: Color.Gray).copy(alpha = opacity), CircleShape))
+                Box(Modifier.size(28.dp).background((labelColor(wheelLive ?: base) ?: Color.Gray).copy(alpha = opacity), CircleShape))
                 Text(name.ifBlank { "Label" }, style = Ab.type.body, color = colors.ink)
             }
             AbPrimaryButton(

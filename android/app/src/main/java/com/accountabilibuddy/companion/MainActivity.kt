@@ -159,6 +159,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // In front, the app may start the service that pins the card.
         viewModel.refreshOutside()
+        // Back from the permission dialog or Settings: "Nearby devices" may now let the headphones be read (ADR 96).
+        (application as CompanionApp).refreshHeadphones()
     }
 
     override fun onStop() {

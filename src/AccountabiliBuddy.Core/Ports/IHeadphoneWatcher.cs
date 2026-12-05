@@ -31,6 +31,25 @@ public interface IHeadphoneWatcher : IDisposable
     /// </summary>
     Task<bool> IsDefaultOutputHeadphonesAsync();
 
+    /// <summary>
+    /// ADR 96: completes once the first look at the outputs and the paired devices is done (after <see cref="Start"/>), however long it
+    /// takes; the other calls stop waiting for it after a few seconds.
+    /// </summary>
+    Task FirstLook { get; }
+
+    /// <summary>
+    /// ADR 96: the addresses ("AA:BB:CC:DD:EE:FF") of the paired Bluetooth audio devices with an output turned on now; those whose
+    /// address Windows doesn't give are left out. Starts watching if it hasn't, and waits a moment for the first look. The addresses
+    /// stay in memory: never written, logged or stored.
+    /// </summary>
+    Task<IReadOnlyList<string>> ConnectedBluetoothAddressesAsync();
+
+    /// <summary>
+    /// ADR 96: the address ("AA:BB:CC:DD:EE:FF") of the paired Bluetooth audio device that is Windows' default sound output now (where the
+    /// noise player plays); null for anything else, or when Windows doesn't give the address. Starts watching if it hasn't.
+    /// </summary>
+    Task<string?> DefaultOutputBluetoothAddressAsync();
+
     /// <summary>The paired Bluetooth audio devices, to choose from in Settings.</summary>
     Task<IReadOnlyList<BluetoothAudioDevice>> ListBluetoothAudioAsync();
 }

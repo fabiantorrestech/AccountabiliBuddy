@@ -81,6 +81,7 @@ public partial class App : Application
     private NoisePlayerService? _noise;
     private NoiseSettingsService? _noiseSettings;
     private HeadphoneAutoPlayService? _headphones;
+    private HeadphoneTakeover? _headphoneTakeover;
     private LightsOutService? _lightsOut;
     private AccountabiliBuddy.App.Services.Setup.ComputerTypeService? _computerTypes;
     private SessionCueService? _sessionCues;
@@ -570,7 +571,8 @@ public partial class App : Application
         _noise = new NoisePlayerService(
             () => new AccountabiliBuddy.Platform.Windows.Audio.WindowsNoisePlayer(), _noiseSettings, () => new Win32GlobalHotkey(), headphoneWatcher);
         _noise.Start();
-        _headphones = new HeadphoneAutoPlayService(documents, headphoneWatcher, _noise, time) { Modes = modeSettings };
+        _headphones = new HeadphoneAutoPlayService(
+            documents, headphoneWatcher, _noise, time, new AccountabiliBuddy.Platform.Windows.Audio.WindowsSpeechAnnouncer()) { Modes = modeSettings };
         _headphones.PlanProvider = () => effectivePlan.Current;
         _headphones.LoadBlocking();
         var noisePlayer = new NoisePlayerViewModel(_noise);
@@ -803,6 +805,25 @@ public partial class App : Application
         _sessions.LiveElsewhere = () => sessionsElsewhere.Live;
         _quickSession.LiveElsewhere = () => sessionsElsewhere.Live;
         _startNudge!.SessionLiveElsewhere = () => sessionsElsewhere.Live is not null;
+        // #51: a session seen live on another device is the next session: this PC's "From last session" offer ends.
+        receivedDevices.Changed += (_, _) =>
+        {
+            if (sessionsElsewhere.Live is not null)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+                {
+                    try
+                    {
+                        await sessionTasks.SessionSeenElsewhereAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        // Kind only. The offer stays until the next change.
+                        System.Diagnostics.Trace.TraceError("Ending the last session's offer failed: " + ex.GetType().Name);
+                    }
+                });
+            }
+        };
         // The daily steps a paired phone read from Health Connect, from its sync file: this PC never reads Health Connect.
         var dailySteps = new AccountabiliBuddy.App.Services.DailyStepsService(documents, time);
         dailySteps.LoadBlocking();
@@ -843,7 +864,8 @@ public partial class App : Application
         syncCoordinator.Gaps = sessionGaps;
         // Guided sessions (ADR 24): the checklist goes to other devices in this PC's sync file, each task
         // with its category's name and colour.
-        syncCoordinator.TasksOf = start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist).Select(task => task.ForSyncFile()).ToList() : null;
+        // #51: with the open tasks a session sent back to the task list, as the record held them before (the other devices' goals count them).
+        syncCoordinator.TasksOf = start => sessionTasks.TasksForGoals(start)?.Select(task => task.ForSyncFile()).ToList();
         sessionTasks.Changed += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -894,6 +916,13 @@ public partial class App : Application
         _noiseSender = new AccountabiliBuddy.App.Services.Remote.NoiseCommandSender(receivedDevices, syncIdentity, time);
         syncCoordinator.Actions = () => _noiseSender.Pending;
         noisePlayer.UseOtherDevices(_noiseSender);
+        // ADR 96: multipoint headphones play on the device that took them last: this PC's claim goes in its file's noise, a newer one
+        // elsewhere pauses it (and auto-play skips), an older one playing elsewhere is sent a takeover pause.
+        _headphoneTakeover = new HeadphoneTakeover(headphoneWatcher, _noise!, receivedDevices, syncIdentity, _noiseSender, time);
+        remoteNoise.Headphone = () => _headphoneTakeover.Claim;
+        _headphoneTakeover.ClaimChanged += (_, _) => remoteNoise.NotifyHeadphoneChanged();
+        _headphones!.OthersHaveThem = _headphoneTakeover.OthersHaveThem;
+        _headphoneTakeover.Start();
         _noiseSender.PendingChanged += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -1236,6 +1265,7 @@ public partial class App : Application
             StepsMoved = _stepsMovedCard,
             // ADR 93: the label categories page, only with the task list in use.
             LabelCategories = taskStore.IsActive ? new AccountabiliBuddy.App.Services.Tasks.LabelGroupSetupService(taskStore, sessionTasks) : null,
+            Headphones = _headphones,
         };
         setupViewModel.OpenAssistant = () => ShowSetupAssistant(quick: false);
 
@@ -1505,6 +1535,7 @@ public partial class App : Application
             // "End and mark the rest unfinished": the same end (wait and reason, armed or not); when it happens the open tasks go back to Queued.
             _endFlow!.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
             sessionArmedEnd.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
+            sessionArmedEnd.UnfinishedToNext = () => sessionTasks.UnfinishedGoingToNext;
             syncCoordinator.TaskModelParts = taskStore.WithParts;
             syncCoordinator.MergeTaskModel = taskStore.MergeFileAsync;
             // ADR 94: session notes turned into To sort tasks ask for no write by themselves (they leave with the next normal one).
@@ -1590,7 +1621,7 @@ public partial class App : Application
         var goalData = new AccountabiliBuddy.App.Services.Goals.GoalSourceDataService(
             async (from, to) => sessionGaps.Apply(SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(from, to))),
             () => receivedDevices.Devices.Select(device => AccountabiliBuddy.App.Services.Sync.ReceivedSessions.Closed([device], time.GetUtcNow())),
-            start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist) : null,
+            sessionTasks.TasksForGoals,
             omittedSessions.IsOmitted,
             () => _sessions!.State.IsRealSession,
             goalStore,
@@ -2655,7 +2686,7 @@ public partial class App : Application
         // The migration assistant: features added since the last version that aren't set up yet.
         var setupFeatures = new AccountabiliBuddy.App.Services.Setup.SetupFeaturesService(
             documents, () => AccountabiliBuddy.App.Services.Setup.SetupFeatures.All(coldTurkeyKeys, _coldTurkey!, syncSettings, _configuration, _startNudge!, dpAssistant, appTheme, sessionTasks, planHelperDismissals, overlaySettings, calendarOverlay, quitGuard, _shutdown!, _guidance!,
-                taskStore, taskAccount, _taskCalendarExport, _taskReminderSettings, () => _taskReminderAlerts?.HasPhones == true, _goals, todayLayout, deviceRoles), BackupService.AppVersion);
+                taskStore, taskAccount, _taskCalendarExport, _taskReminderSettings, () => _taskReminderAlerts?.HasPhones == true, _goals, todayLayout, deviceRoles, _headphones), BackupService.AppVersion);
         setupFeatures.LoadBlocking();
         _setupFeatures = setupFeatures;
         coldTurkeyKeys.Changed += (_, _) => setupFeatures.Refresh();
@@ -2663,6 +2694,7 @@ public partial class App : Application
         sessionTasks.Changed += (_, _) => setupFeatures.Refresh();
         syncSettings.Changed += (_, _) => setupFeatures.Refresh();
         quitGuard.Changed += (_, _) => setupFeatures.Refresh();
+        _headphones!.Changed += (_, _) => setupFeatures.Refresh();
         _guidance!.Changed += (_, _) => setupFeatures.Refresh();
         _coldTurkey!.Changed += (_, _) => setupFeatures.Refresh();
         // SR1-P1: the roles entry follows the roles (a pick, a received list, a device joining or leaving).
@@ -4461,6 +4493,7 @@ public partial class App : Application
 
         _goalCard?.Dispose();
         _weekCard?.Dispose();
+        _headphoneTakeover?.Dispose();
         _headphones?.Dispose();
 
         if (_mainWindow is not null)

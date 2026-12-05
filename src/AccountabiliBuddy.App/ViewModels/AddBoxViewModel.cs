@@ -28,8 +28,9 @@ public sealed partial class AddBoxViewModel : ObservableObject
     // The "@" list's longest length (it floats under the box and never pushes the rows).
     private const int MaxLabelSuggestions = 10;
 
-    private static readonly Regex Typing = new(@"(^|\s)([@#])([\w-]*)$", RegexOptions.Compiled);
-    private static readonly Regex Finished = new(@"(^|\s)([@#])([\w-]+)\s$", RegexOptions.Compiled);
+    // A "#tag" is one word. An "@label" may hold spaces, so it is read by TaskLabelMentions instead.
+    private static readonly Regex TypingTag = new(@"(^|\s)(#)([\w-]*)$", RegexOptions.Compiled);
+    private static readonly Regex FinishedTag = new(@"(^|\s)(#)([\w-]+)\s$", RegexOptions.Compiled);
 
     private readonly IAddBoxHost _host;
     private readonly TaskBin _presetDestination;
@@ -41,6 +42,7 @@ public sealed partial class AddBoxViewModel : ObservableObject
     // The "@" or "#" word being typed: where it starts (the "@") and ends (the caret).
     private int _suggestStart = -1;
     private int _suggestEnd = -1;
+    private bool _picking;
 
     // The split as moved with Alt+←/→, for the title it was moved on.
     private TaskTitleSplit? _movedSplit;
@@ -256,33 +258,84 @@ public sealed partial class AddBoxViewModel : ObservableObject
         }
     }
 
-    /// <summary>The text or the caret changed: a finished "@name " or "#tag " becomes a chip, and the "@" / "#" list follows the word at the caret.</summary>
+    /// <summary>The text or the caret changed: a finished "@label " or "#tag " becomes a chip, and the "@" / "#" list follows the word at the caret.</summary>
     public void Typed(int caret)
     {
+        if (_picking)
+        {
+            // A pick is still creating its label: the text is sliced when it is done, and the list stays closed until the next keystroke.
+            return;
+        }
+
         caret = Math.Clamp(caret, 0, Text.Length);
         string before = Text[..caret];
-        Match finished = Finished.Match(before);
-        if (finished.Success && TryChip(finished.Groups[2].Value[0], finished.Groups[3].Value))
+        Match typingTag = TypingTag.Match(before);
+        int at = TaskLabelMentions.LastMentionStart(before);
+        bool tagIsLatest = typingTag.Success && typingTag.Index + typingTag.Groups[1].Length > at;
+
+        if (!tagIsLatest && TryChipLabel(before, at))
         {
-            // The word leaves the text; the space before it stays (or none at the start).
-            int start = finished.Index + finished.Groups[1].Length;
-            string kept = Text[..start] + Text[caret..].TrimStart();
-            Text = kept;
-            DismissSuggestions();
-            CaretRequested?.Invoke(this, start);
             return;
         }
 
-        Match typing = Typing.Match(before);
-        if (!typing.Success)
+        Match finishedTag = FinishedTag.Match(before);
+        if (finishedTag.Success && finishedTag.Index + finishedTag.Groups[1].Length > at)
+        {
+            AddTag(finishedTag.Groups[3].Value);
+            RebuildChips();
+            ReplaceTyped(before, finishedTag.Index + finishedTag.Groups[1].Length, before.Length);
+            return;
+        }
+
+        if (tagIsLatest)
+        {
+            _suggestStart = typingTag.Index + typingTag.Groups[1].Length;
+            _suggestEnd = caret;
+            FillSuggestions('#', typingTag.Groups[3].Value);
+            return;
+        }
+
+        if (at < 0 || !TaskLabelMentions.KeepsListOpen(before[(at + 1)..], _host.Labels))
         {
             DismissSuggestions();
             return;
         }
 
-        _suggestStart = typing.Index + typing.Groups[1].Length;
+        _suggestStart = at;
         _suggestEnd = caret;
-        FillSuggestions(typing.Groups[2].Value[0], typing.Groups[3].Value);
+        FillSuggestions('@', before[(at + 1)..]);
+    }
+
+    // The "@" word is a finished mention of an existing label: the longest existing name at the "@", followed by whitespace (or ", ")
+    // and not the start of a longer label's name ("@Work " stays open while "Work - ePT" exists). It becomes the chip and leaves the text.
+    private bool TryChipLabel(string before, int at)
+    {
+        if (at < 0 || TaskLabelMentions.IsPrefixOfLabel(before[(at + 1)..], _host.Labels))
+        {
+            return false;
+        }
+
+        TaskLabelMention? mention = TaskLabelMentions.Match(before, at, _host.Labels);
+        if (mention is null || mention.End >= before.Length || !char.IsWhiteSpace(before[mention.End]))
+        {
+            return false;
+        }
+
+        _labelId = mention.Label.Id;
+        RebuildChips();
+        ReplaceTyped(before, mention.Start, mention.End);
+        return true;
+    }
+
+    // The chipped word leaves the text: the space before it stays (or none at the start), the spaces after it go, and the caret lands
+    // after what was typed past it (nothing at the end, as when typing).
+    private void ReplaceTyped(string before, int start, int end)
+    {
+        string typedAfter = before[end..].TrimStart();
+        string after = Text[before.Length..];
+        Text = before[..start] + typedAfter + (typedAfter.Length == 0 ? after.TrimStart() : after);
+        DismissSuggestions();
+        CaretRequested?.Invoke(this, start + typedAfter.Length);
     }
 
     /// <summary>↑/↓ in the "@" / "#" list; false when it isn't open.</summary>
@@ -405,6 +458,14 @@ public sealed partial class AddBoxViewModel : ObservableObject
 
     /// <summary>The Details popup added the task: the box empties and takes the keyboard for the next one.</summary>
     public void ClearAfterDetails()
+    {
+        Reset();
+        FocusRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The box's x: the text, the chips and a picked bin all go in one reset, and the box keeps the keyboard.</summary>
+    [RelayCommand]
+    private void ClearAll()
     {
         Reset();
         FocusRequested?.Invoke(this, EventArgs.Empty);
@@ -713,14 +774,16 @@ public sealed partial class AddBoxViewModel : ObservableObject
         if (kind == '@')
         {
             SuggestionHead = "Labels";
-            FillLabelSuggestions(query, groups);
-
-            if (query.Length > 0 && !_host.Labels.Any(label => string.Equals(label.Name, query, StringComparison.OrdinalIgnoreCase)))
+            // The name may hold spaces (the list decides when it ends, TaskLabelMentions.KeepsListOpen); a trailing space is not part of it,
+            // so "@Deep " lists "Deep" too (and Enter takes it) while "Deep Work" exists.
+            string name = query.TrimEnd();
+            FillLabelSuggestions(name, groups);
+            if (name.Length > 0 && !_host.Labels.Any(label => TaskLabelMentions.SameName(label.Name, name)))
             {
-                Suggestions.Add(new AddBoxSuggestionViewModel(query, "Create label “" + query + "”", "Enter", Brushes.Transparent, isTag: false, creates: true, Pick));
+                Suggestions.Add(new AddBoxSuggestionViewModel(name, "Create label “" + name + "”", "Enter", Brushes.Transparent, isTag: false, creates: true, Pick));
                 if (groups)
                 {
-                    Suggestions.Add(new AddBoxSuggestionViewModel(query, "Create “" + query + "”", "this device", Brushes.Transparent, isTag: false, creates: true, Pick) { OnlyHere = true });
+                    Suggestions.Add(new AddBoxSuggestionViewModel(name, "Create “" + name + "”", "this device", Brushes.Transparent, isTag: false, creates: true, Pick) { OnlyHere = true });
                 }
             }
         }
@@ -752,7 +815,12 @@ public sealed partial class AddBoxViewModel : ObservableObject
 
         if (Suggestions.Count > 0)
         {
-            Suggestions[0].IsSelected = true;
+            // An existing label named exactly as typed comes first for Enter and Tab ("@Work " when "Work - ePT" exists too).
+            string typed = query.TrimEnd();
+            // Then one that starts with it, as on the phone; the categories only group the list.
+            (Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && TaskLabelMentions.SameName(item.Name, typed))
+                ?? Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && TaskLabelMentions.NameStartsWith(item.Name, typed))
+                ?? Suggestions[0]).IsSelected = true;
         }
 
         OnPropertyChanged(nameof(HasSuggestions));
@@ -765,7 +833,9 @@ public sealed partial class AddBoxViewModel : ObservableObject
         IReadOnlyList<TaskLabelGroup> categories = _host.LabelGroups;
         IReadOnlyDictionary<Guid, TaskLabelGroup> byId = TaskLabelGroupBook.LiveById(categories);
         List<(TaskLabelGroup? Group, TaskLabel Label)> matching = _host.Labels
-            .Where(label => label.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Where(label => TaskLabelMentions.NameContains(label.Name, query))
+            .OrderBy(label => TaskLabelMentions.SameName(label.Name, query) ? 0 : TaskLabelMentions.NameStartsWith(label.Name, query) ? 1 : 2)
+            .ThenBy(label => scoped && !_host.IsLabelShared(label))
             .Select(label => (Group: TaskLabelGroupBook.GroupOf(label, byId), Label: label))
             .ToList();
         var ordered = new List<(TaskLabelGroup? Group, TaskLabel Label)>();
@@ -809,55 +879,46 @@ public sealed partial class AddBoxViewModel : ObservableObject
     private async Task PickAsync(AddBoxSuggestionViewModel item, int start, int end)
     {
         DismissSuggestions();
-        if (item.IsTag)
+        string token = start >= 0 && end >= start && end <= Text.Length ? Text[start..end] : string.Empty;
+        _picking = true;
+        try
         {
-            if (item.OnlyHere)
+            if (item.IsTag)
             {
-                await _host.MakeTagDeviceOnlyAsync(item.Name);
+                if (item.OnlyHere)
+                {
+                    await _host.MakeTagDeviceOnlyAsync(item.Name);
+                }
+
+                AddTag(item.Name);
+            }
+            else
+            {
+                Guid? id = item.Creates ? await (item.OnlyHere ? _host.CreateDeviceLabelAsync(item.Name) : _host.CreateLabelAsync(item.Name)) : _host.Labels.FirstOrDefault(label => label.Name == item.Name)?.Id;
+                if (id is null)
+                {
+                    return;
+                }
+
+                _labelId = id;
             }
 
-            AddTag(item.Name);
-        }
-        else
-        {
-            Guid? id = item.Creates ? await (item.OnlyHere ? _host.CreateDeviceLabelAsync(item.Name) : _host.CreateLabelAsync(item.Name)) : _host.Labels.FirstOrDefault(label => label.Name == item.Name)?.Id;
-            if (id is null)
+            // Only when the text still holds the picked word where it was: if it changed while the label was being made, the chip stays
+            // and the text is left alone.
+            if (token.Length > 0 && end <= Text.Length && string.Equals(Text[start..end], token, StringComparison.Ordinal))
             {
-                return;
+                Text = Text[..start] + Text[end..].TrimStart();
+                CaretRequested?.Invoke(this, start);
             }
 
-            _labelId = id;
-        }
-
-        if (start >= 0 && end >= start && end <= Text.Length)
-        {
-            Text = Text[..start] + Text[end..].TrimStart();
-            CaretRequested?.Invoke(this, start);
-        }
-
-        RebuildChips();
-        FocusRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    // "@name " with a known label, or "#tag ": a chip. An unknown "@word" stays text.
-    private bool TryChip(char kind, string name)
-    {
-        if (kind == '#')
-        {
-            AddTag(name);
             RebuildChips();
-            return true;
+            FocusRequested?.Invoke(this, EventArgs.Empty);
         }
-
-        TaskLabel? label = _host.Labels.FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (label is null)
+        finally
         {
-            return false;
+            _picking = false;
+            DismissSuggestions();
         }
-
-        _labelId = label.Id;
-        RebuildChips();
-        return true;
     }
 
     private void AddTag(string tag)
@@ -910,6 +971,11 @@ public sealed partial class AddBoxViewModel : ObservableObject
         if (Kind == AddBoxKind.Bin)
         {
             Destination = _presetDestination;
+        }
+        else
+        {
+            // The main box: a bin picked in Details (or a past add) holds for one add only; back to This session or To sort.
+            FollowSession();
         }
 
         RebuildChips();

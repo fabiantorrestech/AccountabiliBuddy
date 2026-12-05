@@ -2,6 +2,9 @@ package com.accountabilibuddy.companion.setup
 
 import android.content.Context
 import com.accountabilibuddy.companion.curbox.CurboxClient
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** A feature that needs setting up on the phone, for the migration assistant ("What's new"). */
 data class SetupFeature(
@@ -39,6 +42,7 @@ object SetupFeatures {
     const val ESSENTIALS_LOCK = "essentials.lock"
     const val PHONE_SESSIONS = "session.onPhone"
     const val EINK_THEME = "appearance.eink"
+    const val HEADPHONE_NAME = "headphones.sayName"
     private const val PREFS = "setupFeatures"
     private const val VERSIONS = "versions"
 
@@ -185,7 +189,31 @@ object SetupFeatures {
             },
             setUp = { done(it, FINISHED_WORK_TAG) || com.accountabilibuddy.companion.nfc.WorkTagStore(it).isSet },
         ),
+        SetupFeature(
+            HEADPHONE_NAME, "0.1.86", "Say the headphones' name before the noise starts (\"Noise on Pixel Buds\"), with an offline voice",
+            // Only for someone who uses headphone auto-play; set up once seen in the assistant, or the switch is already on (this mode's copy).
+            relevant = {
+                val settings = (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value
+                settings.wired || (settings.bluetooth && settings.devices.isNotEmpty())
+            },
+            setUp = {
+                done(it, HEADPHONE_NAME) ||
+                    (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value.announceName ||
+                    announceNameOnInAnyModeCopy(it)
+            },
+        ),
     )
+
+    /** True when the copy kept for either mode (ADR 69, preferences "modeSettings") has "say the name" on, so a mode switch can't make it pending again. */
+    private fun announceNameOnInAnyModeCopy(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(com.accountabilibuddy.companion.guidance.PhoneModeSettings.PREFS, Context.MODE_PRIVATE)
+        return com.accountabilibuddy.companion.guidance.GuidanceMode.values().any { mode ->
+            val text = prefs.getString("headphones.${mode.name}", null) ?: return@any false
+            runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject["announceName"]?.jsonPrimitive?.boolean == true
+            }.getOrDefault(false)
+        }
+    }
 
     fun pending(context: Context): List<SetupFeature> = all.filter { it.relevant(context) && !it.setUp(context) }
 

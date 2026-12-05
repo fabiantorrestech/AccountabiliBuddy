@@ -169,12 +169,12 @@
                 </ItemsControl.Styles>
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <controls:TaskBandsPanel ColumnWidth="{Binding Pager.ColumnWidth}" ColumnWidths="{Binding Pager.SlotWidths}" Spacing="14" />
+                        <controls:TaskBandsPanel ColumnWidth="{Binding Pager.ColumnWidth}" ColumnWidths="{Binding Pager.SlotWidths}" LeadingOffset="{Binding Pager.LeadingOffset}" Spacing="14" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:LabelBandViewModel">
-                        <Border Classes="labelBand">
+                        <Border Classes="labelBand" ClipToBounds="True">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <mi:MaterialIcon Kind="{Binding Icon}" Width="16" Height="16" Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource Ab.Ink2}" VerticalAlignment="Center"
@@ -234,7 +234,7 @@
                     <ItemsPanelTemplate>
                         <controls:TaskColumnsPanel FirstIndex="{Binding Pager.FirstIndex}" ColumnsPerPage="{Binding Pager.PerPage, Mode=OneWayToSource}"
                                                    ColumnWidth="{Binding Pager.ColumnWidth, Mode=OneWayToSource}" MinColumnWidth="{Binding ColumnMinWidth}"
-                                                   PageSizes="{Binding Pager.PageSizes, Mode=OneWayToSource}" SlotWidths="{Binding Pager.SlotWidths, Mode=OneWayToSource}"
+                                                   PageSizes="{Binding Pager.PageSizes, Mode=OneWayToSource}" SlotWidths="{Binding Pager.SlotWidths, Mode=OneWayToSource}" LeadingOffset="{Binding Pager.LeadingOffset, Mode=OneWayToSource}"
                                                    MaxPerPage="{Binding ColumnsPerPageLimit}" Split="{Binding ShelfSplit}"
                                                    SmallestColumnWidth="220" Spacing="14" RailWidth="62" />
                     </ItemsPanelTemplate>

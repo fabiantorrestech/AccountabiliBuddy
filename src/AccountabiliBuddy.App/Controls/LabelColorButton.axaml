@@ -4,7 +4,7 @@
              xmlns:controls="using:AccountabiliBuddy.App.Controls"
              x:Class="AccountabiliBuddy.App.Controls.LabelColorButton"
              x:DataType="vm:LabelColorEditorViewModel">
-    <!-- A label's colour dot on the Labels screen (28 DIP, the prototype's colour button) and its flyout: the 12-colour set, a hex or rgba
+    <!-- A label's colour dot on the Labels screen (28 DIP, the prototype's colour button) and its flyout: the 12-colour set, a colour wheel, a hex or rgba
          box, opacity 20-100 % and a preview chip. Kept when the flyout closes; Esc keeps nothing. Its editor is the Editor property (the
          flyout's content takes it when it opens), so the dot's own bindings keep the row's data context. -->
     <UserControl.Styles>
@@ -42,6 +42,7 @@
         </Border>
         <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedLeft" Opening="OnEditorOpening" Closed="OnEditorClosed">
+                <ScrollViewer MaxHeight="440" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="EditorPanel" Width="260" Spacing="10" Loaded="OnEditorLoaded">
                     <TextBlock Classes="muted" Text="Colour" FontSize="12" FontWeight="SemiBold" />
                     <ItemsControl ItemsSource="{Binding Swatches}">
@@ -59,6 +60,8 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <controls:HsvWheel Color="{Binding WheelColor, Mode=TwoWay}" HorizontalAlignment="Center" AutomationProperties.Name="Colour wheel"
+                                       ToolTip.Tip="Drag to pick; arrows move hue and saturation, Page Up and Down the brightness" />
                     <TextBlock Classes="muted" Text="Custom" FontSize="12" FontWeight="SemiBold" />
                     <TextBox Text="{Binding ColorText}" PlaceholderText="#RRGGBB or rgba(r,g,b,a)" Classes.invalid="{Binding IsColorBad}"
                              AutomationProperties.Name="Colour as hex or rgba" />
@@ -78,6 +81,7 @@
                                TextWrapping="Wrap" IsVisible="{Binding IsColorBad}" />
                     <TextBlock Classes="faint" Text="Kept when this closes; Esc leaves it as it was." FontSize="12" TextWrapping="Wrap" />
                 </StackPanel>
+                </ScrollViewer>
             </Flyout>
         </Button.Flyout>
     </Button>

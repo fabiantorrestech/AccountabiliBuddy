@@ -10,7 +10,8 @@ namespace AccountabiliBuddy.App.Services.Remote;
 /// commands for them (ADR 92). A command is a <see cref="SyncAction.KindNoise"/> action in this PC's own file
 /// (<see cref="Pending"/>), kept until that device lists it in its acks; its answer, a refusal or "didn't answer in 10 minutes"
 /// shows on the device's row for a few seconds. While one waits the sync poll stays fast (<see cref="WantsFastPoll"/>).
-/// In memory only: a command is worth applying for 2 minutes at most. UI thread only.
+/// In memory only: a command is worth applying for 2 minutes at most. ADR 96: also this PC's takeover pauses (<see cref="TakeOver"/>),
+/// which are automatic, so the rows never show them as sending, nor their answer or give-up. UI thread only.
 /// </summary>
 public sealed class NoiseCommandSender
 {
@@ -21,6 +22,9 @@ public sealed class NoiseCommandSender
     public const string PhonePlayPauseVersion = "0.1.82";
 
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromMinutes(10);
+
+    // ADR 96: a takeover the device hasn't applied by then never will be (it is fresh for 2 minutes there), so it goes, and the fast poll stops.
+    private static readonly TimeSpan TakeoverGiveUpAfter = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan NoteShownFor = TimeSpan.FromSeconds(8);
 
     private readonly ReceivedDevicesService _received;
@@ -29,6 +33,9 @@ public sealed class NoiseCommandSender
     private readonly List<SyncAction> _pending = [];
     private readonly Dictionary<Guid, (string Text, DateTimeOffset Until)> _notes = [];
     private readonly DispatcherTimer _tick;
+
+    // ADR 96: the claim each device was last sent a takeover pause for, so a file that still shows it playing doesn't send another.
+    private readonly Dictionary<Guid, SyncHeadphone> _takeoversSent = [];
 
     public NoiseCommandSender(ReceivedDevicesService received, SyncIdentityService identity, TimeProvider time)
     {
@@ -68,7 +75,8 @@ public sealed class NoiseCommandSender
             {
                 SyncDeviceCard card = device.File.Device;
                 SyncNoise noise = device.File.Noise!;
-                List<SyncAction> waiting = _pending.Where(action => action.Target == card.DeviceId).ToList();
+                // ADR 96: a takeover pause is automatic, never shown as something the user asked for.
+                List<SyncAction> waiting = _pending.Where(action => action.Target == card.DeviceId && !IsTakeover(action)).ToList();
                 bool? asked = waiting.Select(OpOf).LastOrDefault(op => op is SyncNoiseRequest.OpPlay or SyncNoiseRequest.OpPause) is string op
                     ? op == SyncNoiseRequest.OpPlay
                     : null;
@@ -101,6 +109,61 @@ public sealed class NoiseCommandSender
         _pending.Add(new SyncAction(Guid.NewGuid(), SyncAction.KindNoise, deviceId, null, text, _time.GetUtcNow()));
         _tick.Start();
         Raise(pendingChanged: true);
+    }
+
+    /// <summary>
+    /// ADR 96: this PC plays on the multipoint headphones of <paramref name="claim"/> and the device <paramref name="deviceId"/> plays on
+    /// them too with an older claim, so it is asked to pause. The pause carries the claim (<c>{ "op": "pause", "headphone": { "id",
+    /// "connectedAt" } }</c>): the device pauses only if the claim still beats its own, so two devices that started at once never pause
+    /// each other. Once per claim and device; it replaces an older takeover still waiting, but never the user's own play or pause for that
+    /// device (then nothing is sent). A device too old for pause gets nothing (it writes no claim either).
+    /// </summary>
+    public void TakeOver(Guid deviceId, SyncHeadphone claim)
+    {
+        ReceivedDevice? device = _received.Active.FirstOrDefault(d => d.File.Device.DeviceId == deviceId && d.File.Noise is not null);
+        if (device is null || !SupportsPlayPause(device.File.Device)
+            || (_takeoversSent.TryGetValue(deviceId, out SyncHeadphone? sent) && sent == claim))
+        {
+            return;
+        }
+
+        List<SyncAction> waiting = _pending
+            .Where(action => action.Target == deviceId && OpOf(action) is SyncNoiseRequest.OpPlay or SyncNoiseRequest.OpPause)
+            .ToList();
+        // The user's own play or pause for that device goes first: never replaced by an automatic one.
+        if (waiting.Any(action => !IsTakeover(action)))
+        {
+            return;
+        }
+
+        _takeoversSent[deviceId] = claim;
+        waiting.ForEach(action => _pending.Remove(action));
+        string text = JsonSerializer.Serialize(new TakeoverRequest(SyncNoiseRequest.OpPause, claim), SyncJson.Options);
+        _pending.Add(new SyncAction(Guid.NewGuid(), SyncAction.KindNoise, deviceId, null, text, _time.GetUtcNow()));
+        _tick.Start();
+        Raise(pendingChanged: true);
+    }
+
+    /// <summary>ADR 96: a pause carrying a headphone claim (<see cref="TakeOver"/>); known by its text, as on the phone.</summary>
+    public static bool IsTakeover(SyncAction action)
+    {
+        if (action.Kind != SyncAction.KindNoise)
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(action.Text ?? "{}");
+            JsonElement root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("op", out JsonElement op) && op.ValueKind == JsonValueKind.String && op.GetString() == SyncNoiseRequest.OpPause
+                && root.TryGetProperty(TakeoverRequest.HeadphoneKey, out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>True when the device's app answers play and pause (by the version on its card).</summary>
@@ -138,6 +201,12 @@ public sealed class NoiseCommandSender
             {
                 _pending.Remove(action);
                 changed = true;
+                // ADR 96: a takeover's answer (also "kept playing") isn't news for the user.
+                if (IsTakeover(action))
+                {
+                    continue;
+                }
+
                 SyncActionResult? result = device.File.ActionResults?.FirstOrDefault(r => r.Id == action.Id);
                 if (result is null || result.Status == SyncActionStatus.Unsupported)
                 {
@@ -147,6 +216,12 @@ public sealed class NoiseCommandSender
                 {
                     Say(action.Target, result.Message ?? $"{name} didn't do that");
                 }
+            }
+            else if (IsTakeover(action) && now - action.At > TakeoverGiveUpAfter)
+            {
+                // A takeover nobody answered goes quietly (ADR 96).
+                _pending.Remove(action);
+                changed = true;
             }
             else if (now - action.At > GiveUpAfter)
             {

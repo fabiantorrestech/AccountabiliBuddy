@@ -54,6 +54,35 @@ public sealed partial class TaskSectionViewModel : ObservableObject
     /// <summary>This session (round 2: Today draws it in its own card, the folded sections under it).</summary>
     public bool IsSessionSection => Key == "session";
 
+    /// <summary>AB fixes #51: Today's This session only: the "From last session" card under its header (null elsewhere).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsFromLastSession))]
+    public partial FromLastSessionViewModel? FromLastSession { get; set; }
+
+    /// <summary>The "From last session" card shows: the empty section's "Nothing to see here." doesn't.</summary>
+    public bool ShowsFromLastSession => FromLastSession?.IsVisible == true;
+
+    partial void OnFromLastSessionChanged(FromLastSessionViewModel? oldValue, FromLastSessionViewModel? newValue)
+    {
+        if (oldValue is not null)
+        {
+            oldValue.PropertyChanged -= OnFromLastSessionPropertyChanged;
+        }
+
+        if (newValue is not null)
+        {
+            newValue.PropertyChanged += OnFromLastSessionPropertyChanged;
+        }
+    }
+
+    private void OnFromLastSessionPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(FromLastSessionViewModel.IsVisible))
+        {
+            OnPropertyChanged(nameof(ShowsFromLastSession));
+        }
+    }
+
     /// <summary>A Shelf group's count, in its grey pill.</summary>
     public bool ShowsCountPill => IsShelfGroup && HasHint;
 

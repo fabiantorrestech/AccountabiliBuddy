@@ -490,6 +490,7 @@ public sealed partial class SessionTasksService : IDisposable
             StoredCategories? nextTasks = Task.Run(() => _store.LoadAsync<StoredCategories>(NextTasksKey)).GetAwaiter().GetResult();
             _nextTasks = OpenNextTasks(nextTasks?.Data) ?? [];
             _movedToLater = Task.Run(() => _store.LoadAsync<List<MovedEntry>>(MovedToLaterKey)).GetAwaiter().GetResult() ?? [];
+            LoadReturnedBlocking();
             if (Current.SessionStart is null)
             {
                 LoadSharedDraftBlocking(firstTime: nextTasks is null);
@@ -1280,9 +1281,29 @@ public sealed partial class SessionTasksService : IDisposable
     /// </summary>
     public SessionChecklist? ForSession(DateTimeOffset start)
     {
-        static bool Near(SessionChecklist checklist, DateTimeOffset at) =>
-            checklist.SessionStart is DateTimeOffset started && (started - at).Duration() <= TimeSpan.FromSeconds(5);
-        return Current.HasTasks && Near(Current, start) ? Current : _history.LastOrDefault(item => Near(item, start));
+        return Current.HasTasks && StartsNear(Current, start) ? Current : _history.LastOrDefault(item => StartsNear(item, start));
+    }
+
+    /// <summary>
+    /// The tasks the session that started at <paramref name="start"/> worked on, for its goal attribution here and its checklist in this
+    /// PC's sync file (the goals on the other devices): its record's tasks plus the open ones it sent back to the task list (#51,
+    /// <see cref="SessionChecklist.ReturnedOpen"/>), open, as the record held them before; labelled as <see cref="LabelledForSync"/>. Null for none.
+    /// </summary>
+    public IReadOnlyList<SessionTask>? TasksForGoals(DateTimeOffset start)
+    {
+        if (ForSession(start) is not SessionChecklist checklist)
+        {
+            return null;
+        }
+
+        SessionChecklist worked = checklist with { Tasks = [.. checklist.Tasks, .. checklist.ReturnedOpen ?? []] };
+        return worked.HasTasks ? LabelledForSync(worked) : null;
+    }
+
+    // The checklist belongs to the session that started at that time: the record and its checklist are stamped a moment apart.
+    private static bool StartsNear(SessionChecklist checklist, DateTimeOffset? at)
+    {
+        return checklist.SessionStart is DateTimeOffset started && at is DateTimeOffset start && (started - start).Duration() <= TimeSpan.FromSeconds(5);
     }
 
     public void Dispose()
@@ -1441,6 +1462,8 @@ public sealed partial class SessionTasksService : IDisposable
         }
 
         await TombstoneNextTasksAsync(joiningIds);
+        // #51: a new session: the last session's "From last session" offer is over (its tasks stay in Next).
+        await ForgetReturnedAsync();
         SessionChecklist started = (Current with { Tasks = joining }).Started(start) with { ActionCap = Settings?.SessionActions ?? SessionActions.DefaultCap };
         // Tasks with steps and none in focus get their first open steps in focus while places are free; extra focus is trimmed to fit.
         // The same rule as StartPreview (Today's list before the session), so the session focuses what Today showed.
@@ -1502,23 +1525,38 @@ public sealed partial class SessionTasksService : IDisposable
 
     private async Task ArchiveAsync()
     {
+        // #51: whenever the task list is open, a real session's open tasks go back to it as the same tasks when it ends: to Queued with
+        // "End and mark the rest unfinished", to Next after any other end (SessionConsumed.ReturnBin). Before the task list the record
+        // keeps them, open, as it always did.
+        bool sendsBack = SendsOpenTasksBack(Current);
         if (Current.HasTasks)
         {
             DateTimeOffset cutoff = _time.GetUtcNow() - HistoryKept;
             // History keeps each task's category name and colour as they were, so deleting a category later loses nothing.
-            // "End and mark the rest unfinished": the open tasks go back to Queued as the same tasks, so the record leaves them out (a task
-            // id is in one record at most) and counts them as taken off open (ADR 25; the review's number).
-            // Only when they can go back (the task list is open); otherwise the record keeps them, open, as a plain end does.
+            // The open tasks that go back are left out of the record (a task id is in one record at most) and counted as taken off
+            // open (ADR 25: the record never reads "all done").
             SessionChecklist full = Current with { Tasks = Labelled(Current) };
-            SessionChecklist recorded = _taskStore is { IsActive: true } ? SessionConsumed.Recorded(full) : full with { UnfinishedToQueued = false };
-            SessionChecklist labelled = recorded with { FocusedSteps = null, ActionCap = null };
-            _history = [.. _history.Where(item => KeptInHistory(item, cutoff)), labelled];
-            await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
+            SessionChecklist recorded = sendsBack ? SessionConsumed.Recorded(full) : full with { UnfinishedToQueued = false };
+            SessionChecklist labelled = recorded with
+            {
+                FocusedSteps = null,
+                ActionCap = null,
+                ReturnedAt = recorded.ReturnedOpen is { Count: > 0 } ? _time.GetUtcNow() : null,
+            };
+            // A record written already for this session (an end replayed after a crash, AfterStartupAsync) is not written twice.
+            if (!_history.Any(item => StartsNear(item, Current.SessionStart)))
+            {
+                _history = [.. _history.Where(item => KeptInHistory(item, cutoff)), labelled];
+                await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
+            }
         }
 
-        // "End and mark the rest unfinished": the open tasks go back to Queued as the same tasks (with what they had at the start),
-        // before the held copies are let go. They are in no record, so nothing offers them from past sessions.
-        await ReturnUnfinishedToQueuedAsync(Current);
+        // The open tasks go back as the same tasks (with what they had at the start, their done steps still ticked), before the held
+        // copies are let go. They are in no record, so nothing offers them from past sessions.
+        if (sendsBack)
+        {
+            await ReturnUnfinishedAsync(Current);
+        }
 
         // The next session's list: empty, unless another device added tasks to it while this session ran (ADR 48); a task of
         // the session that just ended is never on it (except the ones just sent back to Queued).
@@ -1536,23 +1574,30 @@ public sealed partial class SessionTasksService : IDisposable
         }
     }
 
-    // The open tasks of a session ended with "End and mark the rest unfinished" (none otherwise, or before the task list).
-    private async Task ReturnUnfinishedToQueuedAsync(SessionChecklist ended)
+    // A real session's checklist whose open tasks go back to the task list when it ends (#51): only once the task list is open.
+    private bool SendsOpenTasksBack(SessionChecklist ended)
     {
-        if (_taskStore is not { IsActive: true } || ended.SessionStart is null)
-        {
-            return;
-        }
+        return _taskStore is { IsActive: true } && ended.SessionStart is not null;
+    }
 
-        List<SessionTask> returned = Labelled(ended with { Tasks = SessionConsumed.ReturnedToQueued(ended).ToList() }).ToList();
+    // The open tasks of an ended session go back to the task list: Queued after "End and mark the rest unfinished", else Next, where
+    // Today's "From last session" offers them again until the next session starts (#51).
+    private async Task ReturnUnfinishedAsync(SessionChecklist ended)
+    {
+        List<SessionTask> returned = Labelled(ended with { Tasks = SessionConsumed.Returned(ended).ToList() }).ToList();
         if (returned.Count == 0)
         {
             return;
         }
 
-        // Sent as this service's own change, then read back here (the draft shows them in Queued).
-        await _taskStore.PutBackAsync(this, returned, TaskBin.Queued);
+        // Sent as this service's own change, then read back here (the draft shows the Queued ones).
+        TaskBin bin = SessionConsumed.ReturnBin(ended);
+        await _taskStore!.PutBackAsync(this, returned, bin);
         ReadFromTaskStore();
+        if (bin == TaskBin.Next)
+        {
+            await RememberReturnedAsync(returned.Select(task => task.Id).ToList());
+        }
     }
 
     /// <summary>
@@ -1565,7 +1610,7 @@ public sealed partial class SessionTasksService : IDisposable
     /// The user's end of the running session was confirmed with "End and mark the rest unfinished" (after its wait and reason, or armed
     /// with them): once it ends, its open tasks go back to Queued. Called just before the end itself; it changes nothing about the end.
     /// </summary>
-    /// <returns>How many open tasks will go back to Queued (0: nothing to send back, the end is a plain one).</returns>
+    /// <returns>How many open tasks will go back to Queued (0: none; a plain end sends its open tasks to Next instead, #51).</returns>
     public async Task<int> MarkRestUnfinishedAtEndAsync()
     {
         if (!CanEndToQueued)

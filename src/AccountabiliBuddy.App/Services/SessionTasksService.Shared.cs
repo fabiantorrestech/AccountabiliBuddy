@@ -201,7 +201,7 @@ public sealed partial class SessionTasksService
             await SetAsync(Current.RenameLabel(from, to));
         }
 
-        if (_history.Any(checklist => checklist.Tasks.Any(task => TaskLabels.Has(task.Labels, from))))
+        if (_history.Any(checklist => checklist.Tasks.Concat(checklist.ReturnedOpen ?? []).Any(task => TaskLabels.Has(task.Labels, from))))
         {
             await ChangeHistoryAsync(task => TaskLabels.Has(task.Labels, from) ? task with { Labels = TaskLabels.Renamed(task.Labels, from, to) } : task);
         }

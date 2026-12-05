@@ -20,6 +20,7 @@ public partial class ShelfView : UserControl
     public ShelfView()
     {
         InitializeComponent();
+        Bands.SizeChanged += (_, _) => FitRailsToBands();
         // Tab walking out of the columns' end goes into the neighbouring page (before the focus manager moves it).
         AddHandler(KeyDownEvent, OnTabKeyDown, RoutingStrategies.Tunnel);
     }
@@ -112,6 +113,7 @@ public partial class ShelfView : UserControl
     private const double SplitKeyStep = 0.02;
 
     private TaskColumnsPanel? _columnsPanel;
+    private bool _bandRowHooked;
     private TaskColumnSplitPair? _dragPair;
 
     protected override void OnLoaded(RoutedEventArgs e)
@@ -142,14 +144,49 @@ public partial class ShelfView : UserControl
         }
 
         _columnsPanel = panel;
+        if (!_bandRowHooked)
+        {
+            _bandRowHooked = true;
+            BandRow.PropertyChanged += OnBandRowPropertyChanged;
+        }
+
         panel.SplitHandleChanged += OnSplitHandleChanged;
         panel.SizeChanged += OnColumnsSizeChanged;
         PlaceHandle();
+        FitRailsToBands();
+    }
+
+    // Group by Labels: the pager takes the band row's right end, so the bands are narrower than the columns. When all the columns are rails
+    // and sit at the right, they stop where the bands end: every rail keeps its band and the pager stays visible.
+    private void FitRailsToBands()
+    {
+        if (_columnsPanel is null)
+        {
+            return;
+        }
+
+        double reserve = BandRow.IsVisible ? Math.Max(0, _columnsPanel.Bounds.Width - Bands.Bounds.Width) : 0;
+        if (Math.Abs(_columnsPanel.RightReserve - reserve) > 0.5)
+        {
+            _columnsPanel.RightReserve = reserve;
+        }
+    }
+
+    private void OnBandRowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+        {
+            FitRailsToBands();
+        }
     }
 
     private void OnSplitHandleChanged(object? sender, EventArgs e) => PlaceHandle();
 
-    private void OnColumnsSizeChanged(object? sender, SizeChangedEventArgs e) => PlaceHandle();
+    private void OnColumnsSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        PlaceHandle();
+        FitRailsToBands();
+    }
 
     private void PlaceHandle()
     {

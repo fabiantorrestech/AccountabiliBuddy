@@ -105,48 +105,160 @@ public sealed partial class TasksViewModel
         }
 
         Guid id = hit.Task.Id;
-        // The Shelf first: a Shelf task with a reminder due today is also listed under Today's Reminders due today.
+        if (FindRow(id) is not var (panel, section, row))
+        {
+            return text + " isn't shown in the current view";
+        }
+
+        Reveal(panel, section);
+        ClearSelection();
+        if (ReferenceEquals(panel, TodayTabPanel))
+        {
+            OpenTodayRequested?.Invoke(this, EventArgs.Empty);
+            FocusTodayRowRequested?.Invoke(this, row.Key);
+            return null;
+        }
+
+        if (row.OwnerKey is TaskRowKey owner)
+        {
+            if (!(IsDetailOpen && _selectedKey == owner))
+            {
+                OpenOwner(owner);
+            }
+        }
+        else
+        {
+            SelectRow(row);
+        }
+
+        // From another page the window switches to Tasks first (the popup opens there); the row takes the keyboard once the page shows it.
+        ShowEditorOn(onTasks: true);
+        FocusRowRequested?.Invoke(this, row.Key);
+        return null;
+    }
+
+    // The row the pages list for this task: the Shelf first (a Shelf task with a reminder due today is also listed under Today's Reminders
+    // due today). The task's own row: in a running session's Quiet view too, where its focused steps sit under it (AB fixes #50). Session
+    // rows are keyed by their session key, so the match is by the task's id.
+    private (TaskSectionsPanelViewModel Panel, TaskSectionViewModel Section, TaskListRowViewModel Row)? FindRow(Guid id)
+    {
         foreach (TaskSectionsPanelViewModel panel in new[] { Shelf.Panel, TodayTabPanel })
         {
             foreach (TaskSectionViewModel section in panel.Sections)
             {
-                // The task's own row; in a running session's Quiet view it may show only as its focused steps' rows.
                 TaskListRowViewModel? row = section.Rows.FirstOrDefault(candidate => candidate.Id == id && candidate.OwnerKey is null)
                     ?? section.Rows.FirstOrDefault(candidate => candidate.OwnerKey?.Id == id);
-                if (row is null)
+                if (row is not null)
                 {
-                    continue;
+                    return (panel, section, row);
                 }
-
-                Reveal(panel, section);
-                ClearSelection();
-                if (ReferenceEquals(panel, TodayTabPanel))
-                {
-                    OpenTodayRequested?.Invoke(this, EventArgs.Empty);
-                    FocusTodayRowRequested?.Invoke(this, row.Key);
-                    return null;
-                }
-
-                if (row.OwnerKey is TaskRowKey owner)
-                {
-                    if (!(IsDetailOpen && _selectedKey == owner))
-                    {
-                        OpenOwner(owner);
-                    }
-                }
-                else
-                {
-                    SelectRow(row);
-                }
-
-                // From another page the window switches to Tasks first (the popup opens there); the row takes the keyboard once the page shows it.
-                ShowEditorOn(onTasks: true);
-                FocusRowRequested?.Invoke(this, row.Key);
-                return null;
             }
         }
 
-        return text + " isn't shown in the current view";
+        return null;
+    }
+
+    /// <summary>
+    /// The add toast's click: scrolls to the task, unfolds its section or rail and puts the keyboard on its row (no editor, no selection).
+    /// <see cref="TaskJumpOutcome.Hidden"/> when the current view leaves it out (a search, a filter, the hidden Shelf, another label
+    /// page), <see cref="TaskJumpOutcome.Gone"/> when it is no longer there. Changes no setting and no saved view.
+    /// </summary>
+    public TaskJumpOutcome GoToTaskById(Guid id)
+    {
+        if (!IsLiveTask(id))
+        {
+            return TaskJumpOutcome.Gone;
+        }
+
+        if (FindRow(id) is not var (panel, section, row) || IsHiddenByPage(panel, section))
+        {
+            return TaskJumpOutcome.Hidden;
+        }
+
+        JumpTo(panel, section, row);
+        return TaskJumpOutcome.Jumped;
+    }
+
+    /// <summary>
+    /// The toast's "Show": clears the search and the Search filters, shows the Shelf the way Show the Shelf (Ctrl+\) does (until the user
+    /// leaves Tasks), unfolds the rail, turns to the label page, then jumps. Never touches Hide the Shelf, Compact, Quiet / Grouped or a
+    /// saved view, so <see cref="TaskJumpOutcome.Hidden"/> is still possible (a bin or label the view itself leaves out).
+    /// </summary>
+    public TaskJumpOutcome ShowAndGoToTask(Guid id)
+    {
+        if (!IsLiveTask(id))
+        {
+            return TaskJumpOutcome.Gone;
+        }
+
+        if (Shelf.IsSearching)
+        {
+            Shelf.SearchText = string.Empty;
+        }
+
+        if (Shelf.HasSearchFilters)
+        {
+            Shelf.SearchFilters = TaskSearchFilters.Default;
+        }
+
+        if (_shelf.Show())
+        {
+            ShelfVisibilityChanged();
+        }
+
+        // The rows are rebuilt now, not at the queued refresh.
+        Refresh();
+        if (FindRow(id) is not var (panel, section, row))
+        {
+            return TaskJumpOutcome.Hidden;
+        }
+
+        JumpTo(panel, section, row);
+        return TaskJumpOutcome.Jumped;
+    }
+
+    private bool IsLiveTask(Guid id)
+    {
+        // A task a running session took has no list copy any more (it is held with the session): it lives in the checklist.
+        return _store is not null && (_store.Lists.Tasks.Any(item => item.Id == id && item.Task.IsLive) || _tasks.IsInChecklist(id));
+    }
+
+    // The Shelf's columns are not on screen (hidden during a session) or the task's column is on another page of them.
+    private bool IsHiddenByPage(TaskSectionsPanelViewModel panel, TaskSectionViewModel section)
+    {
+        if (!ReferenceEquals(panel, Shelf.Panel))
+        {
+            return false;
+        }
+
+        int page = Shelf.Pager.PageOfKey(section.Key);
+        return !ShowsShelfColumns || (page >= 0 && page != Shelf.Pager.PageIndex);
+    }
+
+    // Unfolds, turns to the column's page and puts the keyboard on the row; the page switches to Tasks (or Today) first when it is elsewhere.
+    private void JumpTo(TaskSectionsPanelViewModel panel, TaskSectionViewModel section, TaskListRowViewModel row)
+    {
+        Reveal(panel, section);
+        if (ReferenceEquals(panel, TodayTabPanel))
+        {
+            OpenTodayRequested?.Invoke(this, EventArgs.Empty);
+            FocusTodayRowRequested?.Invoke(this, row.Key);
+            return;
+        }
+
+        OpenRequested?.Invoke(this, EventArgs.Empty);
+        // An unfolded rail changes how the columns split into pages only at the next layout pass: the page is turned (and the row asked for)
+        // after it, from the pager's page sizes as the panel then measured them.
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            int page = Shelf.Pager.PageOfKey(section.Key);
+            if (page >= 0)
+            {
+                Shelf.Pager.GoToPage(page);
+            }
+
+            FocusRowRequested?.Invoke(this, row.Key);
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     // The Shelf shows (hidden during a session: Ctrl+G shows it, as Show the Shelf does), and the section is unfolded.
