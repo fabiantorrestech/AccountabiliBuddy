@@ -1,9 +1,9 @@
 package com.accountabilibuddy.companion.ui.settings
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -36,15 +38,16 @@ import kotlin.math.sin
 
 private val DISC_SIZE = 150.dp
 private val BAR_WIDTH = 28.dp
+private val BAR_TOUCH_WIDTH = 48.dp
 
 /**
- * Hue/saturation disc (angle = hue, radius = saturation) with a vertical brightness bar beside it. Same idea as the PC's HsvWheel.
+ * Hue/saturation disc (angle = hue, radius = saturation) with a vertical brightness bar beside it. Mirrors the PC's colour wheel.
  * [hex] is the committed opaque colour (#RRGGBB). While a finger is down, [onLive] gets each colour (preview only); [onCommit] fires once
  * when the finger lifts (or a TalkBack action runs), so nothing is written per frame. H/S/V are kept here so a grey keeps its hue.
  */
 @Composable
 fun HsvWheel(hex: String, onLive: (String) -> Unit, onCommit: (String) -> Unit, modifier: Modifier = Modifier) {
-    val values = remember { floatArrayOf(0f, 0f, 1f) }
+    val values = remember { parseHsv(hex) ?: floatArrayOf(0f, 0f, 1f) }
     // Bumped on every change so the canvases and semantics (which read the array, not state) redraw.
     val tick = remember { mutableFloatStateOf(0f) }
     val liveCb by rememberUpdatedState(onLive)
@@ -76,9 +79,9 @@ fun HsvWheel(hex: String, onLive: (String) -> Unit, onCommit: (String) -> Unit, 
                 CustomAccessibilityAction("Darker") { nudge(2, -0.1f); true },
             )
         },
-        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(
+        Box(
             Modifier.size(DISC_SIZE)
                 .pointerInput(Unit) {
                     detectTapGestures { p -> setFromDisc(values, p, size.width / 2f); live(); commit() }
@@ -88,31 +91,46 @@ fun HsvWheel(hex: String, onLive: (String) -> Unit, onCommit: (String) -> Unit, 
                         onDragStart = { p -> setFromDisc(values, p, size.width / 2f); live() },
                         onDragEnd = { commit() }, onDragCancel = { commit() },
                     ) { change, _ -> change.consume(); setFromDisc(values, change.position, size.width / 2f); live() }
+                }
+                .drawWithCache {
+                    // The two gradients depend only on the disc's size; the white one fades to transparent WHITE (not black) so mid-radius colours stay clean.
+                    val r = size.minDimension / 2f
+                    val hues = Brush.sweepGradient(HUE_STOPS.map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it, 1f, 1f))) })
+                    val fade = Brush.radialGradient(listOf(Color.White, Color.White.copy(alpha = 0f)), radius = r)
+                    onDrawBehind {
+                        tick.floatValue
+                        drawCircle(hues, radius = r)
+                        drawCircle(fade, radius = r)
+                        drawCircle(Color.Black.copy(alpha = 1f - values[2]), radius = r)
+                        val a = Math.toRadians(values[0].toDouble())
+                        marker(Offset(center.x + (cos(a) * values[1] * r).toFloat(), center.y + (sin(a) * values[1] * r).toFloat()))
+                    }
                 },
-        ) {
-            tick.floatValue
-            val r = size.minDimension / 2f
-            drawCircle(Brush.sweepGradient(HUE_STOPS.map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it, 1f, 1f))) }), radius = r)
-            drawCircle(Brush.radialGradient(listOf(Color.White, Color.Transparent), radius = r), radius = r)
-            drawCircle(Color.Black.copy(alpha = 1f - values[2]), radius = r)
-            val a = Math.toRadians(values[0].toDouble())
-            val c = Offset(center.x + (cos(a) * values[1] * r).toFloat(), center.y + (sin(a) * values[1] * r).toFloat())
-            marker(c)
-        }
-        Canvas(
-            Modifier.width(BAR_WIDTH).height(DISC_SIZE)
+        ) {}
+        // The touch target is 48 dp wide; the bar itself (28 dp) is drawn centred inside it.
+        Box(
+            Modifier.width(BAR_TOUCH_WIDTH).height(DISC_SIZE)
                 .pointerInput(Unit) { detectTapGestures { p -> values[2] = brightnessAt(p.y, size.height.toFloat()); live(); commit() } }
                 .pointerInput(Unit) {
                     detectDragGestures(onDragStart = { p -> values[2] = brightnessAt(p.y, size.height.toFloat()); live() }, onDragEnd = { commit() }, onDragCancel = { commit() }) { change, _ ->
                         change.consume(); values[2] = brightnessAt(change.position.y, size.height.toFloat()); live()
                     }
+                }
+                .drawWithCache {
+                    val barWidth = BAR_WIDTH.toPx()
+                    val left = (size.width - barWidth) / 2f
+                    val corner = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx())
+                    onDrawBehind {
+                        tick.floatValue
+                        val top = Color(android.graphics.Color.HSVToColor(floatArrayOf(values[0], values[1], 1f)))
+                        drawRoundRect(
+                            Brush.verticalGradient(listOf(top, Color.Black)), topLeft = Offset(left, 0f),
+                            size = Size(barWidth, size.height), cornerRadius = corner,
+                        )
+                        marker(Offset(size.width / 2f, (1f - values[2]) * size.height))
+                    }
                 },
-        ) {
-            tick.floatValue
-            val top = Color(android.graphics.Color.HSVToColor(floatArrayOf(values[0], values[1], 1f)))
-            drawRoundRect(Brush.verticalGradient(listOf(top, Color.Black)), size = size, cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
-            marker(Offset(size.width / 2f, (1f - values[2]) * size.height))
-        }
+        )
     }
 }
 
@@ -130,7 +148,7 @@ private fun setFromDisc(values: FloatArray, p: Offset, radius: Float) {
     values[1] = (hypot(dx, dy) / radius).coerceIn(0f, 1f)
 }
 
-private fun toHex(values: FloatArray): String = String.format("#%06X", android.graphics.Color.HSVToColor(values) and 0xFFFFFF)
+private fun toHex(values: FloatArray): String = String.format(Locale.ROOT, "#%06X", android.graphics.Color.HSVToColor(values) and 0xFFFFFF)
 
 private fun parseHsv(hex: String): FloatArray? = runCatching {
     FloatArray(3).also { android.graphics.Color.colorToHSV(android.graphics.Color.parseColor(hex), it) }

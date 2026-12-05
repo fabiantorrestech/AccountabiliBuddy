@@ -160,9 +160,17 @@ class PcNoiseRemote(
         }
     }
 
-    /** Gives up on noise commands no PC answered in 10 minutes (the PC may be off), so one is never applied much later. */
+    /**
+     * Whether the noise [action] is still worth an answer at [now]: 10 minutes for the user's own commands, 2 minutes for a takeover
+     * pause (ADR 96; the device it was sent to ignores one that old). The busy sync pace follows this too, so it stops once only an
+     * expired takeover was waiting.
+     */
+    fun worthWaitingFor(action: SyncAction, now: Instant): Boolean =
+        Duration.between(action.at, now) <= (if (isTakeover(action)) TAKEOVER_GIVE_UP_AFTER else PcFileRemote.GIVE_UP_AFTER)
+
+    /** Gives up on noise commands no PC answered in 10 minutes (2 for a takeover pause), so one is never applied much later. */
     fun expire(now: Instant = Instant.now()) {
-        val gone = actions.pending.value.filter { it.kind == SyncAction.NOISE && Duration.between(it.at, now) > PcFileRemote.GIVE_UP_AFTER }
+        val gone = actions.pending.value.filter { it.kind == SyncAction.NOISE && !worthWaitingFor(it, now) }
         gone.forEach { actions.remove(it.id) }
         // A takeover nobody answered goes quietly (ADR 96).
         gone.filterNot(::isTakeover).map { it.target }.distinct().forEach { id ->
@@ -217,6 +225,9 @@ class PcNoiseRemote(
         private const val VOLUME_PAUSE_MS = 400L
         private const val NOTE_SHOWN_MS = 8_000L
         private const val TAKEOVER_KEY = "headphone"
+
+        /** A takeover pause waiting longer than this is dropped quietly (the target ignores one that old). */
+        val TAKEOVER_GIVE_UP_AFTER: Duration = Duration.ofMinutes(2)
 
         /** True when the device's app answers play and pause (ADR 92; [NoiseVersions]). */
         fun supportsPlayPause(card: SyncDeviceCard): Boolean = NoiseVersions.supportsPlayPause(card)

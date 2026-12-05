@@ -200,7 +200,7 @@ private fun LabelSheet(label: TaskLabel?, lists: com.accountabilibuddy.shared.ta
                     )
                 }
             }
-            HsvWheel(base, onLive = { wheelLive = it }, onCommit = { base = it; typed = ""; wheelLive = null }, Modifier.fillMaxWidth())
+            HsvWheel(base, onLive = { wheelLive = it }, onCommit = { base = it; typed = TaskLabelColors.withOpacity(it, opacity.toDouble()); wheelLive = null }, Modifier.fillMaxWidth())
             AbTextField(
                 typed, { typed = it.take(24); TaskLabelColors.typed(it)?.let { ok -> base = TaskLabelColors.opaque(ok); opacity = TaskLabelColors.opacityOf(ok).toFloat() } },
                 "Your own colour (#RRGGBB or rgba)", Modifier.fillMaxWidth(), isError = !typedOk, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,

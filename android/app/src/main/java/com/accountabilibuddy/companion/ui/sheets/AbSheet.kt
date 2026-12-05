@@ -1,6 +1,8 @@
 package com.accountabilibuddy.companion.ui.sheets
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +43,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -61,6 +64,12 @@ private val TYPED_SHEET_MIN = 260.dp
 
 /** A typed-in sheet shorter than this (header, footer and a field don't all fit) scrolls its header and footer with the content. */
 private val TYPED_SHEET_COMPACT = 200.dp
+
+/** Windows shorter than this (dp) may rise for the keyboard even in portrait (a split screen). */
+private const val SHORT_WINDOW_DP = 480
+
+/** The keyboard height (dp) over which a short sheet's rise eases in. */
+private const val RISE_EASE_DP = 100
 
 /**
  * The round 2 phone sheet (brief §3.7; R7 reuses it): one of two fixed heights ([AbSheetHeight]), a drag handle, the [title] with a
@@ -149,7 +158,21 @@ fun AbSheet(
         var compact by remember { mutableStateOf(false) }
         val scroll = rememberScrollState()
         var headerPx by remember { mutableIntStateOf(0) }
-        LaunchedEffect(compact, headerPx) { if (compact && headerPx > 0) scroll.scrollTo(headerPx) }
+        // Going compact moves the header into the scrolled content; it is scrolled out of sight by its own height, and leaving compact
+        // scrolls back by what was applied, so the content keeps its place both ways. While a field in the content has focus nothing is
+        // scrolled: the content then keeps its screen position (the header only adds room above), so a focused field is never pushed away.
+        var applied by remember { mutableIntStateOf(0) }
+        var contentFocused by remember { mutableStateOf(false) }
+        LaunchedEffect(compact, headerPx) {
+            val target = if (compact && !contentFocused) headerPx else 0
+            if (target != applied) {
+                scroll.scrollBy((target - applied).toFloat())
+                applied = target
+            }
+        }
+        // Rising for the keyboard (below) is for a window with little height; in portrait the sheet's top edge stays put (owner, 2026-11-23).
+        val config = LocalConfiguration.current
+        val mayRise = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < SHORT_WINDOW_DP
         val sheetSize = if (aboveKeyboard) {
             Modifier.layout { measurable, constraints ->
                 val ime = keyboard.getBottom(this)
@@ -157,7 +180,18 @@ fun AbSheet(
                 val full = sheetHeight.roundToPx()
                 // It rises no higher than the status bar's lower edge (the sheet's room reaches the top of the screen).
                 val room = constraints.maxHeight - statusBar.getTop(this)
-                val wanted = if (ime > 0) maxOf(full - ime, minOf(least, room)) else full
+                val wanted = if (ime > 0) {
+                    if (mayRise) {
+                        // The floor eases in over the keyboard's first 100 dp, so a sheet shorter than it doesn't jump when the keyboard starts.
+                        val floor = maxOf(minOf(least, room), full)
+                        val t = (ime / RISE_EASE_DP.dp.toPx()).coerceIn(0f, 1f)
+                        maxOf(full - ime, (full + (floor - full) * t).toInt())
+                    } else {
+                        full - ime
+                    }
+                } else {
+                    full
+                }
                 val height = wanted.coerceAtMost(constraints.maxHeight).coerceAtLeast(0)
                 val short = height < TYPED_SHEET_COMPACT.roundToPx()
                 if (compact != short) compact = short
@@ -202,7 +236,7 @@ fun AbSheet(
         Column(Modifier.fillMaxWidth().then(sheetSize).navigationBarsPadding()) {
             if (!compact) header()
             Column(
-                Modifier.weight(1f).fillMaxWidth().abVerticalScroll(scroll).padding(bottom = 8.dp),
+                Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentFocused = it.hasFocus }.abVerticalScroll(scroll).padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.Top,
             ) {
                 if (compact) Box(Modifier.onSizeChanged { headerPx = it.height }) { header() }

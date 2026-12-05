@@ -1152,8 +1152,14 @@ class CompanionApp : Application() {
 
         // A request to a PC counts for the 10 minutes it is worth answering (PcFileRemote.expire), a noise command too; a plan edit may wait for days.
         val now = java.time.Instant.now()
-        val answeredSoon = setOf(SyncAction.DAY_PLAN_EDIT, SyncAction.NOISE)
-        if (actions.pending.value.any { (it.kind in SyncAction.CONTROL_KINDS || it.kind in SyncAction.TASK_KINDS || it.kind in answeredSoon) && java.time.Duration.between(it.at, now) <= PcFileRemote.GIVE_UP_AFTER }) {
+        // A takeover pause (ADR 96) is worth only 2 minutes, so the pace relaxes once only an expired one was waiting ([PcNoiseRemote.worthWaitingFor]).
+        if (actions.pending.value.any { action ->
+                when {
+                    action.kind == SyncAction.NOISE -> ::pcNoise.isInitialized && pcNoise.worthWaitingFor(action, now)
+                    else -> (action.kind in SyncAction.CONTROL_KINDS || action.kind in SyncAction.TASK_KINDS || action.kind == SyncAction.DAY_PLAN_EDIT) &&
+                        java.time.Duration.between(action.at, now) <= PcFileRemote.GIVE_UP_AFTER
+                }
+            }) {
             return true
         }
 
