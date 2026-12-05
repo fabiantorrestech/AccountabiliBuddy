@@ -95,6 +95,7 @@ object TasksDragSelfCheck {
         undo(report)
         words(report)
         add(report)
+        mentions(report)
         rings(report)
         notice(report)
         steps(report)
@@ -296,6 +297,63 @@ object TasksDragSelfCheck {
         report.check("r73b/add: no time limit for 0, a long one is held", ShelfEdits.add(lists, id(51), "x", TaskBin.NEXT, null, null, PHONE, now, estimateMinutes = 0).lists.of(51).task.estimateMinutes == null && ShelfEdits.add(lists, id(52), "x", TaskBin.NEXT, null, null, PHONE, now, estimateMinutes = 99_999).lists.of(52).task.estimateMinutes == ShelfEdits.MAX_ESTIMATE_MINUTES)
         val several = ShelfEdits.editAll(lists, listOf(id(1), id(2), id(3)), TaskField.ESTIMATE, PHONE, now) { it.copy(estimateMinutes = 50) }
         report.check("r73b/bulk: one field of several tasks, each stamped", several.ids.size == 3 && listOf(1, 2, 3).all { several.lists.of(it).let { item -> item.task.estimateMinutes == 50 && item.stamps.of(TaskField.ESTIMATE)?.by == PHONE } })
+    }
+
+    // Item 44: "@label" mentions whose names hold spaces, the "@" list's keep-open rule and the case rule, as the PC's TaskLabelMentions.
+    private fun mentions(report: CheckReport) {
+        fun label(name: String, id: String = TaskLabel.idFor(name)) = TaskLabel(id, name, "#2F6BEA", 1.0, created)
+        val deep = label("Deep")
+        val deepWork = label("Deep Work")
+        val work = label("Work")
+        val workEpt = label("Work - ePT")
+        val labels = listOf(deep, deepWork, work, workEpt)
+        fun read(text: String): Triple<String?, String, List<String>> = TaskTitleHelp.parse(text, labels).let { Triple(it.labelId, it.title, it.tags) }
+        fun want(id: String?, title: String, tags: List<String> = emptyList()): Triple<String?, String, List<String>> = Triple(id, title, tags)
+
+        report.check("item44/parse: the longest name, then the rest", read("Call @Deep Work now") == want(deepWork.id, "Call now"))
+        report.check("item44/parse: a longer word after the name is not part of it", read("@Deep Workshop") == want(deep.id, "Workshop"))
+        report.check("item44/parse: one comma goes with the mention", read("@Deep Work, x") == want(deepWork.id, "x"))
+        report.check("item44/parse: an @ inside a word is not a mention", read("a@b") == want(null, "a@b") && read("mail me@Work") == want(null, "mail me@Work"))
+        report.check("item44/parse: without case, with spaces and a dash", read("@work - ept") == want(workEpt.id, ""))
+        report.check("item44/parse: the shorter name when the longer is cut by a word character", read("@Work - ePTx") == want(work.id, "- ePTx"))
+        report.check("item44/parse: a plain @Work", read("@Work") == want(work.id, "") && read("@Work x") == want(work.id, "x"))
+        report.check("item44/parse: two mentions, the first is the label, both leave the title", read("@Deep and @Work - ePT go #a") == want(deep.id, "and go", listOf("a")))
+        report.check("item44/marks: the whole mention is tinted", "Go @Deep Work, now".let { t -> TaskTitleHelp.marks(t, labels).map { t.substring(it.first, it.last + 1) } } == listOf("@Deep Work,"))
+
+        // Case: one UTF-16 character at a time, equal in upper case or in lower case (no full folding: "ß" is not "SS").
+        val cafe = label("Café")
+        val sharp = label("Straße")
+        report.check("item44/case: É and é are one letter", TaskTitleHelp.parse("@CAFÉ x", listOf(cafe)).labelId == cafe.id && TaskTitleHelp.parse("@café", listOf(cafe)).labelId == cafe.id)
+        report.check("item44/case: ß is not SS", TaskTitleHelp.parse("@STRASSE", listOf(sharp)).labelId == null)
+        // Two labels of the same length that match: the lowest id wins, whatever the order of the list.
+        val low = label("Ab", "00000000-0000-0000-0000-000000000001")
+        val high = label("aB", "00000000-0000-0000-0000-000000000002")
+        report.check("item44/tie: the lowest id of two of the same length", TaskTitleHelp.parse("@AB", listOf(high, low)).labelId == low.id && TaskTitleHelp.parse("@AB", listOf(low, high)).labelId == low.id)
+        report.check("item44/tie: a deleted label never matches", TaskTitleHelp.parse("@AB", listOf(low.deleted(created), high)).labelId == high.id)
+
+        // The chip's ×: the mention goes wherever it stands, also before a comma or a full stop.
+        fun without(text: String, target: TaskLabel) = TaskTitleHelp.withoutLabel(text, labels, target.id)
+        report.check("item44/x: a mention before a comma", without("@Deep Work, call Sam", deepWork) == "call Sam")
+        report.check("item44/x: a mention before a full stop", without("Call @Deep Work.", deepWork) == "Call .")
+        report.check("item44/x: in the middle one space is left, at the end none", without("Call @Deep Work now", deepWork) == "Call now" && without("Call @Deep Work", deepWork) == "Call" && without("Call @Deep Work  ", deepWork) == "Call")
+        report.check("item44/x: only that label's mentions go", without("Email @Deep Work, @Work x", deepWork) == "Email @Work x" && without("Email @Deep Work, @Work x", work) == "Email @Deep Work, x")
+        report.check("item44/x: a name that holds spaces and a dash", without("Plan @Work - ePT today", workEpt) == "Plan today")
+
+        // The "@" list's keep-open rule (the PC's KeepsListOpen) on what is typed after the "@".
+        fun open(query: String) = TaskTitleHelp.keepsListOpen(query, labels)
+        report.check("item44/open: nothing yet, a word, the start of a name", open("") && open("Wo") && open("Deep ") && open("Deep Wo") && open("work - e"))
+        report.check("item44/open: a new name of up to 3 words", open("Deep Wox") && open("a b c") && !open("a b c d"))
+        report.check("item44/open: a leading space closes it", !open(" ") && !open(" x") && !open("  Deep"))
+        report.check("item44/open: a comma closes it", !open("Work,") && !open("ab, c") && !open("Deep Work, c"))
+        report.check("item44/open: 40 characters without the trailing spaces", open("a".repeat(38) + " b") && open("a".repeat(38) + " b   ") && !open("a".repeat(39) + " b") && open("a".repeat(60)))
+        report.check("item44/open: a # word after the first closes it, the first does not", open("#x") && open("#") && !open("Deep #x") && !open("Deep # x") && !open("a b #c"))
+
+        // The token: from the last "@" that starts a word; the name is the query without its trailing spaces.
+        val token = TaskTitleHelp.labelToken("Call @Deep ", labels)
+        report.check("item44/token: start, query and name", token != null && token.start == 5 && token.query == "Deep " && token.name == "Deep")
+        report.check("item44/token: an exact match, then those that start with it", token != null && token.isExact("deep") && !token.isExact("Deep Work") && token.startsWith("Deep Work") && token.matches("Deep Work") && !token.matches("Work"))
+        report.check("item44/token: none without a word-start @, none when closed", TaskTitleHelp.labelToken("a@b", labels) == null && TaskTitleHelp.labelToken("@ x", labels) == null && TaskTitleHelp.labelToken("@Work,", labels) == null && TaskTitleHelp.labelToken("@Deep # x", labels) == null)
+        report.check("item44/token: a later @ wins", TaskTitleHelp.labelToken("@Deep Work x @Wo", labels)?.let { it.start == 13 && it.query == "Wo" } == true)
     }
 
     private fun rings(report: CheckReport) {

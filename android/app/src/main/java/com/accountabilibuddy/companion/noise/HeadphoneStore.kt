@@ -11,7 +11,7 @@ data class ChosenHeadphones(val address: String, val name: String)
 
 /**
  * "Play when headphones connect" (prefs "headphones"): wired on/off and Bluetooth on/off with the chosen devices,
- * all off by default. With Bluetooth on and no device chosen, nothing happens.
+ * all off by default. With Bluetooth on and no device chosen, nothing happens. Optionally says the headphones' name first.
  */
 data class HeadphoneSettings(
     val wired: Boolean = false,
@@ -29,7 +29,22 @@ data class HeadphoneSettings(
     val startMinute: Int = 8 * 60,
     /** Minutes after midnight; 6:00 PM by default. */
     val endMinute: Int = 18 * 60,
-)
+    /** "Say the headphones' name first": speaks e.g. "Noise on Pixel Buds" with an offline voice before auto-play. Off by default. */
+    val announceName: Boolean = false,
+    /** Spoken instead of a chosen device's own name, by its address (upper case); absent or blank = the device's name. */
+    val nicknames: Map<String, String> = emptyMap(),
+) {
+    /** What auto-play says for [device]: its nickname, else its own name. */
+    fun spokenName(device: ChosenHeadphones): String =
+        nicknames[device.address.uppercase()]?.trim().orEmpty().ifEmpty { device.name }
+
+    /** [nickname] (trimmed) for [device]; blank removes it. */
+    fun withNickname(device: ChosenHeadphones, nickname: String): HeadphoneSettings {
+        val key = device.address.uppercase()
+        val trimmed = nickname.trim()
+        return copy(nicknames = if (trimmed.isEmpty()) nicknames - key else nicknames + (key to trimmed))
+    }
+}
 
 class HeadphoneStore(context: Context) {
     private val prefs = context.getSharedPreferences("headphones", Context.MODE_PRIVATE)
@@ -47,6 +62,8 @@ class HeadphoneStore(context: Context) {
             .putStringSet(KEY_DAYS, settings.days.map { it.toString() }.toSet())
             .putInt(KEY_START, settings.startMinute)
             .putInt(KEY_END, settings.endMinute)
+            .putBoolean(KEY_ANNOUNCE, settings.announceName)
+            .putStringSet(KEY_NICKNAMES, settings.nicknames.map { (address, nickname) -> "$address$SEPARATOR$nickname" }.toSet())
             .apply {
                 // Absent = the default Work category.
                 val categories = settings.planCategoryIds
@@ -78,6 +95,11 @@ class HeadphoneStore(context: Context) {
         },
         startMinute = prefs.getInt(KEY_START, 8 * 60),
         endMinute = prefs.getInt(KEY_END, 18 * 60),
+        announceName = prefs.getBoolean(KEY_ANNOUNCE, false),
+        nicknames = prefs.getStringSet(KEY_NICKNAMES, emptySet()).orEmpty().mapNotNull { entry ->
+            val parts = entry.split(SEPARATOR, limit = 2)
+            if (parts.size == 2 && parts[1].isNotBlank()) parts[0].uppercase() to parts[1] else null
+        }.toMap(),
     )
 
     private companion object {
@@ -91,6 +113,8 @@ class HeadphoneStore(context: Context) {
         const val KEY_DAYS = "days"
         const val KEY_START = "startMinute"
         const val KEY_END = "endMinute"
+        const val KEY_ANNOUNCE = "announceName"
+        const val KEY_NICKNAMES = "nicknames"
         const val SEPARATOR = "|"
     }
 }

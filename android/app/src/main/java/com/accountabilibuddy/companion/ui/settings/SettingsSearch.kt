@@ -70,7 +70,7 @@ object SettingsSearch {
         // Alerts & on-screen
         SearchEntry("Timeline notification", Alerts, A.TIMELINE, listOf("notification", "widget", "home screen", "pinned", "timeline")),
         SearchEntry("Noise player", Alerts, A.NOISE, listOf("noise", "sound", "sounds", "folder", "repeat", "music", "media controls", "volume", "widget", "calls")),
-        SearchEntry("Play when headphones connect", Alerts, A.HEADPHONES, listOf("headphones", "bluetooth", "wired", "headset", "only at certain times")),
+        SearchEntry("Play when headphones connect", Alerts, A.HEADPHONES, listOf("headphones", "bluetooth", "wired", "headset", "only at certain times", "say the name", "announce", "nickname", "voice")),
 
         // Devices & sync
         SearchEntry("Devices in your group", Devices, A.DEVICES, listOf("devices", "remove device", "group", "linked", "last sync", "behind", "stale")),

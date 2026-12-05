@@ -314,6 +314,14 @@ class CompanionApp : Application() {
     /** The noise commands the other devices send this phone (ADR 92). */
     lateinit var noiseInbox: com.accountabilibuddy.companion.sync.NoiseActionInbox
 
+    /** Multipoint headphones (ADR 96): this phone's claim on them, and who plays when they are on a PC too. */
+    lateinit var headphoneTakeover: com.accountabilibuddy.companion.sync.HeadphoneTakeover
+
+    /** The app came to the front (ADR 96): headphones readable only now ("Nearby devices" just granted) get a claim. Main thread. */
+    fun refreshHeadphones() {
+        if (::headphoneTakeover.isInitialized) headphoneTakeover.refresh()
+    }
+
     // When this phone's player last changed what the other devices see (ADR 92): the "at" of its file's noise, so a file written
     // again with nothing new stays the same.
     @Volatile
@@ -324,7 +332,8 @@ class CompanionApp : Application() {
         if (!::noise.isInitialized) return null
         val state = noise.state.value
         if (!state.hasFolder || state.fileCount == 0) return null
-        val now = com.accountabilibuddy.shared.sync.SyncNoise(state.playing, state.title, noise.settings.value.volume / 100.0, noise.lockedOut(), java.time.Instant.EPOCH)
+        val headphone = if (::headphoneTakeover.isInitialized) headphoneTakeover.claim.value else null
+        val now = com.accountabilibuddy.shared.sync.SyncNoise(state.playing, state.title, noise.settings.value.volume / 100.0, noise.lockedOut(), java.time.Instant.EPOCH, headphone)
         val shown = ownNoiseShown
         val at = if (shown != null && shown.first == now) shown.second else java.time.Instant.now().also { ownNoiseShown = now to it }
         return now.copy(at = at)
@@ -595,6 +604,7 @@ class CompanionApp : Application() {
         noiseInbox = com.accountabilibuddy.companion.sync.NoiseActionInbox(
             this, sync.received, selfId = { sync.deviceId }, selfName = { deviceName },
             player = { if (::noise.isInitialized) noise else null }, onApplied = { sendSyncFilesSoon() }, scope = appScope,
+            ownClaim = { if (::headphoneTakeover.isInitialized) headphoneTakeover.claim.value else null },
         ).also { it.start() }
         sync.acks = { noiseInbox.acks() }
         sync.actionResults = { noiseInbox.results() }
@@ -976,12 +986,18 @@ class CompanionApp : Application() {
         // The relay (ADR 46): the same pace, plus a push stream open while a session runs or the timeline is pinned.
         appScope.launch { relaySource.loop { driveBusy() } }
         noise = com.accountabilibuddy.companion.noise.NoisePlayer(this, com.accountabilibuddy.companion.noise.NoiseSettingsStore(this), appScope)
-        com.accountabilibuddy.companion.noise.HeadphoneWatcher(this, headphones, noise, schedulePermits = ::headphoneScheduleAllowsNow).start()
+        // ADR 96: multipoint headphones play on the device that took them last; started first, so a connect has its claim before auto-play.
+        headphoneTakeover = com.accountabilibuddy.companion.sync.HeadphoneTakeover(
+            this, sync.key, { sync.deviceId }, sync.received, noise, pcNoise, appScope, { com.accountabilibuddy.companion.guidance.TrustedTime.now() },
+        ).also { it.start() }
+        com.accountabilibuddy.companion.noise.HeadphoneWatcher(
+            this, headphones, noise, schedulePermits = ::headphoneScheduleAllowsNow, othersHaveThem = { headphoneTakeover.othersHaveThem() },
+        ).start()
         com.accountabilibuddy.companion.noise.CallPauseWatcher(this, noise, appScope).start()
         noiseWatch = com.accountabilibuddy.companion.watch.NoiseWatchSync(this, noise, watchBridge.linkSettings, appScope, pcNoise).also { it.start() }
-        // ADR 92: a change the other devices would see (play, pause, another sound, volume, the lock) goes out soon.
+        // ADR 92: a change the other devices would see (play, pause, another sound, volume, the lock; ADR 96: the headphones) goes out soon.
         appScope.launch {
-            kotlinx.coroutines.flow.combine(noise.state, noise.settings) { _, _ -> ownNoise()?.copy(at = java.time.Instant.EPOCH) }
+            kotlinx.coroutines.flow.combine(noise.state, noise.settings, headphoneTakeover.claim) { _, _, _ -> ownNoise()?.copy(at = java.time.Instant.EPOCH) }
                 .distinctUntilChanged()
                 .drop(1)
                 .collectLatest {
@@ -1136,8 +1152,14 @@ class CompanionApp : Application() {
 
         // A request to a PC counts for the 10 minutes it is worth answering (PcFileRemote.expire), a noise command too; a plan edit may wait for days.
         val now = java.time.Instant.now()
-        val answeredSoon = setOf(SyncAction.DAY_PLAN_EDIT, SyncAction.NOISE)
-        if (actions.pending.value.any { (it.kind in SyncAction.CONTROL_KINDS || it.kind in SyncAction.TASK_KINDS || it.kind in answeredSoon) && java.time.Duration.between(it.at, now) <= PcFileRemote.GIVE_UP_AFTER }) {
+        // A takeover pause (ADR 96) is worth only 2 minutes, so the pace relaxes once only an expired one was waiting ([PcNoiseRemote.worthWaitingFor]).
+        if (actions.pending.value.any { action ->
+                when {
+                    action.kind == SyncAction.NOISE -> ::pcNoise.isInitialized && pcNoise.worthWaitingFor(action, now)
+                    else -> (action.kind in SyncAction.CONTROL_KINDS || action.kind in SyncAction.TASK_KINDS || action.kind == SyncAction.DAY_PLAN_EDIT) &&
+                        java.time.Duration.between(action.at, now) <= PcFileRemote.GIVE_UP_AFTER
+                }
+            }) {
             return true
         }
 

@@ -92,6 +92,16 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     /** Called when the state changes, e.g. to redraw the widget. */
     var onChanged: (() -> Unit)? = null
 
+    /**
+     * Called when a [play] (the user's buttons, a headphone connect, another device's command) actually starts the sound, just before the
+     * state says playing: ADR 96 re-stamps this device's claim on multipoint headphones, so the latest play takes them. Not called for a
+     * play that was refused (the lock, no sounds, no audio focus), nor when it comes back by itself after a call or another app's sound.
+     */
+    var onPlayStarted: (() -> Unit)? = null
+
+    // A [play] is on its way to starting (now, or once its sound is prepared): its start calls [onPlayStarted].
+    private var playRequested = false
+
     init {
         _state.value = _state.value.copy(headphonesConnected = Headphones.connected(audio))
         audio.registerAudioDeviceCallback(devices, handler)
@@ -118,10 +128,27 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
 
     fun toggle() = if (_state.value.playing) pause() else play()
 
+    /**
+     * True when [play] would have a file to start and the lock allows it: the folder is read again when no files are known, as
+     * [play] does. Android's audio focus isn't asked here (only the request itself tells), so [play] may still be refused by it.
+     */
+    fun canStart(): Boolean {
+        if (files.isEmpty()) {
+            reload()
+        }
+
+        return index >= 0 && !lockedOut()
+    }
+
     fun play() {
         // The user (or a headphone connect) wants it now: a pending resume after a call is moot.
         pausedForCall = false
+        playRequested = true
         resume()
+        // Refused, or nothing to play: no start is coming.
+        if (!_state.value.playing && !startWhenPrepared) {
+            playRequested = false
+        }
     }
 
     private fun resume() {
@@ -370,6 +397,10 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
     }
 
     private fun playing(on: Boolean) {
+        if (on && playRequested) {
+            onPlayStarted?.invoke()
+        }
+        playRequested = false
         _state.value = _state.value.copy(playing = on)
         listenForNoisy(on || pausedForFocus)
         publish()

@@ -67,6 +67,7 @@ fun WhatsNewScreen(onConnectCurbox: () -> Unit, onReenableTime: (Boolean, java.t
                 SetupFeatures.ESSENTIALS_LOCK -> EssentialsLockSetupPage()
                 SetupFeatures.PHONE_SESSIONS -> PhoneSessionSetupPage()
                 SetupFeatures.EINK_THEME -> EInkThemeSetupPage()
+                SetupFeatures.HEADPHONE_NAME -> HeadphoneNameSetupPage()
             }
         }
         Button(onClick = {

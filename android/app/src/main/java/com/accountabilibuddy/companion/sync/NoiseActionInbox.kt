@@ -2,8 +2,11 @@ package com.accountabilibuddy.companion.sync
 
 import android.content.Context
 import com.accountabilibuddy.companion.noise.NoisePlayer
+import com.accountabilibuddy.shared.sync.HeadphoneHandover
 import com.accountabilibuddy.shared.sync.SyncAction
 import com.accountabilibuddy.shared.sync.SyncActionResult
+import com.accountabilibuddy.shared.sync.SyncFileJson
+import com.accountabilibuddy.shared.sync.SyncHeadphone
 import com.accountabilibuddy.shared.sync.SyncNoiseOps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +33,9 @@ import java.util.UUID
  * phone, applied once each by the player's own rules (pausing always; playing not while the headphone lock blocks it, nor
  * without sounds). Fresh for 2 minutes from when this phone first saw one, and never one made more than a day ago, as on the
  * PC (ADR 42). What it did goes back in this phone's file: the ids as `acks`, kept 14 days, and an answer for each while the
- * sender still lists the action (prefs "noiseInbox").
+ * sender still lists the action (prefs "noiseInbox"). A takeover pause (ADR 96: a pause carrying the sender's claim on multipoint
+ * headphones) pauses only when that claim beats this phone's own claim on the same headphones ([ownClaim]); this phone's newer claim
+ * keeps it playing (refused), and other headphones or none leave the player as it is.
  */
 class NoiseActionInbox(
     context: Context,
@@ -40,6 +45,8 @@ class NoiseActionInbox(
     private val player: () -> NoisePlayer?,
     private val onApplied: () -> Unit,
     private val scope: CoroutineScope,
+    /** This phone's claim on the Bluetooth headphones it is on (ADR 96); null without them. */
+    private val ownClaim: () -> SyncHeadphone? = { null },
 ) {
     private val prefs = context.getSharedPreferences("noiseInbox", Context.MODE_PRIVATE)
     private val lock = Mutex()
@@ -74,18 +81,18 @@ class NoiseActionInbox(
         val done = applied.map { it.id }.toSet()
         val waiting = devices
             .filter { it.file.device.deviceId != self }
-            .flatMap { it.file.actions.orEmpty() }
-            .filter { it.target == self && it.kind == SyncAction.NOISE && it.id !in done }
+            .flatMap { device -> device.file.actions.orEmpty().map { device.file.device.deviceId to it } }
+            .filter { (_, action) -> action.target == self && action.kind == SyncAction.NOISE && action.id !in done }
         if (waiting.isEmpty()) return@withLock
 
-        val answers = waiting.map { action -> answer(action, now) }
+        val answers = waiting.map { (sender, action) -> answer(sender, action, now) }
         applied = (applied + answers).filter { Duration.between(it.at, now) < KEPT_FOR }
         save(applied)
         lastCommandAt = now
         onApplied()
     }
 
-    private suspend fun answer(action: SyncAction, now: Instant): Applied {
+    private suspend fun answer(sender: UUID, action: SyncAction, now: Instant): Applied {
         val seen = firstSeen.getOrPut(action.id) { now }
         if (Duration.between(seen, now) > FRESH_FOR || Duration.between(action.at, now) > MADE_TOO_LONG_AGO) {
             return Applied(action.id, now, false, SyncActionResult.STATUS_LATE, "That came too late, so nothing was changed.")
@@ -101,6 +108,21 @@ class NoiseActionInbox(
         }
         if (!valid) {
             return Applied(action.id, now, false, SyncActionResult.STATUS_INVALID, "${selfName()} couldn't read this request.")
+        }
+
+        // ADR 96: a takeover pause applies only while the sender's claim (never later than the action) beats this phone's own on the same
+        // headphones. One whose claim can't be read changes nothing: it is never taken as a plain pause.
+        if (op == SyncNoiseOps.PAUSE && request?.containsKey(TAKEOVER_KEY) == true) {
+            val takeover = SyncFileJson.readHeadphone(request[TAKEOVER_KEY])?.let { HeadphoneHandover.clamp(it, action.at) }
+                ?: return Applied(action.id, now, true, SyncActionResult.STATUS_APPLIED, null)
+            val own = ownClaim()
+            if (own == null || own.id != takeover.id) {
+                return Applied(action.id, now, true, SyncActionResult.STATUS_APPLIED, null)
+            }
+
+            if (!HeadphoneHandover.wins(sender, takeover.connectedAt, selfId(), own.connectedAt)) {
+                return Applied(action.id, now, false, SyncActionResult.STATUS_REFUSED, "${selfName()} took the headphones later, so it kept playing.")
+            }
         }
 
         // The player belongs to the main thread.
@@ -172,5 +194,6 @@ class NoiseActionInbox(
         val MADE_TOO_LONG_AGO: Duration = Duration.ofDays(1)
         val KEPT_FOR: Duration = Duration.ofDays(14)
         val FAST_AFTER: Duration = Duration.ofMinutes(10)
+        const val TAKEOVER_KEY = "headphone"
     }
 }
