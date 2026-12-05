@@ -1,3 +1,4 @@
+using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Tasks;
 
 namespace AccountabiliBuddy.App.ViewModels;
@@ -99,12 +100,20 @@ public sealed partial class TasksViewModel
             return "Task IDs come with the task list";
         }
 
-        if (TaskSearch.FindByNumber(_store.Lists.Tasks.Select(item => item.Task), text).FirstOrDefault() is not { } hit)
+        Guid id;
+        if (TaskSearch.FindByNumber(_store.Lists.Tasks.Select(item => item.Task), text).FirstOrDefault() is { } hit)
+        {
+            id = hit.Task.Id;
+        }
+        else if (HeldTaskNumbered(text) is Guid held)
+        {
+            id = held;
+        }
+        else
         {
             return "No task " + text;
         }
 
-        Guid id = hit.Task.Id;
         if (FindRow(id) is not var (panel, section, row))
         {
             return text + " isn't shown in the current view";
@@ -215,6 +224,34 @@ public sealed partial class TasksViewModel
 
         JumpTo(panel, section, row);
         return TaskJumpOutcome.Jumped;
+    }
+
+    // A running session's task has no list copy (the session holds it), so its number is the one its row shows (the one last read): the
+    // task with that number in the running checklist, when its step letter, if any, names one of its steps. Null when there is none.
+    private Guid? HeldTaskNumbered(string text)
+    {
+        int digits = text.TakeWhile(char.IsAsciiDigit).Count();
+        if (!int.TryParse(text.AsSpan(0, digits), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int number))
+        {
+            return null;
+        }
+
+        string letters = text[digits..];
+        foreach ((Guid id, int known) in _knownNumbers)
+        {
+            if (known != number || !_tasks.IsInRunningChecklist(id))
+            {
+                continue;
+            }
+
+            SessionTask? task = _tasks.Current.Tasks.FirstOrDefault(candidate => candidate.Id == id);
+            if (letters.Length == 0 || (task is not null && TaskStepLetters.IndexOf(letters) is int step && step < task.Subtasks.Count))
+            {
+                return id;
+            }
+        }
+
+        return null;
     }
 
     private bool IsLiveTask(Guid id)
