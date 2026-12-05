@@ -127,7 +127,11 @@ fun GuardsPage(
             )
             GuardsView.Essentials -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val context = LocalContext.current
-                NeedsLine(listOf(Need("Usage access", remember { PhoneUsageReader(context).hasAccess() }, onAllowUsage)), forWhat = "Essentials")
+                // Read again whenever the app comes back to the front (after the user allowed either one in Android's settings).
+                val resumes = rememberResumeCount()
+                val usageAccess = remember(resumes) { PhoneUsageReader(context).hasAccess() }
+                val overlayNeed = remember(resumes) { overlayNeedForBuiltInScreen(context) }
+                NeedsLine(listOfNotNull(Need("Usage access", usageAccess, onAllowUsage), overlayNeed), forWhat = "Essentials")
                 EssentialsSection(scrollToLock = toLock)
             }
             GuardsView.CurboxSetup -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp)) {

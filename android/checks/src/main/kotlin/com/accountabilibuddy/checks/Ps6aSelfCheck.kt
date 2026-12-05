@@ -166,7 +166,8 @@ object Ps6aSelfCheck {
         val lunchLift = code("essentials/LunchLockLift.kt")
         val lock = code("essentials/SessionLock.kt")
         val choice = code("essentials/LockScreenChoice.kt")
-        val activity = code("essentials/EssentialsActivity.kt")
+        // A5: the reopen decision moved from the screen to the app-scoped return watch.
+        val activity = code("essentials/EssentialsReturnWatch.kt")
         val handover = code("essentials/NightHandover.kt")
         val refresher = code("notify/Refresher.kt")
         val curbox = code("curbox/CurboxHardMode.kt")
@@ -223,10 +224,11 @@ object Ps6aSelfCheck {
         report.check("ps6a/sources (D): the refresher hands LunchLockLift.check the trusted time", refresher != null && refresher.contains("LunchLockLift.check(context, com.accountabilibuddy.companion.guidance.TrustedTime.now())"))
         report.check("ps6a/sources (D): none of the lock decisions (launch, hold, lift, choice, Curbox, the night hand-over) reads a wall clock",
             listOf(launch, lunchLift, lock, choice, curbox, handover).all { it != null && !it.contains("Instant.now()") && !it.contains("System.currentTimeMillis") && !it.contains("LocalDateTime.now()") })
-        report.check("ps6a/sources: the built-in screen's reopen decision runs on trusted time (EssentialsActivity)",
+        report.check("ps6a/sources: the built-in screen's reopen decision runs on trusted time (EssentialsReturnWatch)",
             activity != null && !Regex("""runningSessionStart\(app, Instant\.now\(\)\)""").containsMatchIn(activity) &&
-                activity.contains("runningSessionStart(app, com.accountabilibuddy.companion.guidance.TrustedTime.now())") &&
-                activity.substringAfter("private fun shouldReopen()").substringBefore("val running").contains("val now = com.accountabilibuddy.companion.guidance.TrustedTime.now()"))
+                activity.contains("runningSessionStart(app, TrustedTime.now())") &&
+                activity.substringAfter("private fun onTick()").substringBefore("val sessionRunning").contains("val now = TrustedTime.now()") &&
+                activity.substringAfter("val sessionRunning").contains("runningSessionStart(app, now)"))
 
         // B2: the night.
         report.check("ps6a/sources (B2): a session takes over the night (unlock and the night lock), then the 5-minute hold",

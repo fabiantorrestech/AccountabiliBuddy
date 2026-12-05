@@ -96,9 +96,9 @@ object Takeover {
     }
 
     // The phone's own dialer (a call that is not connected yet, so not "in call") and its clock (a ringing alarm or timer of
-    // another app) in front: never covered, even when they are not on the Essentials list. Both lookups need no permission;
-    // the clock's is found through the manifest's <queries> entry for SHOW_ALARMS, plus the known clock apps.
-    private fun isDialerOrClock(context: Context, packageName: String): Boolean {
+    // another app) in front: never covered, even when they are not on the Essentials list (nor by the Essentials return watch). Both
+    // lookups need no permission; the clock's is found through the manifest's <queries> entry for SHOW_ALARMS, plus the known clock apps.
+    internal fun isDialerOrClock(context: Context, packageName: String): Boolean {
         if (packageName == context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage) return true
         if (packageName in CLOCK_PACKAGES) return true
         return context.packageManager.resolveActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS), 0)?.activityInfo?.packageName == packageName

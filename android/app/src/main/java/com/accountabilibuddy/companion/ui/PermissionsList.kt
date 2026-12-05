@@ -79,7 +79,7 @@ fun PermissionsList(health: HealthStatus, onConnectHealth: () -> Unit, onAllowUs
                 PhoneUsageReader(context).hasAccess(), onAllowUsage,
             ),
             PermissionRow(
-                "Display over other apps", "Used by the work card: the full-screen nudge when you unlock during work time with no session.",
+                "Display over other apps", "Lets the app bring up its full-screen screens from the background: Essentials (and coming back after Home), the bedtime screen, Phone down and the work card.",
                 Takeover.canShow(context),
             ) {
                 open(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))

@@ -36,7 +36,11 @@ fun SleepPage(
     wakeAlarmSummary: String,
 ) {
     val context = LocalContext.current
-    val usageAccess = remember { PhoneUsageReader(context).hasAccess() }
+    // Read again whenever the app comes back to the front (after the user allowed it in Android's settings).
+    val resumes = rememberResumeCount()
+    val usageAccess = remember(resumes) { PhoneUsageReader(context).hasAccess() }
+    // The bedtime screen comes up from the background only with it; not asked for when LockMyPhone-Extended is the lock.
+    val overlayNeed = remember(resumes) { overlayNeedForBuiltInScreen(context) }
     val healthOk = health == HealthStatus.Connected
     val healthNeed = Need("Health Connect", healthOk || health == HealthStatus.NotAvailable, onConnectHealth)
     val usageNeed = Need("Usage access", usageAccess, onAllowUsage)
@@ -49,7 +53,7 @@ fun SleepPage(
         PageRow(SettingsAnchors.BEDTIME_REMINDERS) { BedtimeRemindersSection() },
         PageRow(SettingsAnchors.BEDTIME_ESSENTIALS) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                NeedsLine(listOf(usageNeed), forWhat = "Bedtime essentials")
+                NeedsLine(listOfNotNull(usageNeed, overlayNeed), forWhat = "Bedtime essentials")
                 EssentialsSection(EssentialsKind.Bedtime)
             }
         },
