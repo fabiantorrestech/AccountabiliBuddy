@@ -15,10 +15,15 @@ public static class SessionGapPolicy
     public static readonly TimeSpan LongGap = TimeSpan.FromHours(4);
 
     /// <param name="session">The session as it was saved, with its end not moved.</param>
-    public static SessionGapOutcome Decide(SessionState session, DateTimeOffset lastAliveAt, DateTimeOffset now, TimeZoneInfo zone, PcOffSettings settings)
+    /// <param name="sessionZone">The time zone the session started in, when known: a new local day then needs the date to change in it
+    /// as well as in <paramref name="zone"/>, so changing the time zone can't make one.</param>
+    public static SessionGapOutcome Decide(
+        SessionState session, DateTimeOffset lastAliveAt, DateTimeOffset now, TimeZoneInfo zone, PcOffSettings settings, TimeZoneInfo? sessionZone = null)
     {
         TimeSpan gap = now > lastAliveAt ? now - lastAliveAt : TimeSpan.Zero;
-        if (gap >= LongGap || (gap >= ShortGap && LocalDate(lastAliveAt, zone) != LocalDate(now, zone)))
+        bool newDay = LocalDate(lastAliveAt, zone) != LocalDate(now, zone)
+                      && (sessionZone is null || LocalDate(lastAliveAt, sessionZone) != LocalDate(now, sessionZone));
+        if (gap >= LongGap || (gap >= ShortGap && newDay))
         {
             return SessionGapOutcome.ClosedLongGap;
         }

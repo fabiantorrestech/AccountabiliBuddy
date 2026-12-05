@@ -39,7 +39,20 @@ public sealed class SessionController : IDisposable
         _timeProvider = timeProvider;
         _elapsedMilliseconds = elapsedMilliseconds;
 
-        _engine.StateChanged += (_, state) => StateChanged?.Invoke(this, state);
+        _engine.StateChanged += (_, state) =>
+        {
+            // The zone a session starts in is kept for it (a resumed one keeps its saved zone, set before it is put back).
+            if (!state.IsActive)
+            {
+                _sessionZone = null;
+            }
+            else
+            {
+                _sessionZone ??= _timeProvider.LocalTimeZone;
+            }
+
+            StateChanged?.Invoke(this, state);
+        };
         _engine.SessionCompleted += (_, state) => SessionCompleted?.Invoke(this, state);
 
         _timer = new DispatcherTimer { Interval = TickInterval };
@@ -70,6 +83,12 @@ public sealed class SessionController : IDisposable
     // When the timer last ticked, to notice the PC sleeping through a session (ADR 60).
     private DateTimeOffset _lastTickAt;
     private long _lastTickElapsed;
+
+    // The time zone the running session started in (PC-SESS-2); null when no session runs.
+    private TimeZoneInfo? _sessionZone;
+
+    /// <summary>The id of the time zone the running session started in, for its checkpoint; null when no session runs.</summary>
+    public string? SessionTimeZoneId => _sessionZone?.Id;
 
     public event EventHandler<SessionState>? StateChanged;
 
@@ -328,6 +347,7 @@ public sealed class SessionController : IDisposable
     private SessionResume? TryResume(SavedSession saved)
     {
         bool restored;
+        _sessionZone = FindZone(saved.TimeZoneId);
         IsResuming = true;
         try
         {
@@ -340,6 +360,8 @@ public sealed class SessionController : IDisposable
 
         if (!restored)
         {
+            _sessionZone = null;
+
             // A scheduled block saved before the update (ADR 18) isn't resumed; close it in the history.
             if (saved.Checkpoint.State is { IsActive: true, Mode: SessionMode.Scheduled } scheduled)
             {
@@ -359,7 +381,7 @@ public sealed class SessionController : IDisposable
         DateTimeOffset now = Now;
         SessionState session = State;
         TimeSpan gap = now > lastAliveAt ? now - lastAliveAt : TimeSpan.Zero;
-        SessionGapOutcome outcome = SessionGapPolicy.Decide(session, lastAliveAt, now, TimeProvider.LocalTimeZone, OffSettings());
+        SessionGapOutcome outcome = SessionGapPolicy.Decide(session, lastAliveAt, now, TimeProvider.LocalTimeZone, OffSettings(), _sessionZone);
         if (outcome is SessionGapOutcome.ClosedLongGap or SessionGapOutcome.EndPassed)
         {
             _engine.EndSession();
@@ -385,6 +407,23 @@ public sealed class SessionController : IDisposable
         SessionResumed?.Invoke(this, resume);
         SessionGapHandled?.Invoke(this, new SessionGapReport(gap, outcome, lastAliveAt, session.PhaseEndsAt, saved));
         return resume;
+    }
+
+    private static TimeZoneInfo? FindZone(string? id)
+    {
+        if (id is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(id);
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return null;
+        }
     }
 
     private void CatchUp()

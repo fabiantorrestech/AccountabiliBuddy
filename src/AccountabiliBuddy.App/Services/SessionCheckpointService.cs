@@ -82,7 +82,7 @@ public sealed class SessionCheckpointService : IDisposable
         DateTimeOffset now = _sessions.Now;
         _lastSavedAt = now;
         bool windowsEnding = _windowsEndingAt is DateTimeOffset at && now - at < WindowsEndingCounts;
-        var saved = new SavedSession(_sessions.CreateCheckpoint(), now, _bootId, windowsEnding);
+        var saved = new SavedSession(_sessions.CreateCheckpoint(), now, _bootId, windowsEnding, _sessions.SessionTimeZoneId);
         _pendingSave = _pendingSave.ContinueWith(
             async _ =>
             {
