@@ -40,8 +40,9 @@ class HeadphoneWatcher(
                 started += device.id
                 if (schedulePermits()) {
                     // Android moves sound to new headphones a moment after they appear.
-                    // Checked once settled, so a file that came meanwhile counts.
-                    handler.postDelayed({ if (!othersHaveThem()) playOrAnnounce(device) }, SETTLE_MILLIS)
+                    // Checked once settled, so a file that came meanwhile counts; headphones that went again meanwhile start nothing
+                    // (the noise would play out loud through the phone's speaker).
+                    handler.postDelayed({ if (device.id in started && !othersHaveThem()) playOrAnnounce(device) }, SETTLE_MILLIS)
                 }
             }
         }
