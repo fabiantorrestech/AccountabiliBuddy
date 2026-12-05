@@ -2944,6 +2944,15 @@ public partial class App : Application
         _sessions.StateChanged += (_, _) => _ = _guidance!.TickAsync();
         _sessions.SessionGapHandled += (_, report) => ShowSessionGap(report, presenter);
 
+        // ADR 70: network time anchors the trusted clock (start, every 6 hours, on waking).
+        _networkTime = new NetworkTimeService(time, _calendarNetwork!);
+        // A saved session that was off for a while is judged on network time when it answers within a few seconds, so a Windows clock
+        // moved forward before a restart can't close it as a long gap or a new day. Offline the local clock decides, as before.
+        if (savedSession is { Checkpoint.State.IsRealSession: true } && time.GetUtcNow() - savedSession.LastAliveAt >= SessionGapPolicy.ShortGap)
+        {
+            _networkTime.CheckBlocking(TimeSpan.FromSeconds(4));
+        }
+
         _recorder.Start();
         _sessions.Start(savedSession);
         // After the saved session is back, so an armed end of it is kept rather than dropped as gone.
@@ -2961,8 +2970,6 @@ public partial class App : Application
         _browserSource.Start();
         _calendarSync.Start();
         _clockAnchors.Start();
-        // ADR 70: network time anchors the trusted clock (start, every 6 hours, on waking).
-        _networkTime = new NetworkTimeService(time, _calendarNetwork!);
         _networkTime.Start();
         _autoBackup?.Start(_appUpdated);
         _sessionCues.Start();

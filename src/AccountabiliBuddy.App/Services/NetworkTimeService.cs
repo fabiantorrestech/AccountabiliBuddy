@@ -49,16 +49,42 @@ public sealed class NetworkTimeService : IDisposable
         try
         {
             TimeSpan? offset = await _network.QueryNetworkTimeOffsetAsync(_clock.GetUtcNow, CancellationToken.None);
-            if (offset is TimeSpan found)
-            {
-                LastOffset = found;
-                LastAnsweredAt = _clock.GetUtcNow() + found;
-                _clock.CorrectTo(_clock.GetUtcNow() + found);
-            }
+            Take(offset);
         }
         finally
         {
             _asking = false;
+        }
+    }
+
+    /// <summary>
+    /// Asks once and waits at most <paramref name="limit"/> for the answer: at launch, before a saved session is judged for the time
+    /// the PC was off, so a Windows clock moved forward before a restart can't close it. With no answer in time (offline), the
+    /// trusted clock stays as it is.
+    /// </summary>
+    public void CheckBlocking(TimeSpan limit)
+    {
+        TimeSpan? offset;
+        using var cancel = new CancellationTokenSource(limit);
+        try
+        {
+            offset = Task.Run(() => _network.QueryNetworkTimeOffsetAsync(_clock.GetUtcNow, cancel.Token)).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Sockets.SocketException)
+        {
+            return;
+        }
+
+        Take(offset);
+    }
+
+    private void Take(TimeSpan? offset)
+    {
+        if (offset is TimeSpan found)
+        {
+            LastOffset = found;
+            LastAnsweredAt = _clock.GetUtcNow() + found;
+            _clock.CorrectTo(_clock.GetUtcNow() + found);
         }
     }
 
