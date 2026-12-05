@@ -95,10 +95,16 @@ public sealed class SessionCueService
         {
             Raise(SessionCue.FocusEnded, sessionEnded: false);
         }
-        else if (!last.IsEnforcing && state.IsEnforcing)
+        else if (!last.IsEnforcing && state.IsEnforcing && !EndedEarly(last))
         {
             Raise(SessionCue.BreakEnded, sessionEnded: false);
         }
+    }
+
+    // A break cut short before its end (lunch starting in it, EndBreakForLunch) isn't "break over".
+    private bool EndedEarly(SessionState ended)
+    {
+        return ended.PhaseEndsAt is DateTimeOffset end && _sessions.Now < end;
     }
 
     /// <summary>True when the phase that just ended was due within the last minute.</summary>
