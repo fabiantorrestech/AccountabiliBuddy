@@ -58,6 +58,9 @@ public sealed partial class HeadphoneChoiceViewModel : ObservableObject
         _changed();
     }
 
+    /// <summary>Drops a pending save without committing (the row is going away).</summary>
+    public void CancelPendingSave() => _nicknameTimer?.Stop();
+
     partial void OnIsChosenChanged(bool value) => _changed();
 
     partial void OnNicknameChanged(string value)

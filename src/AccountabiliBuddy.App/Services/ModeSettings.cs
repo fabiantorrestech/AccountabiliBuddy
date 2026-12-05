@@ -27,6 +27,7 @@ public sealed class ModeSettings
         {
             if (guidance.State.Mode != _mode)
             {
+                Switching?.Invoke(this, EventArgs.Empty);
                 _mode = guidance.State.Mode;
                 Reload?.Invoke(this, EventArgs.Empty);
             }
@@ -35,6 +36,9 @@ public sealed class ModeSettings
 
     /// <summary>The mode whose settings are in effect.</summary>
     public GuidanceMode Mode => _mode;
+
+    /// <summary>The mode is about to switch (raised before <see cref="Mode"/> changes, never for a compare-view change): pending edits are saved into the old mode first.</summary>
+    public event EventHandler? Switching;
 
     /// <summary>The mode switched, or the compare view changed a value: per-mode services read their document again.</summary>
     public event EventHandler? Reload;
