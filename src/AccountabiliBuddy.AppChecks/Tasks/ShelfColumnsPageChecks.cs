@@ -72,9 +72,32 @@ internal static class ShelfColumnsPageChecks
 
         var bins763 = Lay(763, 3, 0);
         Check("pg1/panel: the three bins at 901 (room 763) all show, no wider than the room, none under 220", bins763.Shown == 3 && bins763.Right <= 763.01 && bins763.MinWidth >= Smallest);
-        var lastPage = Lay(1303, 9, 8);
+        // Nine columns are Group by Labels (Tasks redesign 4c: no Group by Tag on the PC), whose pages hold up to 4 columns (MaxPerPage, b0ff30e3);
+        // a part-filled last page keeps the full pages' column width (0.1.154).
+        (int Shown, double Width, double FullWidth) LayLabels(double room, int count, int first)
+        {
+            var panel = new AccountabiliBuddy.App.Controls.TaskColumnsPanel
+            {
+                MinColumnWidth = Min, SmallestColumnWidth = Smallest, Spacing = Gap, MaxPerPage = AccountabiliBuddy.App.ViewModels.ShelfViewModel.MostLabelColumns, FirstIndex = first,
+            };
+            for (int i = 0; i < count; i++)
+            {
+                panel.Children.Add(new Avalonia.Controls.Border());
+            }
+
+            panel.Measure(new Avalonia.Size(room, 400));
+            panel.Arrange(new Avalonia.Rect(0, 0, room, 400));
+            var shown = panel.Children.Where(child => child.IsVisible).ToList();
+            return (shown.Count, shown.Min(child => child.Bounds.Width), panel.ColumnWidth);
+        }
+
+        var firstLabelPage = LayLabels(1303, 9, 0);
+        var lastPage = LayLabels(1303, 9, 8);
         Check("pg1/panel: the last page holds what is left (column 9 alone) at the same width as the others",
-            lastPage.Shown == 1 && Math.Abs(lastPage.MinWidth - TaskColumnPaging.ColumnWidth(1303, 4, Gap)) < 0.01);
+            firstLabelPage.Shown == 4 && lastPage.Shown == 1 && Math.Abs(lastPage.Width - firstLabelPage.Width) < 0.01
+            && Math.Abs(lastPage.Width - TaskColumnPaging.ColumnWidth(1303, 4, Gap)) < 0.01 && Math.Abs(lastPage.FullWidth - lastPage.Width) < 0.01
+            && PgRead("Views/ShelfView.axaml").Contains("MaxPerPage=\"{Binding ColumnsPerPageLimit}\"", StringComparison.Ordinal),
+            $"{firstLabelPage} / {lastPage}");
         var viewport = new AccountabiliBuddy.App.Controls.TaskColumnsPanel { MinColumnWidth = Min, Spacing = Gap, ViewportWidth = 500 };
         for (int i = 0; i < 5; i++)
         {
@@ -238,18 +261,35 @@ internal static class ShelfColumnsPageChecks
             shelfCode.Contains("AddHandler(KeyDownEvent, OnTabKeyDown, RoutingStrategies.Tunnel);", StringComparison.Ordinal)
             && shelfCode.Contains("focus.FindNextElement(forward ? NavigationDirection.Next : NavigationDirection.Previous)", StringComparison.Ordinal)
             && shelfCode.Contains("string? key = (delta > 0 ? _subscribed.Pager.KeysOnPage.FirstOrDefault() : _subscribed.Pager.KeysOnPage.LastOrDefault());", StringComparison.Ordinal)
-            && shelfCode.Contains("view?.HeaderButton.Focus(NavigationMethod.Directional);", StringComparison.Ordinal));
+            && shelfCode.Contains("if (TurnPage(forward ? 1 : -1, keepKeyboard: true))", StringComparison.Ordinal)
+            // 4c: the keyboard lands on the column's own header (a label column's in Group by Labels) once the new page is laid out.
+            && shelfCode.Contains("FocusColumnLater(key);", StringComparison.Ordinal) && shelfCode.Contains("view?.FocusHeader();", StringComparison.Ordinal)
+            && columnCode.Contains("Button header = DataContext is TaskSectionViewModel { IsLabelColumn: true } ? LabelHeaderButton : HeaderButton;\n        header.Focus(NavigationMethod.Directional);", StringComparison.Ordinal));
 
         // Layout and look.
         Check("pg1/xaml: the columns no longer sit in a scroller: no sideways scroll bar anywhere in the Shelf; the panel gets the page and reports the width",
             !shelfXaml.Contains("ColumnsScroller", StringComparison.Ordinal) && !shelfXaml.Contains("HorizontalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal)
             && shelfXaml.Contains("ScrollViewer.HorizontalScrollBarVisibility=\"Disabled\" ScrollViewer.VerticalScrollBarVisibility=\"Disabled\"", StringComparison.Ordinal)
             && shelfXaml.Contains("FirstIndex=\"{Binding Pager.FirstIndex}\" ColumnsPerPage=\"{Binding Pager.PerPage, Mode=OneWayToSource}\"", StringComparison.Ordinal));
+        // b0ff30e3 / 44c5d205: the columns are row 1 under Group by Labels' band row, the bar row 2; Group by Labels turns its pages from the
+        // band row's own ‹ › instead (so the bottom bar shows for the other groupings only).
+        int pageBarAt = shelfXaml.IndexOf("<StackPanel x:Name=\"PageBar\"", StringComparison.Ordinal);
+        int pageBarEnd = pageBarAt > 0 ? shelfXaml.IndexOf("</StackPanel>\n    </Grid>", pageBarAt, StringComparison.Ordinal) : -1;
+        string pageBar = pageBarAt > 0 && pageBarEnd > pageBarAt ? shelfXaml[pageBarAt..pageBarEnd] : string.Empty;
+        string shelfColumnsVm = PgRead("ViewModels/ShelfViewModel.Columns.cs");
         Check("pg1/xaml: the page bar sits under the columns, shows only when there is more than one page, with previous / next, a dot per page and a count",
-            shelfXaml.Contains("<StackPanel x:Name=\"PageBar\" Grid.Row=\"1\"", StringComparison.Ordinal) && shelfXaml.Contains("IsVisible=\"{Binding Pager.HasPages}\"", StringComparison.Ordinal)
-            && shelfXaml.Contains("Kind=\"ChevronLeft\"", StringComparison.Ordinal) && shelfXaml.Contains("Kind=\"ChevronRight\"", StringComparison.Ordinal)
-            && shelfXaml.Contains("IsVisible=\"{Binding Pager.ShowDots}\"", StringComparison.Ordinal) && shelfXaml.Contains("IsVisible=\"{Binding Pager.ShowCount}\"", StringComparison.Ordinal)
-            && shelfXaml.Contains("controls:PageTurnHover.Step=\"-1\"", StringComparison.Ordinal) && shelfXaml.Contains("controls:PageTurnHover.Step=\"1\"", StringComparison.Ordinal));
+            shelfXaml.Contains("<Grid RowDefinitions=\"Auto,*,Auto\">", StringComparison.Ordinal) && shelfXaml.Contains("<ItemsControl x:Name=\"Columns\"", StringComparison.Ordinal)
+            && shelfXaml.IndexOf("<Panel Grid.Row=\"1\">", StringComparison.Ordinal) is int columnsRow && columnsRow > 0 && columnsRow < shelfXaml.IndexOf("<ItemsControl x:Name=\"Columns\"", StringComparison.Ordinal)
+            && pageBar.StartsWith("<StackPanel x:Name=\"PageBar\" Grid.Row=\"2\"", StringComparison.Ordinal) && pageBar.Contains("IsVisible=\"{Binding ShowsBottomPager}\"", StringComparison.Ordinal)
+            && shelfColumnsVm.Contains("public bool ShowsBottomPager => !IsGroupedByLabels && Pager.HasPages;", StringComparison.Ordinal)
+            && pageBar.Contains("Kind=\"ChevronLeft\"", StringComparison.Ordinal) && pageBar.Contains("Kind=\"ChevronRight\"", StringComparison.Ordinal)
+            && pageBar.Contains("IsVisible=\"{Binding Pager.ShowDots}\"", StringComparison.Ordinal) && pageBar.Contains("IsVisible=\"{Binding Pager.ShowCount}\"", StringComparison.Ordinal)
+            && pageBar.Contains("controls:PageTurnHover.Step=\"-1\"", StringComparison.Ordinal) && pageBar.Contains("controls:PageTurnHover.Step=\"1\"", StringComparison.Ordinal)
+            // Group by Labels' own page turn: previous / next labels with the same keys and drag hold.
+            && shelfXaml.Contains("x:Name=\"PreviousLabelsButton\" Classes=\"labelPager\" Command=\"{Binding Pager.PreviousCommand}\" controls:PageTurnHover.Step=\"-1\"", StringComparison.Ordinal)
+            && shelfXaml.Contains("x:Name=\"NextLabelsButton\" Classes=\"labelPager\" Command=\"{Binding Pager.NextCommand}\" controls:PageTurnHover.Step=\"1\"", StringComparison.Ordinal)
+            && shelfXaml.Contains("<Grid x:Name=\"BandRow\" ColumnDefinitions=\"*,Auto\" ColumnSpacing=\"14\" Margin=\"0,0,0,8\" IsVisible=\"{Binding IsGroupedByLabels}\">", StringComparison.Ordinal),
+            pageBar.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Check("pg1/xaml: the bar uses theme tokens only (no literal colours)",
             !System.Text.RegularExpressions.Regex.IsMatch(shelfXaml, "#[0-9A-Fa-f]{6,8}\\b|Foreground=\"(Black|White|Gray)\"") && shelfXaml.Contains("Ab.Ink", StringComparison.Ordinal) && shelfXaml.Contains("Ab.Faint", StringComparison.Ordinal));
         string panelCode = PgRead("Controls/TaskColumnsPanel.cs");

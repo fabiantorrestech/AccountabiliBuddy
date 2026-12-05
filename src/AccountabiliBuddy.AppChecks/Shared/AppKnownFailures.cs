@@ -17,11 +17,5 @@ internal static class AppKnownFailures
             "INTENT CHANGED: the session control is a cemented slot now (owner 2026-11-27, 81bb1e5e): it always takes its whole slot, whose width depends on the window only, whatever the state shows, so there is no per-state footprint and nothing grows in a session; hard-rules › UI rule 7 still records the 2026-11-14 exception this check tests. Owner to retire or restate (e.g. \"the control takes its whole cemented slot in every state\") and update hard-rules",
         ["shell-title-bar-and-back-forward/tbfix2/session: a session start or end eases the footprint over 200 ms (ease-out); with Animations Off it changes at once and the left group fades in"] =
             "INTENT CHANGED: with the cemented slot (owner 2026-11-27, 81bb1e5e) a session start or end no longer changes the control's width, so there is no footprint to ease and the left group no longer fades in (EasedFootprint, FootprintSnapped and FadeInTitleBarStart are gone); hard-rules › UI rule 7 still describes the 200 ms ease. Owner to retire or restate, and update hard-rules",
-        ["tasks-shelf-columns-page/pg1/panel: the last page holds what is left (column 9 alone) at the same width as the others"] =
-            "STALE, not yet updated: the Shelf's columns and page turning were rebuilt (b0ff30e3 columns, 44c5d205 item 8b page turning); the expected panel, key and XAML text needs rewriting",
-        ["tasks-shelf-columns-page/pg1/keys: Tab out of the last column of a page goes to the next page's first column (Shift+Tab to the one before)"] =
-            "STALE, not yet updated: the Shelf's columns and page turning were rebuilt (b0ff30e3 columns, 44c5d205 item 8b page turning); the expected panel, key and XAML text needs rewriting",
-        ["tasks-shelf-columns-page/pg1/xaml: the page bar sits under the columns, shows only when there is more than one page, with previous / next, a dot per page and a count"] =
-            "STALE, not yet updated: the Shelf's columns and page turning were rebuilt (b0ff30e3 columns, 44c5d205 item 8b page turning); the expected panel, key and XAML text needs rewriting",
     };
 }
