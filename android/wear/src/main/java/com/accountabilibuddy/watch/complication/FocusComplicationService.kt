@@ -40,12 +40,12 @@ class FocusComplicationService : SuspendingTimelineComplicationDataSourceService
         val running = snapshot?.liveRunning(now)
         val shown = data(request.complicationType, WatchGlance.from(snapshot, now, zone), running) ?: return null
         // A session with no set end is believed only until its data is NO_END_LIMIT old (WatchSnapshot.liveRunning); the watch face's
-        // count-up would go on past that with no new snapshot, so the count-up is a timeline entry until then and the day without the
-        // session is what shows after it (the default).
+        // count-up would go on past that with no new snapshot, so the day without the session (the glance at that time) is a timeline
+        // entry from then on. The count-up stays the default, so a face that ignores timelines shows what it always did.
         val limitAt = snapshot?.dataAt?.plus(SnapshotBuilder.NO_END_LIMIT)?.takeIf { running != null && running.endsAt == null && it.isAfter(now) }
         val after = limitAt?.let { data(request.complicationType, WatchGlance.from(snapshot, it, zone), null) }
             ?: return ComplicationDataTimeline(shown, emptyList())
-        return ComplicationDataTimeline(after, listOf(TimelineEntry(TimeInterval(now, limitAt), shown)))
+        return ComplicationDataTimeline(shown, listOf(TimelineEntry(TimeInterval(limitAt, limitAt.plus(FAR_FUTURE)), after)))
     }
 
     override fun getPreviewData(type: ComplicationType): ComplicationData? =
@@ -97,4 +97,9 @@ class FocusComplicationService : SuspendingTimelineComplicationDataSourceService
 
     private fun openApp(): PendingIntent =
         PendingIntent.getActivity(this, 0, Intent(this, WatchActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private companion object {
+        // The no-session entry's end: far enough that a new snapshot always comes first, still a plain epoch-millis time.
+        val FAR_FUTURE: java.time.Duration = java.time.Duration.ofDays(3650)
+    }
 }
