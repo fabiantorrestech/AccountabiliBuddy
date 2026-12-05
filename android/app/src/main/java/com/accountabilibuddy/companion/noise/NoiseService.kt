@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
@@ -62,16 +63,20 @@ class NoiseService : Service() {
             .setOngoing(state.playing)
             .setShowWhen(false)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .addAction(action("⏮", ACTION_PREVIOUS, 1))
-            .addAction(action(if (state.playing) "Pause" else "Play", ACTION_TOGGLE, 2))
-            .addAction(action("⏭", ACTION_NEXT, 3))
+            .addAction(action(R.drawable.ic_noise_previous, "Previous", ACTION_PREVIOUS, 1))
+            .addAction(
+                if (state.playing) action(R.drawable.ic_noise_pause, "Pause", ACTION_TOGGLE, 2)
+                else action(R.drawable.ic_noise_play, "Play", ACTION_TOGGLE, 2),
+            )
+            .addAction(action(R.drawable.ic_noise_next, "Next", ACTION_NEXT, 3))
         val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
         noise.sessionToken()?.let { style.setMediaSession(it) }
         return builder.setStyle(style).build()
     }
 
-    private fun action(label: String, action: String, request: Int): Notification.Action =
-        Notification.Action.Builder(null, label, PendingIntent.getService(this, request, Intent(this, NoiseService::class.java).setAction(action),
+    // The icons are vector drawables: Android 8-12 draws an action with no icon blank, and a glyph in the title is not one.
+    private fun action(icon: Int, label: String, action: String, request: Int): Notification.Action =
+        Notification.Action.Builder(Icon.createWithResource(this, icon), label, PendingIntent.getService(this, request, Intent(this, NoiseService::class.java).setAction(action),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
 
     private fun type(): Int =

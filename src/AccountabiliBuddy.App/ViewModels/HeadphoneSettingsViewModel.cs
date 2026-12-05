@@ -159,6 +159,12 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         Bluetooth = _service.Current.Bluetooth;
         AnnounceName = _service.Current.AnnounceName;
         LoadSchedule(_service.Current);
+        // A pending name was already saved into the old mode (ModeSettings.Switching); a commit now would write into the new one.
+        foreach (HeadphoneChoiceViewModel device in Devices)
+        {
+            device.CancelPendingSave();
+        }
+
         Devices.Clear();
         ShowChosen(_service.Current.Devices);
         _loading = false;
@@ -167,6 +173,9 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
             _ = RefreshDevicesAsync();
         }
     }
+
+    /// <summary>Saves every row's name typed in the last half second now (the mode is about to switch).</summary>
+    public void CommitPending() => CommitNicknames();
 
     // A name typed in the last half second is saved before its box goes (the debounce would commit to a detached object).
     private void CommitNicknames()

@@ -43,10 +43,21 @@ object SetupFeatures {
     const val PHONE_SESSIONS = "session.onPhone"
     const val EINK_THEME = "appearance.eink"
     const val HEADPHONE_NAME = "headphones.sayName"
+    const val ESSENTIALS_OVERLAY = "essentials.overlay"
     private const val PREFS = "setupFeatures"
     private const val VERSIONS = "versions"
 
     val all = listOf(
+        SetupFeature(
+            ESSENTIALS_OVERLAY, "0.1.87", "Essentials keeps coming back after Home or a swipe away: allow \"Display over other apps\" for it",
+            // Only while Essentials is used during sessions and the built-in screen is the lock (with LockMyPhone-Extended it never
+            // shows); set up once seen in the assistant, or the permission is on.
+            relevant = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                app.essentials.onUnlockInSession && !app.lockScreen.usesLockMyPhone()
+            },
+            setUp = { done(it, ESSENTIALS_OVERLAY) || com.accountabilibuddy.companion.nudge.Takeover.canShow(it) },
+        ),
         SetupFeature(
             EINK_THEME, "0.1.83", "E-Ink theme: high contrast for e-ink screens, with Animations Off and Step scrolling in one tap",
             relevant = { true },

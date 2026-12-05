@@ -127,7 +127,11 @@ fun GuardsPage(
             )
             GuardsView.Essentials -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val context = LocalContext.current
-                NeedsLine(listOf(Need("Usage access", remember { PhoneUsageReader(context).hasAccess() }, onAllowUsage)), forWhat = "Essentials")
+                // Read again whenever the app comes back to the front (after the user allowed either one in Android's settings).
+                val resumes = rememberResumeCount()
+                val usageAccess = remember(resumes) { PhoneUsageReader(context).hasAccess() }
+                val overlayNeed = remember(resumes) { overlayNeedForBuiltInScreen(context) }
+                NeedsLine(listOfNotNull(Need("Usage access", usageAccess, onAllowUsage), overlayNeed), forWhat = "Essentials")
                 EssentialsSection(scrollToLock = toLock)
             }
             GuardsView.CurboxSetup -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -198,7 +202,7 @@ private fun GuardsList(
             })
             pcName == null -> {
                 add(PageRow(SettingsAnchors.PROFILES) {
-                    Note("${state.importedFrom ?: "From the PC"}; imported ${state.importedAt ?: ""}. Edit profiles on the PC and import again.")
+                    Note("${state.importedFrom ?: "From the PC"}; imported ${state.importedAt?.let { clock.storedStamp(it) } ?: ""}. Edit profiles on the PC and import again.")
                 })
                 profiles.forEach { profile -> add(PageRow("profile-${profile.id}") { ProfileCard(profile) }) }
             }
@@ -213,7 +217,7 @@ private fun GuardsList(
                     ProfileDeviceRow(
                         title = pcName,
                         icon = Icons.Outlined.Computer,
-                        detail = "${profiles.size} profile${if (profiles.size == 1) "" else "s"} · $running · synced ${state.importedAt ?: "not yet"}",
+                        detail = "${profiles.size} profile${if (profiles.size == 1) "" else "s"} · $running · synced ${state.importedAt?.let { clock.storedStamp(it) } ?: "not yet"}",
                         expanded = pcExpanded,
                         onToggle = { pcExpanded = !pcExpanded },
                     )

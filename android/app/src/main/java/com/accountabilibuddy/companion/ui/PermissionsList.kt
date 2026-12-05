@@ -14,6 +14,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -74,7 +78,7 @@ fun PermissionsList(health: HealthStatus, onConnectHealth: () -> Unit, onAllowUs
                 PhoneUsageReader(context).hasAccess(), onAllowUsage,
             ),
             PermissionRow(
-                "Display over other apps", "Used by the work card: the full-screen nudge when you unlock during work time with no session.",
+                "Display over other apps", "Lets the app bring up its full-screen screens from the background: Essentials (and coming back after Home), the bedtime screen, Phone down and the work card.",
                 Takeover.canShow(context),
             ) {
                 open(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
@@ -101,7 +105,12 @@ fun PermissionsList(health: HealthStatus, onConnectHealth: () -> Unit, onAllowUs
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { stateDescription = if (row.granted) "Allowed" else "Not allowed" },
             ) {
-                Text(if (row.granted) "✓" else "○", modifier = Modifier.clearAndSetSemantics { }, color = if (row.granted) Ab.colors.met else Ab.colors.waiting, style = Ab.type.body, fontWeight = FontWeight.Bold)
+                Icon(
+                    if (row.granted) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (row.granted) Ab.colors.met else Ab.colors.waiting,
+                    modifier = Modifier.size(20.dp),
+                )
                 Column(Modifier.weight(1f)) {
                     Text(row.title, style = Ab.type.body, fontWeight = FontWeight.Medium, color = Ab.colors.ink)
                     Note(row.why)

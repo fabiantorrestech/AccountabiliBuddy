@@ -21,6 +21,8 @@ public partial class LabelPicker : UserControl
     /// <summary>Whether the "No label" button shows (on by default).</summary>
     public static readonly StyledProperty<bool> ShowsNoLabelProperty = AvaloniaProperty.Register<LabelPicker, bool>(nameof(ShowsNoLabel), true);
 
+    private const string MotionClass = "lpMotion";
+
     public LabelPicker()
     {
         InitializeComponent();
@@ -28,6 +30,24 @@ public partial class LabelPicker : UserControl
         RailList.AddHandler(KeyDownEvent, OnRailKeyDown, RoutingStrategies.Bubble);
         LabelList.AddHandler(KeyDownEvent, OnLabelsKeyDown, RoutingStrategies.Bubble);
     }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ApplyMotion();
+        Services.Motion.SpeedChanged += OnMotionChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Services.Motion.SpeedChanged -= OnMotionChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnMotionChanged(object? sender, EventArgs e) => ApplyMotion();
+
+    // The labels' colour ease runs only while Animations is on (Off shows the change at once).
+    private void ApplyMotion() => Classes.Set(MotionClass, Services.Motion.Current is not { IsOn: false });
 
     public object? Header
     {

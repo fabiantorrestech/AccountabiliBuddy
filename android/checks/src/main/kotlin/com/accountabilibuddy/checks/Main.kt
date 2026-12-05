@@ -213,6 +213,8 @@ private val selfChecks: List<Pair<String, (CheckReport) -> Unit>> = listOf(
     "base64-codec" to Base64CodecSelfCheck::run,
     // lmp-lock (ADR 73-75): the hold, looser-change wait, capability memory, redirect and signing rules of the phone lock.
     "lmp-lock" to ::lmpLockSelfCheck,
+    // A5: the Essentials return watch's decision (cheap gates first, LockMyPhone-Extended stops it, the no-Usage attempts).
+    "essentials-return" to ::essentialsReturnSelfCheck,
     // ADR 92: a phone's noise player and its play/pause commands in its file, and who gets play/pause.
     "noise-remote" to Nr92SelfCheck::run,
     "goals-store" to GoalListRulesCheck::run,

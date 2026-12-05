@@ -180,6 +180,12 @@ public static class DayPlanValidator
     private static string Describe(PlanPart part, IReadOnlyList<DayCategory> categories)
     {
         string name = part.Label ?? categories.FirstOrDefault(category => category.Id == part.CategoryId)?.Name ?? "A part";
-        return $"{name} {part.Start:HH\\:mm}–{part.End:HH\\:mm}";
+        return $"{name} {Clock(part.Start)}–{Clock(part.End)}";
+    }
+
+    /// <summary>12-hour clock text for a problem message ("2:00 PM"), the same on every culture and as the phone's DayPlanValidator.kt.</summary>
+    private static string Clock(TimeOnly time)
+    {
+        return time.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
     }
 }

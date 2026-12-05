@@ -2666,6 +2666,7 @@ public partial class App : Application
         mainViewModel.Settings.GuidancePage = _guidanceViewModel;
         // ADR 69: Settings shows the active mode's per-mode values, and hides AccountabiliBuddy-only rows in ProductaBuddy.
         mainViewModel.Settings.IsCompanionNow = () => _guidance!.IsCompanion;
+        modeSettings.Switching += (_, _) => mainViewModel.Settings.Headphones?.CommitPending();
         modeSettings.Reload += (_, _) => mainViewModel.Settings.ReloadForMode();
         mainViewModel.Settings.ReloadForMode();
         if (_modeSettings is not null)

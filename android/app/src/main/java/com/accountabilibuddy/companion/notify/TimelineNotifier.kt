@@ -148,8 +148,11 @@ object TimelineNotifier {
     }
 
     /** The live countdown (a session's time left, a part's start) in the views' chronometer; false when nothing counts down. */
-    // The noise player's play/pause: "▶" or "⏸" and what a tap does; null while no sound folder is chosen.
-    private fun noiseButton(context: Context): Pair<String, android.app.PendingIntent>? {
+    /** The noise player's play/pause button: whether it plays now, the sound's name and what a tap does. */
+    private class NoiseButton(val playing: Boolean, val title: String?, val toggle: PendingIntent)
+
+    // The noise player's play/pause (an icon, with a spoken description); null while no sound folder is chosen.
+    private fun noiseButton(context: Context): NoiseButton? {
         val player = (context.applicationContext as? com.accountabilibuddy.companion.CompanionApp)?.noise ?: return null
         if (player.settings.value.folderUri == null) {
             return null
@@ -161,19 +164,22 @@ object TimelineNotifier {
                 .setAction(com.accountabilibuddy.companion.noise.NoiseService.ACTION_TOGGLE),
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return (if (player.state.value.playing) "⏸\uFE0E" else "▶\uFE0E") to toggle
+        return NoiseButton(player.state.value.playing, player.state.value.title, toggle)
     }
 
-    private fun showNoise(views: RemoteViews, noise: Pair<String, android.app.PendingIntent>?, color: Int) {
+    private fun showNoise(views: RemoteViews, noise: NoiseButton?, color: Int) {
         if (noise == null) {
             views.setViewVisibility(R.id.timeline_noise, View.GONE)
             return
         }
 
         views.setViewVisibility(R.id.timeline_noise, View.VISIBLE)
-        views.setTextViewText(R.id.timeline_noise, noise.first)
-        views.setTextColor(R.id.timeline_noise, color)
-        views.setOnClickPendingIntent(R.id.timeline_noise, noise.second)
+        views.setImageViewResource(R.id.timeline_noise, if (noise.playing) R.drawable.ic_noise_pause else R.drawable.ic_noise_play)
+        views.setInt(R.id.timeline_noise, "setColorFilter", color)
+        // The icon says nothing to TalkBack: name what a tap does, and the sound when it's known.
+        val what = if (noise.playing) "Pause noise" else "Play noise"
+        views.setContentDescription(R.id.timeline_noise, noise.title?.let { "$what, $it" } ?: what)
+        views.setOnClickPendingIntent(R.id.timeline_noise, noise.toggle)
     }
 
     /** Opens the app with the "End lunch?" question (it asks, nothing is changed by the tap itself). */

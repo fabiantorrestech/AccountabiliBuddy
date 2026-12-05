@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
@@ -26,12 +27,16 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.MainActivity
+import com.accountabilibuddy.companion.R
 import com.accountabilibuddy.companion.engine.ClockFormat
 import com.accountabilibuddy.companion.engine.DayBarBuilder
 import com.accountabilibuddy.companion.notify.TimelineNotifier
@@ -81,21 +86,40 @@ class TimelineWidget : GlanceAppWidget() {
                 // The noise player's play/pause (Settings → Noise player → Play/pause on the widget).
                 if (showsNoise) {
                     Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val style = TextStyle(color = ColorProvider(Color(0xFF5EEAD4)), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        val accent = ColorProvider(Color(0xFF5EEAD4))
+                        val style = TextStyle(color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         if (noiseSettings.widgetButton) {
-                            Text(
-                                text = "${if (noiseState.playing) "\u23F8\uFE0E" else "\u25B6\uFE0E"}  ${noiseState.title ?: "Noise"}",
-                                maxLines = 1,
-                                style = style,
-                                modifier = GlanceModifier.defaultWeight().clickable(actionStartService(toggleNoise, isForegroundService = true)),
-                            )
+                            // The spoken text replaces what's drawn, so it names the sound as well as what a tap does.
+                            val toggleText = "${if (noiseState.playing) "Pause" else "Play"} noise, ${noiseState.title ?: "Noise"}"
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = GlanceModifier.defaultWeight()
+                                    .semantics { contentDescription = toggleText }
+                                    .clickable(actionStartService(toggleNoise, isForegroundService = true)),
+                            ) {
+                                Image(
+                                    provider = ImageProvider(if (noiseState.playing) R.drawable.ic_noise_pause else R.drawable.ic_noise_play),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(accent),
+                                    modifier = GlanceModifier.size(20.dp),
+                                )
+                                Text(text = "  ${noiseState.title ?: "Noise"}", maxLines = 1, style = style)
+                            }
                         } else {
                             Text(text = noiseState.title ?: "Noise", maxLines = 1, style = style, modifier = GlanceModifier.defaultWeight())
                         }
                         if (noiseSettings.widgetVolume) {
-                            Text("  \u2212  ", style = style, modifier = GlanceModifier.clickable(actionSendBroadcast(volume(context, NoiseVolumeReceiver.ACTION_DOWN))))
+                            Text(
+                                "  \u2212  ", style = style,
+                                modifier = GlanceModifier.semantics { contentDescription = "Lower noise volume" }
+                                    .clickable(actionSendBroadcast(volume(context, NoiseVolumeReceiver.ACTION_DOWN))),
+                            )
                             Text("${noiseSettings.volume}%", style = TextStyle(color = ColorProvider(Color(0xCCFFFFFF)), fontSize = 12.sp))
-                            Text("  +  ", style = style, modifier = GlanceModifier.clickable(actionSendBroadcast(volume(context, NoiseVolumeReceiver.ACTION_UP))))
+                            Text(
+                                "  +  ", style = style,
+                                modifier = GlanceModifier.semantics { contentDescription = "Raise noise volume" }
+                                    .clickable(actionSendBroadcast(volume(context, NoiseVolumeReceiver.ACTION_UP))),
+                            )
                         }
                     }
                 }

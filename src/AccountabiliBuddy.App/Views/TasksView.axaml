@@ -212,7 +212,7 @@
         </Style>
         <!-- Tasks redesign 8b.20-8b.23: while a stack is dragged the pill is a lit target (dashed AccentRing, Accent 5%), under the stack an
              Accent edge with a 1 px line inside it (the 2 px solid stroke) and Accent 16%; its line reads what a drop does, in Ink. -->
-        <Style Selector="Border.todayStrip">
+        <Style Selector=":is(Window).motionOn Border.todayStrip">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.15" />
@@ -315,6 +315,8 @@
                     </Border>
                 </ControlTemplate>
             </Setter>
+        </Style>
+        <Style Selector=":is(Window).motionOn RadioButton.groupChoice">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.2" />
@@ -381,6 +383,8 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
             <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.chipFace">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.28" Easing="SineEaseInOut" />
@@ -402,6 +406,8 @@
         <Style Selector="TextBlock.chipText">
             <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector=":is(Window).motionOn TextBlock.chipText">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Foreground" Duration="0:0:0.28" Easing="SineEaseInOut" />
@@ -413,6 +419,8 @@
             <Setter Property="Height" Value="8" />
             <Setter Property="Opacity" Value="0.5" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Ellipse.chipDot">
             <Setter Property="Transitions">
                 <Transitions>
                     <DoubleTransition Property="Opacity" Duration="0:0:0.28" Easing="SineEaseInOut" />
@@ -460,6 +468,8 @@
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector=":is(Window).motionOn Border.zoneFill">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.15" />

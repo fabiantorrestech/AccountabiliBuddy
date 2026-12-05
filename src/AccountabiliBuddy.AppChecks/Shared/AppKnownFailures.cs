@@ -11,8 +11,6 @@ internal static class AppKnownFailures
     {
         ["labels-device-only-screens/lb1b/pc: group by tag: no column for a hidden tag; a task with only hidden tags is under No tag"] =
             "STALE, not yet updated: the PC has no Group by Tag any more (Group by Bins, Labels, None since 46481841, Tasks redesign 4c); the check needs a rewrite for what hidden tags do now",
-        ["labels-device-only-screens/lb1bfix/pc: scan: App code reads the raw label list only through the visible API or the allow-list"] =
-            "UNTRIAGED (needs a look, it guards what a hidden device-only label can show): four reads of the raw label list are new since the scan's allow-list was written (SessionTasksService.TaskStore.cs:39 and :70, NotebookViewModel.Search.cs:166, LabelGroupSetupService.cs:107); they look like id lookups or later filtered, not leaks",
         ["shell-styles-and-page-menus/r1b/icons: the sliders (tune) icon means Options only (ADR 32): the page header and the Stats Options button"] =
             "NEEDS AN OWNER DECISION: ADR 32 says the sliders (tune) icon means Options only; the Tasks redesign also uses it in TasksView.axaml (556a8582) and NotebookView.axaml (24d97931)",
         ["shell-title-bar-and-back-forward/tbfix/buttons: back / forward are the first thing in the title bar's left group, before the app name, then one 1 px line (none to their left)"] =

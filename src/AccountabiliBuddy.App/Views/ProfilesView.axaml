@@ -53,7 +53,7 @@
                                 Padding="14,12" CornerRadius="0" IsHitTestVisible="{Binding HasLinkedDevices}" IsTabStop="{Binding HasLinkedDevices}" AutomationProperties.Name="This PC's profiles">
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                                 <mi:MaterialIcon Kind="Laptop" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Top" Margin="0,2,0,0" />
-                                <TextBlock Grid.Column="2" Classes="sHint" Text="{Binding ThisDeviceArrow}" IsVisible="{Binding HasLinkedDevices}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                <mi:MaterialIcon Grid.Column="2" Kind="{Binding ThisDeviceArrow}" Width="14" Height="14" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding HasLinkedDevices}" VerticalAlignment="Top" Margin="0,2,0,0" />
                                 <StackPanel Grid.Column="1" Spacing="2">
                                     <TextBlock Classes="sTitle" Text="{Binding ThisDeviceTitle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -91,7 +91,7 @@
                                                     <TextBlock Classes="sTitle" Text="{Binding Name}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                                     <TextBlock Classes="sHint" Text="{Binding Detail}" />
                                                 </StackPanel>
-                                                <TextBlock Grid.Column="2" Classes="sHint" Text="{Binding Arrow}" VerticalAlignment="Center" />
+                                                <mi:MaterialIcon Grid.Column="2" Kind="{Binding Arrow}" Width="14" Height="14" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
                                             </Grid>
                                         </Button>
                                         <ItemsControl ItemsSource="{Binding ProfileNames}" IsVisible="{Binding IsExpanded}" Margin="42,0,14,10">

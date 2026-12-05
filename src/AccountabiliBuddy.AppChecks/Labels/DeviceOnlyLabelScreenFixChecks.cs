@@ -410,6 +410,14 @@ internal static class DeviceOnlyLabelScreenFixChecks
             ("ViewModels/ConflictDialogViewModel.cs", "conflict dialog compares the full records"),
             ("App.axaml.cs", "composition root: sync wiring (every label travels) and the 'Uses a label from' notes, each tests LabelShown"),
         };
+        // Line-level entries: one raw read in a file that is otherwise checked. The line must contain the text (so a new raw read next to it is still caught).
+        var allowedLines = new (string File, string LineText, string Reason)[]
+        {
+            ("Services/SessionTasksService.TaskStore.cs", "IReadOnlyList<TaskLabel> labels = store.Lists.Labels", "the picker's list: filtered by LabelShown on the lines below"),
+            ("Services/SessionTasksService.TaskStore.cs", "store.Lists.Labels.Select(item => item.Label).FirstOrDefault(item => item.Id == labelId", "an id-to-group lookup in LabelGroupOfCategory (no callers); returns a group icon, never a label name"),
+            ("ViewModels/NotebookViewModel.Search.cs", "store.Lists.Labels.Any(item => item.Label.IsLive && item.Label.Id == id)", "only checks that the id exists; TaskSearch.Matcher then hides labels this device does not show"),
+            ("Services/Tasks/LabelGroupSetupService.cs", "_store.Lists.Labels.Select(entry => entry.Label).ToList()", "name-clash check before a rename: needs the full list, like TaskLabelService (a hidden name is never duplicated)"),
+        };
         var raw = new System.Text.RegularExpressions.Regex(@"Lists\.Labels|_lists\.Labels|TaskFacadeLists\.(Draft|Later|Parked|AutoSaved)\(");
         var leaks = new List<string>();
         foreach (string file in Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories))
@@ -424,6 +432,11 @@ internal static class DeviceOnlyLabelScreenFixChecks
             for (int i = 0; i < lines.Length; i++)
             {
                 if (!raw.IsMatch(lines[i]))
+                {
+                    continue;
+                }
+
+                if (allowedLines.Any(entry => entry.File == relative && lines[i].Contains(entry.LineText, StringComparison.Ordinal)))
                 {
                     continue;
                 }

@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Material.Icons;
 
 namespace AccountabiliBuddy.App.ViewModels;
 
@@ -33,7 +34,7 @@ public sealed partial class DeviceProfilesRowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(Arrow))]
     public partial bool IsExpanded { get; set; }
 
-    public string Arrow => IsExpanded ? "▾" : "▸";
+    public MaterialIconKind Arrow => IsExpanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
 
     [RelayCommand]
     private void Toggle()
