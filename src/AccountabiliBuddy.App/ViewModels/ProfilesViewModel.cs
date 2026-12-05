@@ -7,6 +7,7 @@ using AccountabiliBuddy.Core.Storage;
 using AccountabiliBuddy.Core.Sync;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Material.Icons;
 
 namespace AccountabiliBuddy.App.ViewModels;
 
@@ -92,7 +93,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ThisDeviceArrow), nameof(ShowsProfileList))]
     public partial bool IsThisDeviceExpanded { get; set; } = true;
 
-    public string ThisDeviceArrow => IsThisDeviceExpanded ? "▾" : "▸";
+    public MaterialIconKind ThisDeviceArrow => IsThisDeviceExpanded ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
 
     /// <summary>The editable list shows when not grouped, or while this PC's group is open.</summary>
     public bool ShowsProfileList => !HasLinkedDevices || IsThisDeviceExpanded;
