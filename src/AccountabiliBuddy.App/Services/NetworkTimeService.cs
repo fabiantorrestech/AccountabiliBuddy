@@ -70,8 +70,10 @@ public sealed class NetworkTimeService : IDisposable
         {
             offset = Task.Run(() => _network.QueryNetworkTimeOffsetAsync(_clock.GetUtcNow, cancel.Token)).GetAwaiter().GetResult();
         }
-        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Sockets.SocketException)
+        catch (Exception)
         {
+            // Any failure (cancelled, offline, a bad answer at the moment of cancelling) leaves the trusted clock as it is; this runs at
+            // launch, so nothing may escape.
             return;
         }
 
