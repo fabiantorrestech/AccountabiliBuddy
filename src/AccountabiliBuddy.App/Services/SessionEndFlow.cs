@@ -2,6 +2,7 @@ using AccountabiliBuddy.App.ViewModels;
 using AccountabiliBuddy.App.Views;
 using AccountabiliBuddy.Core.Domain;
 using Avalonia.Controls;
+using Avalonia.Threading;
 
 namespace AccountabiliBuddy.App.Services;
 
@@ -66,11 +67,35 @@ public sealed class SessionEndFlow
         using var viewModel = new EndSessionDialogViewModel(_sessions.BypassSettings, _sessions.TimeProvider, note);
         var dialog = new EndSessionDialog { DataContext = viewModel };
 
-        bool confirmed = owner is { IsVisible: true }
-            ? await dialog.ShowDialog<bool>(owner)
-            : await ShowWithoutOwnerAsync(dialog);
+        // The dialog's wait counts for the session and phase it was opened in only: when that session ends or another phase or session
+        // takes over (the tray's dialog has no owner and can outlive its session), the dialog closes unconfirmed.
+        SessionKey openedFor = SessionKey.Of(_sessions.State);
+        bool stale = false;
+        void OnStateChanged(object? sender, SessionState state)
+        {
+            if (stale || (state.IsActive && SessionKey.Of(state) == openedFor))
+            {
+                return;
+            }
 
-        if (!confirmed || !_sessions.State.IsActive)
+            stale = true;
+            Dispatcher.UIThread.Post(() => dialog.Close(false));
+        }
+
+        bool confirmed;
+        _sessions.StateChanged += OnStateChanged;
+        try
+        {
+            confirmed = owner is { IsVisible: true }
+                ? await dialog.ShowDialog<bool>(owner)
+                : await ShowWithoutOwnerAsync(dialog);
+        }
+        finally
+        {
+            _sessions.StateChanged -= OnStateChanged;
+        }
+
+        if (!confirmed || stale || !_sessions.State.IsActive || SessionKey.Of(_sessions.State) != openedFor)
         {
             return !_sessions.State.IsActive;
         }
@@ -92,6 +117,14 @@ public sealed class SessionEndFlow
     private Task MarkIfAsked(bool toQueued)
     {
         return toQueued ? MarkRestUnfinished!() : Task.CompletedTask;
+    }
+
+    // The session and phase a dialog was opened in, told like the phone's end-early offer (SyncEndEarlyOffers): a return from stepping
+    // away moves the phase's start, so mode, phase, profile and cycle count tell it; planning leads into the same focus phase.
+    private sealed record SessionKey(SessionMode? Mode, SessionPhase Phase, Guid? ProfileId, int CompletedFocusCycles)
+    {
+        public static SessionKey Of(SessionState state) =>
+            new(state.Mode, state.IsPlanning ? SessionPhase.Focus : state.Phase, state.ProfileId, state.CompletedFocusCycles);
     }
 
     private static Task<bool> ShowWithoutOwnerAsync(EndSessionDialog dialog)
