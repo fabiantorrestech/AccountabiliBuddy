@@ -261,14 +261,17 @@ fun AddTaskSheet(
         }
 
         // What is being typed after "@" or "#": the labels and tags that match, to pick with a tap.
-        val word = text.text.take(text.selection.end.coerceIn(0, text.text.length)).takeLastWhile { !it.isWhitespace() }
-        val wordStart = text.selection.end.coerceIn(0, text.text.length) - word.length
+        val caret = text.selection.end.coerceIn(0, text.text.length)
+        val word = text.text.take(caret).takeLastWhile { !it.isWhitespace() }
+        val wordStart = caret - word.length
+        val labelToken = TaskTitleHelp.labelToken(text.text.take(caret), labels)
         val offered: List<Pair<String, () -> Unit>> = when {
-            word.startsWith("@") -> labels.filter { it.name.startsWith(word.drop(1), ignoreCase = true) && !it.id.equals(typedLabel, ignoreCase = true) }
-                .sortedBy { it.id in deviceLabelIds }.take(6).map { match ->
+            labelToken != null -> labels.filter { labelToken.matches(it.name) && !it.id.equals(typedLabel, ignoreCase = true) }
+                // Shared labels before this phone's own; then (the sort is stable) the ones that start with the query before those that hold it.
+                .sortedBy { it.id in deviceLabelIds }.sortedBy { !it.name.startsWith(labelToken.query, ignoreCase = true) }.take(6).map { match ->
                 (if (match.id in deviceLabelIds) match.name + " · this device" else match.name) to {
                     // The typed "@…" goes and the label is picked (so a name with a space works too).
-                    setText((text.text.removeRange(wordStart, wordStart + word.length)).trimEnd().let { if (it.isEmpty()) it else "$it " })
+                    setText(text.text.removeRange(labelToken.start, caret).trimEnd().let { if (it.isEmpty()) it else "$it " })
                     pickedLabel = match.id
                 }
             }
