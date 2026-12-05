@@ -185,9 +185,17 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
                 )
             }
             TaskKind.ComeBack -> {
-                val item = lists.parked.value.firstOrNull { it.id == ref.id && it.deletedAt == null } ?: return
-                source = TodayHandoff.Source.ComeBack(item.id)
-                app.pcRemote.addTask(pc.pcId, item.text, category = item.category, categoryColor = item.categoryColor, taskId = taskId)
+                val item = lists.parked.value.firstOrNull { it.id == ref.id && it.deletedAt == null }
+                // A To sort task still in Auto-saved (ADR 72) isn't among the come-backs: it goes the same way and leaves Auto-saved once
+                // the PC took it ([TodayHandoff.answered]).
+                val saved = if (item == null) lists.autoSaved.value.firstOrNull { it.id == ref.id && it.deletedAt == null } else null
+                if (item == null && saved == null) {
+                    say("This task isn't on the list any more.", null)
+                    return
+                }
+                source = TodayHandoff.Source.ComeBack(ref.id)
+                if (item != null) app.pcRemote.addTask(pc.pcId, item.text, category = item.category, categoryColor = item.categoryColor, taskId = taskId)
+                else app.pcRemote.addTask(pc.pcId, saved!!.title, category = saved.category, categoryColor = saved.categoryColor, taskId = taskId)
             }
         }
         if (problem != null) {

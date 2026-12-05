@@ -68,7 +68,11 @@ class TodayHandoff(context: Context, private val lists: SharedListsStore, privat
         if (result?.ok != true) return
         val parked = result.status == SyncActionResult.STATUS_PARKED || result.message != null
         when (val source = entry.source) {
-            is Source.ComeBack -> lists.tickParked(source.id)
+            is Source.ComeBack -> {
+                lists.tickParked(source.id)
+                // A To sort task from Auto-saved was sent as a come-back: it leaves Auto-saved, as a move out of it does.
+                if (lists.autoSaved.value.any { it.id == source.id }) lists.deleteAutoSaved(source.id)
+            }
             is Source.Later -> {
                 val held = lists.later.value.firstOrNull { it.id == source.id } ?: return
                 // By what it says, not its stamp (R7.2 review): with the task list the source, a merge or a number moves the stamp too.
