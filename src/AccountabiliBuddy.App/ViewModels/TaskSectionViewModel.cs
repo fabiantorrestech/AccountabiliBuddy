@@ -190,7 +190,10 @@ public sealed partial class TaskSectionViewModel : ObservableObject
 
     public string StarText => StarCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>The column header's accessible name: "Next, 4 tasks, 1 highlighted · Ctrl+Alt+← or Ctrl+Alt+→ moves the column".</summary>
+    /// <summary>
+    /// A label column's header accessible name (Group by Labels): its title, task count and highlighted count, e.g. "Errands, 4 tasks,
+    /// 1 highlighted". It names no keys; Ctrl+Alt+← / Ctrl+Alt+→ are in the header's tooltip (<see cref="HeaderTip"/>).
+    /// </summary>
     public string ColumnName
     {
         get
