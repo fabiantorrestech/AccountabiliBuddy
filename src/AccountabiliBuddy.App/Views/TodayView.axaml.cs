@@ -80,6 +80,12 @@ public partial class TodayView : UserControl, Controls.IHasPageHeader
         if (change.Property == IsVisibleProperty && _tasksPage is not null)
         {
             _tasksPage.IsTodayOnScreen = IsVisible && VisualRoot is not null;
+
+            // As on Tasks: leaving the page clears the selection, so the keys (Del, H, F2) never act on Today rows another page hides.
+            if (!IsVisible)
+            {
+                _tasksPage.ClearSelection();
+            }
         }
     }
 
