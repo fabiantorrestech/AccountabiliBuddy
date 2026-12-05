@@ -150,7 +150,9 @@ class PhoneModeSettings(private val app: CompanionApp) {
             if (settings.bluetooth) add(if (settings.devices.isEmpty()) "Bluetooth (none chosen)" else "${settings.devices.size} Bluetooth")
         }
         if (parts.isEmpty()) return "Off"
-        return parts.joinToString(", ").replaceFirstChar { it.uppercase() } + if (settings.onlyAtTimes) ", only at certain times" else ""
+        return parts.joinToString(", ").replaceFirstChar { it.uppercase() } +
+            (if (settings.onlyAtTimes) ", only at certain times" else "") +
+            if (settings.announceName) ", says the name first" else ""
     }
 
     private fun encode(settings: HeadphoneSettings): String = buildJsonObject {
@@ -164,6 +166,8 @@ class PhoneModeSettings(private val app: CompanionApp) {
         put("days", JsonArray(settings.days.sorted().map { JsonPrimitive(it) }))
         put("startMinute", settings.startMinute)
         put("endMinute", settings.endMinute)
+        put("announceName", settings.announceName)
+        put("nicknames", buildJsonObject { settings.nicknames.toSortedMap().forEach { (address, nickname) -> put(address, nickname) } })
     }.toString()
 
     private fun decode(text: String): HeadphoneSettings? = runCatching {
@@ -182,6 +186,9 @@ class PhoneModeSettings(private val app: CompanionApp) {
             days = json["days"]!!.jsonArray.map { it.jsonPrimitive.int }.toSet(),
             startMinute = json["startMinute"]!!.jsonPrimitive.int,
             endMinute = json["endMinute"]!!.jsonPrimitive.int,
+            // Absent in a copy kept before item 40: off, no nicknames.
+            announceName = json["announceName"]?.jsonPrimitive?.boolean ?: false,
+            nicknames = json["nicknames"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty(),
         )
     }.getOrNull()
 

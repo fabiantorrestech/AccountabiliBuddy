@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,9 +26,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.model.CategoryBehavior
+import com.accountabilibuddy.companion.noise.HeadphoneAnnouncer
 import com.accountabilibuddy.companion.noise.HeadphoneSchedule
 import com.accountabilibuddy.companion.noise.HeadphoneSettings
 import com.accountabilibuddy.companion.noise.HeadphoneWatcher
@@ -35,6 +38,7 @@ import com.accountabilibuddy.companion.ui.kit.AbChip
 import com.accountabilibuddy.companion.ui.kit.AbCheckRow
 import com.accountabilibuddy.companion.ui.kit.AbInfoBanner
 import com.accountabilibuddy.companion.ui.kit.AbTextButton
+import com.accountabilibuddy.companion.ui.kit.AbTextField
 import com.accountabilibuddy.companion.ui.kit.AbTonalButton
 import com.accountabilibuddy.companion.ui.kit.AbValueButton
 import com.accountabilibuddy.companion.ui.kit.abTimePickerColors
@@ -97,7 +101,41 @@ internal fun HeadphonesSection() {
                 if (needsPermission) permission.launch(Manifest.permission.BLUETOOTH_CONNECT) else paired = HeadphoneWatcher.pairedAudio(context)
             })
         }
+        AnnounceOptions(settings) { app.headphones.save(it) }
         ScheduleOptions(settings) { app.headphones.save(it) }
+    }
+}
+
+/** "Say the headphones' name first" (item 40): a switch, then a name to say for each chosen Bluetooth device. */
+@Composable
+private fun AnnounceOptions(settings: HeadphoneSettings, save: (HeadphoneSettings) -> Unit) {
+    val context = LocalContext.current
+    // Null until checked; checked once the switch is on (the check starts and stops the phone's text-to-speech).
+    var offlineVoice by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(settings.announceName) {
+        if (settings.announceName && offlineVoice == null) HeadphoneAnnouncer.checkOfflineVoice(context) { offlineVoice = it }
+    }
+    ToggleRow(
+        "Say the headphones' name first",
+        "Before the noise starts, says e.g. \"Noise on Pixel Buds\" in the headphones, with a voice installed on this phone (never an online one).",
+        settings.announceName,
+    ) { save(settings.copy(announceName = it)) }
+    if (!settings.announceName) return
+
+    if (offlineVoice == false) {
+        Note("This phone has no offline voice, so the noise just starts. Install one in Android's text-to-speech settings.", color = Ab.colors.waiting)
+    }
+    val chosen = settings.devices.takeIf { settings.bluetooth }.orEmpty()
+    chosen.forEach { device ->
+        AbTextField(
+            value = settings.nicknames[device.address.uppercase()].orEmpty(),
+            onValueChange = { save(settings.withNickname(device, it)) },
+            label = "Name to say for ${device.name}",
+            capitalization = KeyboardCapitalization.Words,
+        )
+    }
+    if (chosen.isNotEmpty()) {
+        Note("Leave a name blank to say the headphones' own name.")
     }
 }
 

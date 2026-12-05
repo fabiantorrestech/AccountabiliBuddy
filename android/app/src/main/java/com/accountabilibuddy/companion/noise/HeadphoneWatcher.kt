@@ -14,9 +14,9 @@ import com.accountabilibuddy.companion.pause.CarReceiver
 
 /**
  * Plays the noise player's last file when chosen headphones connect (any time of day) and pauses it when they go,
- * so it never carries on through the speaker. Watches Android's audio outputs, which appear once sound can go to
- * them; outputs already there when it starts aren't counted. Runs while the app's process lives (the pinned timeline
- * keeps it alive).
+ * so it never carries on through the speaker; optionally says their name first ([HeadphoneAnnouncer]). Watches
+ * Android's audio outputs, which appear once sound can go to them; outputs already there when it starts aren't counted.
+ * Runs while the app's process lives (the pinned timeline keeps it alive).
  */
 class HeadphoneWatcher(
     private val context: Context,
@@ -31,6 +31,7 @@ class HeadphoneWatcher(
     private val handler = Handler(Looper.getMainLooper())
     private val known = mutableSetOf<Int>()
     private val started = mutableSetOf<Int>()
+    private val announcer = HeadphoneAnnouncer(context)
 
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -40,7 +41,7 @@ class HeadphoneWatcher(
                 if (schedulePermits()) {
                     // Android moves sound to new headphones a moment after they appear.
                     // Checked once settled, so a file that came meanwhile counts.
-                    handler.postDelayed({ if (!othersHaveThem()) player.play() }, SETTLE_MILLIS)
+                    handler.postDelayed({ if (!othersHaveThem()) playOrAnnounce(device) }, SETTLE_MILLIS)
                 }
             }
         }
@@ -48,11 +49,34 @@ class HeadphoneWatcher(
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             removedDevices.forEach { device ->
                 known -= device.id
+                announcer.cancel(device.id)
                 if (started.remove(device.id)) {
                     player.pause()
                 }
             }
         }
+    }
+
+    // "Say the headphones' name first": only when the noise would really start, and never when another device keeps them (ADR 96).
+    private fun playOrAnnounce(device: AudioDeviceInfo) {
+        val settings = store.settings.value
+        val state = player.state.value
+        if (!settings.announceName || state.playing || !state.hasFolder || player.lockedOut()) {
+            player.play()
+            return
+        }
+
+        announcer.announce(device, spokenName(device, settings)) {
+            // Still here and still this phone's after the announcement.
+            if (device.id in started && !othersHaveThem()) player.play()
+        }
+    }
+
+    private fun spokenName(device: AudioDeviceInfo, settings: HeadphoneSettings): String = when {
+        device.type in WIRED -> "wired headphones"
+        else -> settings.devices.firstOrNull { matches(it, device) }?.let(settings::spokenName)
+            ?: device.productName?.toString()?.takeIf { it.isNotBlank() }
+            ?: "headphones"
     }
 
     fun start() {
