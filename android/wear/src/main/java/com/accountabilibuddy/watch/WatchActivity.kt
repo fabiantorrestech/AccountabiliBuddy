@@ -177,7 +177,7 @@ private fun WatchApp(
                     // While a focus or break timer runs, its page comes first; else while lunch runs, the Lunch page (the pager
                     // keeps the user on the page they are on when the order changes). The Lunch page shows on a workday or while
                     // lunch runs, from today's snapshot.
-                    val running = snapshot.running?.isLiveAt(now.value) == true
+                    val running = snapshot.liveRunning(now.value) != null
                     val onLunch = lunch?.isRunning(now.value) == true
                     val order = when {
                         running -> listOfNotNull(Page.Session, Page.Today, Page.Lunch.takeIf { lunch != null })
@@ -268,7 +268,7 @@ private fun TodayContent(snapshot: WatchSnapshot, now: State<Instant>, zone: Zon
 private fun SessionContent(snapshot: WatchSnapshot, now: State<Instant>, zone: ZoneId) {
     val view by remember(snapshot, zone) {
         derivedStateOf {
-            SessionView.from(snapshot.running, now.value, zone, use24HourClock, dataAt = snapshot.dataAt, goalFraction = snapshot.goalFraction(now.value, zone))
+            SessionView.from(snapshot.liveRunning(now.value), now.value, zone, use24HourClock, dataAt = snapshot.dataAt, goalFraction = snapshot.goalFraction(now.value, zone))
         }
     }
     SessionPage(view)

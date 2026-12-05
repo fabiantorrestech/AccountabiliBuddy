@@ -70,7 +70,7 @@ data class TodayView(
 
         /** What runs ("Coding · 25m left") or, when nothing does, the next planned part that isn't sleep. */
         private fun status(snapshot: WatchSnapshot, now: Instant, zone: ZoneId, use24Hour: Boolean): String? {
-            val running = snapshot.running?.takeIf { it.isLiveAt(now) }
+            val running = snapshot.liveRunning(now)
             if (running != null) {
                 val name = if (running.onBreak) "Break" else running.profile ?: "Focus"
                 running.planningEndsAt?.takeIf { running.isPlanning }?.let { planningEnd ->

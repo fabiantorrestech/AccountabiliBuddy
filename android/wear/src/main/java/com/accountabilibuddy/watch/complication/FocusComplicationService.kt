@@ -32,7 +32,7 @@ class FocusComplicationService : SuspendingComplicationDataSourceService() {
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
         val snapshot = SnapshotStore.snapshot(this).value
         val now = Instant.now()
-        val running = snapshot?.running?.takeIf { it.isLiveAt(now) }
+        val running = snapshot?.liveRunning(now)
         return data(request.complicationType, WatchGlance.from(snapshot, now, ZoneId.systemDefault()), running)
     }
 
