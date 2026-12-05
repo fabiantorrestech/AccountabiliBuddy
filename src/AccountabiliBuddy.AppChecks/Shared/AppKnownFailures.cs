@@ -2,15 +2,13 @@ namespace AccountabiliBuddy.AppChecks.Shared;
 
 /// <summary>
 /// App checks that fail and are reported as KNOWN, never as a pass, until someone decides what they mean. Key: "area/check name".
-/// None of these is a confirmed product bug: STALE ones are source-text or layout expectations written against an App that was redesigned
-/// since (the reason names the commit) and need rewriting; UNTRIAGED and NEEDS AN OWNER DECISION ones need a person's look first.
+/// None of these is a confirmed product bug: INTENT CHANGED ones test a behaviour the App replaced on purpose (the reason names the
+/// commit) and need the owner to retire or restate them; NEEDS AN OWNER DECISION ones need a person's look first.
 /// </summary>
 internal static class AppKnownFailures
 {
     public static readonly IReadOnlyDictionary<string, string> All = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["labels-device-only-screens/lb1b/pc: group by tag: no column for a hidden tag; a task with only hidden tags is under No tag"] =
-            "STALE, not yet updated: the PC has no Group by Tag any more (Group by Bins, Labels, None since 46481841, Tasks redesign 4c); the check needs a rewrite for what hidden tags do now",
         ["shell-styles-and-page-menus/r1b/icons: the sliders (tune) icon means Options only (ADR 32): the page header and the Stats Options button"] =
             "NEEDS AN OWNER DECISION: ADR 32 says the sliders (tune) icon means Options only; the Tasks redesign also uses it in TasksView.axaml (556a8582) and NotebookView.axaml (24d97931)",
         ["shell-title-bar-and-back-forward/tbfix2/session: the footprint is only what the state needs (the Start pill or Ended button alone; in a session the ring, time, ⋯ and the compact extras), and in a session it only grows"] =
