@@ -651,7 +651,7 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
         {
             // Noise commands ran out of their 10 minutes, or the player stopped: back to the slow rate.
             UpdatePollInterval();
-            _ = FallbackTickAsync();
+            _ = TickPassAsync(FallbackTickAsync);
         };
         _timer.Start();
         _ = RunAsync(access, _lifetime.Token);
@@ -703,6 +703,28 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
 
     // The fallback tick always reads (in case the push stream missed something). It writes only when this PC's data
     // changed since the last upload or the heartbeat is due: changes already go up about a second after they happen.
+    // PC-SYNC-7: a tick while the last tick's pass still runs (a stalled network) is skipped, so passes don't queue up behind
+    // the lock and run back to back once the network is back.
+    private bool _tickPassRunning;
+
+    private async Task TickPassAsync(Func<Task> pass)
+    {
+        if (_tickPassRunning)
+        {
+            return;
+        }
+
+        _tickPassRunning = true;
+        try
+        {
+            await pass();
+        }
+        finally
+        {
+            _tickPassRunning = false;
+        }
+    }
+
     private async Task FallbackTickAsync()
     {
         bool heartbeatDue = Environment.TickCount64 - _lastWriteTick >= Heartbeat.TotalMilliseconds;

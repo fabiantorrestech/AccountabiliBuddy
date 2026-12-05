@@ -444,10 +444,32 @@ public sealed class SyncDriveService : IDisposable, IRekeyPublisher
         {
             // Noise commands ran out of their 10 minutes, or the player stopped: back to the slow rate.
             UpdatePollInterval();
-            _ = WriteThenReadAsync();
+            _ = TickPassAsync(WriteThenReadAsync);
         };
         _timer.Start();
         _ = WriteThenReadAsync();
+    }
+
+    // PC-SYNC-7: a tick while the last tick's pass still runs (a stalled network) is skipped, so passes don't queue up behind
+    // the lock and run back to back once the network is back.
+    private bool _tickPassRunning;
+
+    private async Task TickPassAsync(Func<Task> pass)
+    {
+        if (_tickPassRunning)
+        {
+            return;
+        }
+
+        _tickPassRunning = true;
+        try
+        {
+            await pass();
+        }
+        finally
+        {
+            _tickPassRunning = false;
+        }
     }
 
     private async Task WriteThenReadAsync()

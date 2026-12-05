@@ -554,6 +554,28 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
         }
     }
 
+    // PC-SYNC-7: a tick while the last tick's pass still runs (a stalled network) is skipped, so passes don't queue up behind
+    // the lock and run back to back once the network is back.
+    private bool _tickPassRunning;
+
+    private async Task TickPassAsync(Func<Task> pass)
+    {
+        if (_tickPassRunning)
+        {
+            return;
+        }
+
+        _tickPassRunning = true;
+        try
+        {
+            await pass();
+        }
+        finally
+        {
+            _tickPassRunning = false;
+        }
+    }
+
     private async Task WriteThenReadAsync()
     {
         await WriteNowAsync();
@@ -616,7 +638,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
     {
         // A lunch started or came due since the last tick: the next one follows the new rate.
         UpdateInterval();
-        _ = WriteThenReadAsync();
+        _ = TickPassAsync(WriteThenReadAsync);
     }
 
     /// <summary>True while a lunch runs here or in a received file, or one is due soon (<see cref="Core.Sync.LunchListening"/>): the folder is read every minute whatever the interval setting; set by the app.</summary>
