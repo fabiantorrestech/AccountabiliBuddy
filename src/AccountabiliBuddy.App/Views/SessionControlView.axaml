@@ -57,13 +57,12 @@
         </Style>
 
         <!-- Hover or keyboard focus (or away) opens the extras to the left of the ring, into room the control keeps free on its
-             left (owner 2026-11-14: the control sits at the right of the title bar); nothing else moves. -->
+             left (owner 2026-11-14: the control sits at the right of the title bar); nothing else moves. The view sets the extras'
+             MaxWidth (0 closed, their real width open) when the state or the room changes, so the width animates to what is shown. -->
         <Style Selector="Border#Extras">
-            <Setter Property="MaxWidth" Value="0" />
             <Setter Property="Opacity" Value="0" />
         </Style>
         <Style Selector="Border#Pill.open Border#Extras">
-            <Setter Property="MaxWidth" Value="360" />
             <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Border#Pill">
@@ -134,10 +133,13 @@
         <!-- Running, paused or away: [extras] ring  32 min left. -->
         <!-- A dock row, not a stack: in a slot narrower than the pill (a narrow window, a long "1 h 05 min left · planning") the extras give
              way first (the view caps them) and then the muted words trim; the ring, the time and the ⋯ never do. -->
-        <Border x:Name="Pill" IsVisible="{Binding IsRunningOrAway, FallbackValue=False}" Height="32" CornerRadius="16" Padding="4,0,4,0"
+        <!-- HoverZone: the hover area. Transparent, and as wide as the open pill from the moment the pill starts opening (the view sets its
+             MinWidth), so the hit area does not move under a resting pointer while the pill grows or shrinks (bug 24). -->
+        <Border x:Name="HoverZone" Background="Transparent" HorizontalAlignment="Right" IsVisible="{Binding IsRunningOrAway, FallbackValue=False}">
+        <Border x:Name="Pill" HorizontalAlignment="Right" Height="32" CornerRadius="16" Padding="4,0,4,0"
                 Background="{DynamicResource Ab.Surface2}" BorderThickness="1">
             <DockPanel>
-                <Border x:Name="Extras" DockPanel.Dock="Left" ClipToBounds="True" VerticalAlignment="Center">
+                <Border x:Name="Extras" DockPanel.Dock="Left" ClipToBounds="True" VerticalAlignment="Center" MaxWidth="0">
                     <Border.Transitions>
                         <Transitions>
                             <DoubleTransition Property="MaxWidth" Duration="0:0:0.28" Easing="CubicEaseOut" />
@@ -179,6 +181,7 @@
                 <TextBlock x:Name="RunningWords" Text="{Binding SecondaryText}" ToolTip.Tip="{Binding SecondaryText}" Foreground="{DynamicResource Ab.Muted}"
                            FontSize="13" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             </DockPanel>
+        </Border>
         </Border>
 
         <!-- Another device runs a session (ADR 85, R1/R2): "[device] Session on Pixel · 32 min left", in Start's place. Not clickable (only that
