@@ -39,6 +39,7 @@ object SetupFeatures {
     const val ESSENTIALS_LOCK = "essentials.lock"
     const val PHONE_SESSIONS = "session.onPhone"
     const val EINK_THEME = "appearance.eink"
+    const val HEADPHONE_NAME = "headphones.sayName"
     private const val PREFS = "setupFeatures"
     private const val VERSIONS = "versions"
 
@@ -184,6 +185,18 @@ object SetupFeatures {
                     android.nfc.NfcAdapter.getDefaultAdapter(it) != null
             },
             setUp = { done(it, FINISHED_WORK_TAG) || com.accountabilibuddy.companion.nfc.WorkTagStore(it).isSet },
+        ),
+        SetupFeature(
+            HEADPHONE_NAME, "0.1.86", "Say the headphones' name before the noise starts (\"Noise on Pixel Buds\"), with an offline voice",
+            // Only for someone who uses headphone auto-play; set up once seen in the assistant, or the switch is already on (this mode's copy).
+            relevant = {
+                val settings = (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value
+                settings.wired || (settings.bluetooth && settings.devices.isNotEmpty())
+            },
+            setUp = {
+                done(it, HEADPHONE_NAME) ||
+                    (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value.announceName
+            },
         ),
     )
 
