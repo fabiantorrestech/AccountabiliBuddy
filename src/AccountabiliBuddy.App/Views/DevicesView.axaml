@@ -29,11 +29,8 @@
 
     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,16,24" Spacing="12">
-            <StackPanel Spacing="2" Margin="4,0,0,0" IsVisible="{Binding IsLocked}">
-                <TextBlock Classes="sHint"
-                           Text="Leaving the group, removing a device and the sharing switches rest while you focus; the sync light and batteries still change." />
-                <TextBlock Classes="sHint" Text="{x:Static vm:LockWording.WaysOut}" />
-            </StackPanel>
+            <TextBlock Classes="sHint" Margin="4,0,0,0" IsVisible="{Binding IsLocked}"
+                       Text="Leaving the group, removing a device and the sharing switches rest while you focus; the sync light and batteries still change." />
             <TextBlock Classes="muted" Text="{Binding CombinedTodayText}" Margin="4,0,0,0"
                        IsVisible="{Binding CombinedTodayText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 

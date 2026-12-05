@@ -212,8 +212,6 @@
         </Style>
         <!-- Tasks redesign 8b.20-8b.23: while a stack is dragged the pill is a lit target (dashed AccentRing, Accent 5%), under the stack an
              Accent edge with a 1 px line inside it (the 2 px solid stroke) and Accent 16%; its line reads what a drop does, in Ink. -->
-        <Style Selector="Border.todayStrip">
-        </Style>
         <Style Selector=":is(Window).motionOn Border.todayStrip">
             <Setter Property="Transitions">
                 <Transitions>

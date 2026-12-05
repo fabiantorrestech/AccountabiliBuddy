@@ -468,8 +468,6 @@
         </Style>
 
         <!-- Tasks redesign 8b.09: the rows of a stack being dragged dim to 40% (their selected fill and ring stay), in 0.15 s. -->
-        <Style Selector="Panel.listItem">
-        </Style>
         <Style Selector=":is(Window).motionOn Panel.listItem">
             <Setter Property="Transitions">
                 <Transitions>
