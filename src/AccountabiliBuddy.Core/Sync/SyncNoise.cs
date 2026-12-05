@@ -11,9 +11,14 @@ namespace AccountabiliBuddy.Core.Sync;
 /// <param name="Volume">0.0 to 1.0.</param>
 /// <param name="Locked">The headphone lock is on and blocks play right now (no headphones are the sound output).</param>
 /// <param name="At">When the PC looked, on its clock.</param>
+/// <param name="Headphone">
+/// The Bluetooth headphones it is on (ADR 96), so multipoint headphones play on one device only; null without them. Optional: written
+/// only when set, older apps ignore it, and one that can't be read is left out (<see cref="SyncHeadphoneConverter"/>).
+/// </param>
 public sealed record SyncNoise(
     bool Playing,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name,
     double Volume,
     bool Locked,
-    DateTimeOffset At);
+    DateTimeOffset At,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncHeadphone? Headphone = null);

@@ -43,6 +43,12 @@ public sealed class HeadphoneAutoPlayService : IDisposable
     /// <summary>Work ended early (ADR 65), never a plan window for auto-play. Set by the app.</summary>
     public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
 
+    /// <summary>
+    /// ADR 96: true when another device already plays on these multipoint headphones and keeps them (<see cref="HeadphoneTakeover"/>), so
+    /// auto-play skips. Set by the app.
+    /// </summary>
+    public Func<bool>? OthersHaveThem { get; set; }
+
     /// <summary>The plan's categories, for the settings picker.</summary>
     public IReadOnlyList<DayCategory> PlanCategories => (PlanProvider?.Invoke() ?? DayPlan.Default).Categories;
 
@@ -115,6 +121,12 @@ public sealed class HeadphoneAutoPlayService : IDisposable
             }
 
             await Task.Delay(SettleDelay);
+            // Checked once settled, so a file that came meanwhile counts (ADR 96).
+            if (OthersHaveThem?.Invoke() == true)
+            {
+                return;
+            }
+
             // The noise player's headphone lock still applies inside PlayNow.
             _noise.PlayNow();
         }

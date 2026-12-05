@@ -81,6 +81,7 @@ public partial class App : Application
     private NoisePlayerService? _noise;
     private NoiseSettingsService? _noiseSettings;
     private HeadphoneAutoPlayService? _headphones;
+    private HeadphoneTakeover? _headphoneTakeover;
     private LightsOutService? _lightsOut;
     private AccountabiliBuddy.App.Services.Setup.ComputerTypeService? _computerTypes;
     private SessionCueService? _sessionCues;
@@ -903,6 +904,13 @@ public partial class App : Application
         _noiseSender = new AccountabiliBuddy.App.Services.Remote.NoiseCommandSender(receivedDevices, syncIdentity, time);
         syncCoordinator.Actions = () => _noiseSender.Pending;
         noisePlayer.UseOtherDevices(_noiseSender);
+        // ADR 96: multipoint headphones play on the device that took them last: this PC's claim goes in its file's noise, a newer one
+        // elsewhere pauses it (and auto-play skips), an older one playing elsewhere is sent a takeover pause.
+        _headphoneTakeover = new HeadphoneTakeover(headphoneWatcher, _noise!, receivedDevices, syncIdentity, _noiseSender, time);
+        remoteNoise.Headphone = () => _headphoneTakeover.Claim;
+        _headphoneTakeover.ClaimChanged += (_, _) => remoteNoise.NotifyHeadphoneChanged();
+        _headphones!.OthersHaveThem = _headphoneTakeover.OthersHaveThem;
+        _headphoneTakeover.Start();
         _noiseSender.PendingChanged += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -4471,6 +4479,7 @@ public partial class App : Application
 
         _goalCard?.Dispose();
         _weekCard?.Dispose();
+        _headphoneTakeover?.Dispose();
         _headphones?.Dispose();
 
         if (_mainWindow is not null)

@@ -28,8 +28,14 @@ public sealed class RemoteNoiseControl
         _noise.Changed += (_, _) => _ = CheckShownAsync();
     }
 
-    /// <summary>Raised on the UI thread when what a phone sees of the player changed (playing, name, volume, lock, or no sounds).</summary>
+    /// <summary>Raised on the UI thread when what a phone sees of the player changed (playing, name, volume, lock, the headphones, or no sounds).</summary>
     public event EventHandler? StateChanged;
+
+    /// <summary>ADR 96: this PC's claim on the multipoint headphones it plays on, for its file's <c>noise.headphone</c>; set by the app.</summary>
+    public Func<SyncHeadphone?>? Headphone { get; set; }
+
+    /// <summary>ADR 96: this PC's claim changed; the file is written again if a device would see it.</summary>
+    public void NotifyHeadphoneChanged() => _ = CheckShownAsync();
 
     /// <summary>True while the sync poll should be fast for noise: playing, or a command applied in the last 10 minutes.</summary>
     public bool WantsFastPoll => _noise.IsPlaying || (_lastCommandAt is DateTimeOffset at && _time.GetUtcNow() - at < FastAfterCommand);
@@ -51,7 +57,7 @@ public sealed class RemoteNoiseControl
         }
 
         bool locked = await _noise.IsPlayBlockedByLockAsync();
-        return new SyncNoise(_noise.IsPlaying, _noise.CurrentName, _noise.Settings.Volume / 100.0, locked, _time.GetUtcNow());
+        return new SyncNoise(_noise.IsPlaying, _noise.CurrentName, _noise.Settings.Volume / 100.0, locked, _time.GetUtcNow(), Headphone?.Invoke());
     }
 
     private async Task CheckShownAsync()

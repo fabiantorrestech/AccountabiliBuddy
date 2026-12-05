@@ -1,5 +1,6 @@
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Ports;
+using AccountabiliBuddy.Core.Sync;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Enumeration;
 using Windows.Media.Devices;
@@ -10,7 +11,8 @@ namespace AccountabiliBuddy.Platform.Windows.Audio;
 /// Watches Windows' audio outputs. An output that turns on after the watch started is reported as connected: a
 /// Bluetooth one when it belongs to a paired Bluetooth device (same container id), a wired one when it says it's
 /// headphones or a headset. Whether plugging into a headphone jack makes a new output depends on the sound driver;
-/// USB and Bluetooth headphones always do.
+/// USB and Bluetooth headphones always do. A paired device's Bluetooth address (ADR 96) is read for the multipoint headphone rule and
+/// kept in memory only: never logged or stored.
 /// </summary>
 public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
 {
@@ -20,6 +22,7 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
     private const string FormFactorKey = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e} 0";
     private const string AepContainerKey = "System.Devices.Aep.ContainerId";
     private const string CodMajorKey = "System.Devices.Aep.Bluetooth.Cod.Major";
+    private const string AepAddressKey = "System.Devices.Aep.DeviceAddress";
     private const uint HeadphonesFormFactor = 3;
     private const uint HeadsetFormFactor = 5;
     private const ushort AudioVideoMajorClass = 4;
@@ -95,6 +98,43 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
         }
 
         return output is { Enabled: true } && (IsHeadphones(output) || Match(_paired, output) is not null);
+    }
+
+    public async Task<IReadOnlyList<string>> ConnectedBluetoothAddressesAsync()
+    {
+        await WaitForFirstLookAsync();
+
+        List<Output> enabled;
+        lock (_gate)
+        {
+            enabled = _outputs.Values.Where(output => output.Enabled).ToList();
+        }
+
+        IReadOnlyList<PairedDevice> paired = _paired;
+        return enabled
+            .Select(output => Match(paired, output)?.Address)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public async Task<string?> DefaultOutputBluetoothAddressAsync()
+    {
+        await WaitForFirstLookAsync();
+
+        string defaultId = MediaDevice.GetDefaultAudioRenderId(AudioDeviceRole.Default);
+        if (string.IsNullOrEmpty(defaultId))
+        {
+            return null;
+        }
+
+        Output? output;
+        lock (_gate)
+        {
+            output = _outputs.FirstOrDefault(pair => string.Equals(pair.Key, defaultId, StringComparison.OrdinalIgnoreCase)).Value;
+        }
+
+        return output is { Enabled: true } ? Match(_paired, output)?.Address : null;
     }
 
     public async Task<IReadOnlyList<BluetoothAudioDevice>> ListBluetoothAudioAsync()
@@ -197,7 +237,7 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
 
             if (paired is not null)
             {
-                Changed?.Invoke(this, new HeadphoneEvent(connected, true, paired.Device.Id, output.Name));
+                Changed?.Invoke(this, new HeadphoneEvent(connected, true, paired.Device.Id, output.Name, paired.Address));
             }
             else if (IsHeadphones(output))
             {
@@ -220,13 +260,17 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
         try
         {
             DeviceInformationCollection found = await DeviceInformation.FindAllAsync(
-                BluetoothDevice.GetDeviceSelectorFromPairingState(true), [AepContainerKey, CodMajorKey], DeviceInformationKind.AssociationEndpoint);
-            List<PairedDevice> paired = found
+                BluetoothDevice.GetDeviceSelectorFromPairingState(true), [AepContainerKey, CodMajorKey, AepAddressKey], DeviceInformationKind.AssociationEndpoint);
+            var paired = new List<PairedDevice>();
+            foreach (DeviceInformation info in found
                 .Where(info => Read<ushort>(info.Properties, CodMajorKey) is null or AudioVideoMajorClass)
-                .Where(info => !string.IsNullOrWhiteSpace(info.Name))
-                .Select(info => new PairedDevice(new BluetoothAudioDevice(info.Id, info.Name), Read<Guid>(info.Properties, AepContainerKey)))
-                .OrderBy(device => device.Device.Name, StringComparer.CurrentCultureIgnoreCase)
-                .ToList();
+                .Where(info => !string.IsNullOrWhiteSpace(info.Name)))
+            {
+                string? address = await AddressOfAsync(info);
+                paired.Add(new PairedDevice(new BluetoothAudioDevice(info.Id, info.Name), Read<Guid>(info.Properties, AepContainerKey), address));
+            }
+
+            paired.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Device.Name, b.Device.Name));
             _paired = paired;
             return paired;
         }
@@ -236,11 +280,39 @@ public sealed class WindowsHeadphoneWatcher : IHeadphoneWatcher
         }
     }
 
+    // ADR 96: the device's address, from the association endpoint's property, else from the Bluetooth device itself (a classic device;
+    // an LE-only one gives none); null when neither gives it. Never logged.
+    private async Task<string?> AddressOfAsync(DeviceInformation info)
+    {
+        if (info.Properties.TryGetValue(AepAddressKey, out object? value) && value is string text && SyncHeadphoneId.Normalize(text) is string address)
+        {
+            return address;
+        }
+
+        // Already known from an earlier look: no need to open the device again.
+        string? known = _paired.FirstOrDefault(device => device.Device.Id == info.Id)?.Address;
+        if (known is not null)
+        {
+            return known;
+        }
+
+        try
+        {
+            using BluetoothDevice? device = await BluetoothDevice.FromIdAsync(info.Id);
+            return device is null ? null : SyncHeadphoneId.FromNumber(device.BluetoothAddress);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     private static T? Read<T>(IReadOnlyDictionary<string, object> properties, string key)
         where T : struct =>
         properties.TryGetValue(key, out object? value) && value is T typed ? typed : null;
 
     private sealed record Output(string Name, Guid? Container, uint? FormFactor, bool Enabled);
 
-    private sealed record PairedDevice(BluetoothAudioDevice Device, Guid? Container);
+    // Address: ADR 96, "AA:BB:CC:DD:EE:FF" or null; in memory only.
+    private sealed record PairedDevice(BluetoothAudioDevice Device, Guid? Container, string? Address);
 }
