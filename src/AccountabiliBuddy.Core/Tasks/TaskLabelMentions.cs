@@ -1,3 +1,4 @@
+using System.Globalization;
 using AccountabiliBuddy.Core.Domain;
 
 namespace AccountabiliBuddy.Core.Tasks;
@@ -46,8 +47,8 @@ public static class TaskLabelMentions
         {
             int end = at + 1 + label.Name.Length;
             if (!label.IsLive || label.Name.Length == 0 || end > text.Length
-                || (best is not null && label.Name.Length <= best.Name.Length)
-                || string.Compare(text, at + 1, label.Name, 0, label.Name.Length, StringComparison.OrdinalIgnoreCase) != 0
+                || (best is not null && !IsBetterMatch(label, best))
+                || !HasPrefixAt(text, at + 1, label.Name)
                 || (end < text.Length && IsNameChar(text[end])))
             {
                 continue;
@@ -73,7 +74,7 @@ public static class TaskLabelMentions
     /// <summary>Whether <paramref name="query"/> (the text after "@", spaces included) starts some live label's name (case-insensitive).</summary>
     public static bool IsPrefixOfLabel(string query, IReadOnlyList<TaskLabel> labels)
     {
-        return query.Length > 0 && labels.Any(label => label.IsLive && label.Name.StartsWith(query, StringComparison.OrdinalIgnoreCase));
+        return query.Length > 0 && labels.Any(label => label.IsLive && HasPrefixAt(label.Name, 0, query));
     }
 
     /// <summary>
@@ -103,8 +104,69 @@ public static class TaskLabelMentions
             && !name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(word => word[0] == '#');
     }
 
+    /// <summary>
+    /// Case-insensitive character match, the same rule as the phone's: equal after upper-casing or after lower-casing (invariant culture),
+    /// one UTF-16 character at a time.
+    /// </summary>
+    public static bool SameChar(char a, char b)
+    {
+        return char.ToUpperInvariant(a) == char.ToUpperInvariant(b) || char.ToLowerInvariant(a) == char.ToLowerInvariant(b);
+    }
+
+    /// <summary>Whether <paramref name="a"/> and <paramref name="b"/> are the same name, case folded as <see cref="SameChar"/>.</summary>
+    public static bool SameName(string a, string b)
+    {
+        return a.Length == b.Length && HasPrefixAt(a, 0, b);
+    }
+
+    /// <summary>Whether <paramref name="name"/> starts with <paramref name="part"/>, case folded as <see cref="SameChar"/>.</summary>
+    public static bool NameStartsWith(string name, string part)
+    {
+        return HasPrefixAt(name, 0, part);
+    }
+
+    /// <summary>Whether <paramref name="name"/> holds <paramref name="part"/> anywhere, case folded as <see cref="SameChar"/>.</summary>
+    public static bool NameContains(string name, string part)
+    {
+        for (int i = 0; i + part.Length <= name.Length; i++)
+        {
+            if (HasPrefixAt(name, i, part))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether text, from index start, begins with prefix (case folded as SameChar).
+    private static bool HasPrefixAt(string text, int start, string prefix)
+    {
+        if (start + prefix.Length > text.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            if (!SameChar(text[start + i], prefix[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The longer name wins; two names of the same length (differing only in case) go to the lowest id (ordinal compare of its text, as on the phone).
+    private static bool IsBetterMatch(TaskLabel candidate, TaskLabel best)
+    {
+        return candidate.Name.Length > best.Name.Length
+            || (candidate.Name.Length == best.Name.Length && string.CompareOrdinal(candidate.Id.ToString(), best.Id.ToString()) < 0);
+    }
+
     private static bool IsNameChar(char c)
     {
-        return char.IsLetterOrDigit(c) || c == '_' || c == '-';
+        return char.IsLetterOrDigit(c) || c == '_' || c == '-' || char.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark;
     }
 }

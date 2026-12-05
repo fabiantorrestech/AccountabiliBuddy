@@ -42,6 +42,7 @@ public sealed partial class AddBoxViewModel : ObservableObject
     // The "@" or "#" word being typed: where it starts (the "@") and ends (the caret).
     private int _suggestStart = -1;
     private int _suggestEnd = -1;
+    private bool _picking;
 
     // The split as moved with Alt+←/→, for the title it was moved on.
     private TaskTitleSplit? _movedSplit;
@@ -260,6 +261,12 @@ public sealed partial class AddBoxViewModel : ObservableObject
     /// <summary>The text or the caret changed: a finished "@label " or "#tag " becomes a chip, and the "@" / "#" list follows the word at the caret.</summary>
     public void Typed(int caret)
     {
+        if (_picking)
+        {
+            // A pick is still creating its label: the text is sliced when it is done, and the list stays closed until the next keystroke.
+            return;
+        }
+
         caret = Math.Clamp(caret, 0, Text.Length);
         string before = Text[..caret];
         Match typingTag = TypingTag.Match(before);
@@ -767,11 +774,11 @@ public sealed partial class AddBoxViewModel : ObservableObject
         if (kind == '@')
         {
             SuggestionHead = "Labels";
-            FillLabelSuggestions(query, groups);
-
-            // The name may hold spaces (the list decides when it ends, TaskLabelMentions.KeepsListOpen); a trailing space is not part of it.
+            // The name may hold spaces (the list decides when it ends, TaskLabelMentions.KeepsListOpen); a trailing space is not part of it,
+            // so "@Deep " lists "Deep" too (and Enter takes it) while "Deep Work" exists.
             string name = query.TrimEnd();
-            if (name.Length > 0 && !_host.Labels.Any(label => string.Equals(label.Name, name, StringComparison.OrdinalIgnoreCase)))
+            FillLabelSuggestions(name, groups);
+            if (name.Length > 0 && !_host.Labels.Any(label => TaskLabelMentions.SameName(label.Name, name)))
             {
                 Suggestions.Add(new AddBoxSuggestionViewModel(name, "Create label “" + name + "”", "Enter", Brushes.Transparent, isTag: false, creates: true, Pick));
                 if (groups)
@@ -810,7 +817,10 @@ public sealed partial class AddBoxViewModel : ObservableObject
         {
             // An existing label named exactly as typed comes first for Enter and Tab ("@Work " when "Work - ePT" exists too).
             string typed = query.TrimEnd();
-            (Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && string.Equals(item.Name, typed, StringComparison.OrdinalIgnoreCase)) ?? Suggestions[0]).IsSelected = true;
+            // Then one that starts with it, as on the phone; the categories only group the list.
+            (Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && TaskLabelMentions.SameName(item.Name, typed))
+                ?? Suggestions.FirstOrDefault(item => !item.IsTag && !item.Creates && TaskLabelMentions.NameStartsWith(item.Name, typed))
+                ?? Suggestions[0]).IsSelected = true;
         }
 
         OnPropertyChanged(nameof(HasSuggestions));
@@ -823,7 +833,9 @@ public sealed partial class AddBoxViewModel : ObservableObject
         IReadOnlyList<TaskLabelGroup> categories = _host.LabelGroups;
         IReadOnlyDictionary<Guid, TaskLabelGroup> byId = TaskLabelGroupBook.LiveById(categories);
         List<(TaskLabelGroup? Group, TaskLabel Label)> matching = _host.Labels
-            .Where(label => label.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Where(label => TaskLabelMentions.NameContains(label.Name, query))
+            .OrderBy(label => TaskLabelMentions.SameName(label.Name, query) ? 0 : TaskLabelMentions.NameStartsWith(label.Name, query) ? 1 : 2)
+            .ThenBy(label => scoped && !_host.IsLabelShared(label))
             .Select(label => (Group: TaskLabelGroupBook.GroupOf(label, byId), Label: label))
             .ToList();
         var ordered = new List<(TaskLabelGroup? Group, TaskLabel Label)>();
@@ -867,34 +879,46 @@ public sealed partial class AddBoxViewModel : ObservableObject
     private async Task PickAsync(AddBoxSuggestionViewModel item, int start, int end)
     {
         DismissSuggestions();
-        if (item.IsTag)
+        string token = start >= 0 && end >= start && end <= Text.Length ? Text[start..end] : string.Empty;
+        _picking = true;
+        try
         {
-            if (item.OnlyHere)
+            if (item.IsTag)
             {
-                await _host.MakeTagDeviceOnlyAsync(item.Name);
+                if (item.OnlyHere)
+                {
+                    await _host.MakeTagDeviceOnlyAsync(item.Name);
+                }
+
+                AddTag(item.Name);
+            }
+            else
+            {
+                Guid? id = item.Creates ? await (item.OnlyHere ? _host.CreateDeviceLabelAsync(item.Name) : _host.CreateLabelAsync(item.Name)) : _host.Labels.FirstOrDefault(label => label.Name == item.Name)?.Id;
+                if (id is null)
+                {
+                    return;
+                }
+
+                _labelId = id;
             }
 
-            AddTag(item.Name);
-        }
-        else
-        {
-            Guid? id = item.Creates ? await (item.OnlyHere ? _host.CreateDeviceLabelAsync(item.Name) : _host.CreateLabelAsync(item.Name)) : _host.Labels.FirstOrDefault(label => label.Name == item.Name)?.Id;
-            if (id is null)
+            // Only when the text still holds the picked word where it was: if it changed while the label was being made, the chip stays
+            // and the text is left alone.
+            if (token.Length > 0 && end <= Text.Length && string.Equals(Text[start..end], token, StringComparison.Ordinal))
             {
-                return;
+                Text = Text[..start] + Text[end..].TrimStart();
+                CaretRequested?.Invoke(this, start);
             }
 
-            _labelId = id;
+            RebuildChips();
+            FocusRequested?.Invoke(this, EventArgs.Empty);
         }
-
-        if (start >= 0 && end >= start && end <= Text.Length)
+        finally
         {
-            Text = Text[..start] + Text[end..].TrimStart();
-            CaretRequested?.Invoke(this, start);
+            _picking = false;
+            DismissSuggestions();
         }
-
-        RebuildChips();
-        FocusRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void AddTag(string tag)
