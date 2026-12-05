@@ -1505,6 +1505,7 @@ public partial class App : Application
             // "End and mark the rest unfinished": the same end (wait and reason, armed or not); when it happens the open tasks go back to Queued.
             _endFlow!.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
             sessionArmedEnd.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
+            sessionArmedEnd.UnfinishedToNext = () => sessionTasks.UnfinishedGoingToNext;
             syncCoordinator.TaskModelParts = taskStore.WithParts;
             syncCoordinator.MergeTaskModel = taskStore.MergeFileAsync;
             // ADR 94: session notes turned into To sort tasks ask for no write by themselves (they leave with the next normal one).

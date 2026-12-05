@@ -73,6 +73,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         Toasts = new TaskToastViewModel(tasks);
         Toasts.UseJump(GoToTaskById, ShowAndGoToTask);
         TodayTabPanel = new TaskSectionsPanelViewModel("todaytab", layout);
+        FromLastSession = new FromLastSessionViewModel(AddAgainFromLastSessionAsync, tasks.DismissReturnedAsync);
         Shelf = new ShelfViewModel(new TaskSectionsPanelViewModel("shelf", layout));
         TodayStrip = new TodayStripViewModel(DropOnTodayAsync, () => OpenTodayRequested?.Invoke(this, EventArgs.Empty));
         Shelf.Panel.TodayStrip = TodayStrip;
@@ -1239,6 +1240,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
         Replace(_sessionRows, sessionRows);
         Replace(_queuedRows, queuedRows);
+        RefreshFromLastSession();
 
         // Finished today: ticked tasks of the running checklist and of sessions that ended today (and Later tasks ticked off).
         var doneRows = new List<TaskListRowViewModel>();
@@ -1312,6 +1314,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         // Owner (AB-Improvements #35): a "+" on This session adds a task without going to the Tasks page (through the session's cap;
         // a full session leaves it in Queued, as every add to This session does).
         session.UseAdd(this, TaskBin.Session, "Add to This session");
+        session.FromLastSession = FromLastSession;
         TaskSectionViewModel queued = panel.Section("queued", _queuedRows, quiet: true, canPin: true, opensByDefault: false);
         queued.Title = "Queued";
         queued.Bin = TaskBin.Queued;

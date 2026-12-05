@@ -54,6 +54,10 @@ public sealed partial class TaskSectionViewModel : ObservableObject
     /// <summary>This session (round 2: Today draws it in its own card, the folded sections under it).</summary>
     public bool IsSessionSection => Key == "session";
 
+    /// <summary>AB fixes #51: Today's This session only: the "From last session" card under its header (null elsewhere).</summary>
+    [ObservableProperty]
+    public partial FromLastSessionViewModel? FromLastSession { get; set; }
+
     /// <summary>A Shelf group's count, in its grey pill.</summary>
     public bool ShowsCountPill => IsShelfGroup && HasHint;
 

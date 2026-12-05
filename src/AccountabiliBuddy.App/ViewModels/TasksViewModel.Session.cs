@@ -185,6 +185,39 @@ public sealed partial class TasksViewModel
         RefreshEndedNotice();
     }
 
+    // ---- AB fixes #51: "From last session" on Today's This session, before the next session starts ----
+
+    /// <summary>The tasks the last session left open, back in Next: "Add again" moves one into This session (the session's cap decides).</summary>
+    public FromLastSessionViewModel FromLastSession { get; }
+
+    private void RefreshFromLastSession()
+    {
+        FromLastSession.Show(_tasks.ReturnedFromLastSession()
+            .Select(task => (task.Id, task.Title, StepsDone(task)))
+            .ToList());
+
+        static string? StepsDone(TaskItem task) => task.Steps is { Count: > 0 } steps
+            ? $"{steps.Count(step => step.IsDone)} of {steps.Count} steps done"
+            : null;
+    }
+
+    // "Add again": the same task moves from Next into This session through the session's cap; a full session says so (the swap dialog), as
+    // every move into This session does. Only while it is still offered (never once a session runs).
+    private async Task AddAgainFromLastSessionAsync(Guid id)
+    {
+        Notice = string.Empty;
+        if (_actions is null || _tasks.ReturnedFromLastSession().All(task => task.Id != id))
+        {
+            return;
+        }
+
+        TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id], jumpTaskId: id);
+        if (outcome.NeedsRoom.Count > 0)
+        {
+            OfferSwap(outcome.NeedsRoom);
+        }
+    }
+
     // ---- "Session ended at 12:52 AM" (P4), above the add box while Tasks is on screen ----
 
     /// <summary>The notice shows: a session ended, Tasks still has its layout, and the notice wasn't closed or counted down.</summary>

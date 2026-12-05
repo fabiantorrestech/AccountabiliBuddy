@@ -44,6 +44,25 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line2}" />
             <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
         </Style>
+        <!-- AB fixes #51: "From last session"'s "Add again" (the hand-off button's look, smaller). -->
+        <Style Selector="Button.addAgain">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.addAgain /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line2}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.addAgain:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
         <Style Selector="TextBlock.sectionTitle">
             <Setter Property="FontSize" Value="14.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -116,6 +135,52 @@
                 <mi:MaterialIcon Kind="Plus" Width="18" Height="18" Foreground="{DynamicResource Ab.Faint}" />
             </Button>
         </Grid>
+
+        <!-- AB fixes #51: Today's This session, before the next session starts: the tasks the last session left open, back in Next. "Add
+             again" moves one into This session through the session's cap; × dismisses the card (the tasks stay in Next). -->
+        <Border Margin="8,2,6,6" Padding="12,10,6,10" CornerRadius="12" Background="{DynamicResource Ab.Surface2}"
+                BorderBrush="{DynamicResource Ab.Line2}" BorderThickness="1"
+                DataContext="{Binding FromLastSession}" x:DataType="vm:FromLastSessionViewModel" IsVisible="{Binding IsVisible, FallbackValue=False}">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <mi:MaterialIcon Kind="History" Width="18" Height="18" Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Top" Margin="0,1,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="From last session" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Ab.Ink}" />
+                        <TextBlock Text="{Binding Text}" FontSize="12" Foreground="{DynamicResource Ab.Muted}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Classes="quiet" Width="28" Height="28" Padding="0" MinHeight="0" MinWidth="0" VerticalAlignment="Top"
+                            Command="{Binding DismissCommand}" AutomationProperties.Name="Dismiss From last session"
+                            ToolTip.Tip="Dismiss (the tasks stay in Next)">
+                        <mi:MaterialIcon Kind="Close" Width="14" Height="14" />
+                    </Button>
+                </Grid>
+                <ItemsControl ItemsSource="{Binding Tasks}" Margin="28,0,6,0">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="6" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:FromLastSessionTaskViewModel">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <StackPanel VerticalAlignment="Center" Spacing="0">
+                                    <TextBlock Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Ab.Ink}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding HasDetail}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Classes="addAgain" Command="{Binding AddAgainCommand}" VerticalAlignment="Center"
+                                        ToolTip.Tip="Move it from Next into This session" AutomationProperties.Name="{Binding Title, StringFormat='Add again: {0}'}">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <mi:MaterialIcon Kind="Plus" Width="14" Height="14" VerticalAlignment="Center" />
+                                        <TextBlock Text="Add again" FontSize="12.5" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
 
         <!-- The "+" box: the add box preset to this bin; Enter adds a task and keeps the box for the next; Esc or leaving it empty closes it. -->
         <views:AddBoxView DataContext="{Binding AddBox}" IsVisible="{Binding $parent[views:TaskSectionView].((vm:TaskSectionViewModel)DataContext).IsAdding, FallbackValue=False}"

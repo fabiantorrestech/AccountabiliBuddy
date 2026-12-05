@@ -46,7 +46,7 @@ public static class DeviceSettingsRegistry
         "dev.syncReceipts", "googleSetup", "guidance.asked", "guidance.reasons", "history.appPaths", "history.deleted", "history.gaps",
         "history.notReal", "integrations.coldTurkey.sightings", "learn.firstSession", "lunch", "pickups.pc", "prework",
         "quit.guard.pending", "review.ignored", "review.promoted", "session", "session.overLimit", "session.pcOff.pending",
-        "session.taskHistory", "session.tasks", "setup.assistant", "setup.features", "shutdown.autoSaved", "shutdown.reviews", "tasks.receivedHistory", "tasks.handovers",
+        "session.taskHistory", "session.tasks", "session.returned", "setup.assistant", "setup.features", "shutdown.autoSaved", "shutdown.reviews", "tasks.receivedHistory", "tasks.handovers",
         "sleep.pendingOff", "sleep.reminders", "startNudge.notNow", "startOfDay", "this-pc", "unlock", "workEnded", "backup.auto", "dayplan.sleepSeeded", "history.sectionsFilled",
         "tasks.model", "tasks.modelAttempt", "tasks.running", "tasks.tidyUp", "tasks.earlierNotice", "tasks.notesConverted",
         "tasks.reminderMissed", "tasks.volumeRestore", "tasks.calendarExport", "tasks.labelGroups.unreadable",
