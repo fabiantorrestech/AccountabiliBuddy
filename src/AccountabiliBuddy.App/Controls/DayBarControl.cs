@@ -435,6 +435,13 @@ public sealed class DayBarControl : Control
             return null;
         }
 
+        // Only a past session can be added: nothing from now on.
+        double now = double.IsNaN(NowFraction) ? layout.Now : NowFraction;
+        if (at >= now)
+        {
+            return null;
+        }
+
         return start + ((end - start) * at);
     }
 

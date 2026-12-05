@@ -821,6 +821,14 @@ public sealed partial class HistoryViewModel : ObservableObject
                     end = takenStart;
                 }
             }
+
+            // A past session: it stops at now (to the minute).
+            DateTime now = _timeProvider.GetLocalNow().DateTime;
+            DateTime nowMinute = new(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+            if (end > nowMinute)
+            {
+                end = nowMinute;
+            }
         }
         catch (SqliteException)
         {
@@ -945,7 +953,7 @@ public sealed partial class HistoryViewModel : ObservableObject
         try
         {
             IReadOnlyList<SessionRecord> around = SessionHistoryBuilder.Build(await _log.GetSessionEventsAsync(start.AddDays(-1), end.AddDays(1)));
-            if (AddedSessionRules.Validate(start, end, around, _editingStart, _isSessionRunning()) is string problem)
+            if (AddedSessionRules.Validate(start, end, around, _editingStart, _isSessionRunning(), _timeProvider.GetUtcNow()) is string problem)
             {
                 FormError = problem;
                 return;

@@ -17,8 +17,10 @@ public static class AddedSessionRules
     /// <param name="editingStart">The start of the added session being edited, which doesn't count against itself.</param>
     /// <param name="sessions">Newest first, as <see cref="SessionHistoryBuilder.Build"/> gives them.</param>
     /// <param name="sessionRunning">True while a focus session runs: the newest recorded one, if it has no end yet.</param>
+    /// <param name="now">Now: a past session ends by then (time that hasn't happened never counts as focus).</param>
     /// <returns>Null when it can be saved; otherwise why not.</returns>
-    public static string? Validate(DateTimeOffset start, DateTimeOffset end, IReadOnlyList<SessionRecord> sessions, DateTimeOffset? editingStart, bool sessionRunning)
+    public static string? Validate(
+        DateTimeOffset start, DateTimeOffset end, IReadOnlyList<SessionRecord> sessions, DateTimeOffset? editingStart, bool sessionRunning, DateTimeOffset now)
     {
         if (end <= start)
         {
@@ -33,6 +35,11 @@ public static class AddedSessionRules
         if (end - start > Longest)
         {
             return "A session can't be longer than 24 hours.";
+        }
+
+        if (end > now)
+        {
+            return "A past session must end by now.";
         }
 
         SessionRecord? newestRecorded = sessions.FirstOrDefault(session => session.Mode != SessionMode.Added);
