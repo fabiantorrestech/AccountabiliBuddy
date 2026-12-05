@@ -95,6 +95,11 @@ object BedtimeReminders {
     fun fire(context: Context, clock: ClockFormat, now: LocalDateTime = LocalDateTime.now()) {
         // ADR 68: an alarm set before ProductaBuddy took effect rings nothing (not here, not on the watch) and sets no next one.
         if ((context.applicationContext as com.accountabilibuddy.companion.CompanionApp).guidance.isCompanion) return
+        // ADR 68: the phone's pause (the master switch or the car) is quiet the way ProductaBuddy is: an alarm set before it rings nothing.
+        if ((context.applicationContext as CompanionApp).pause.isQuiet) {
+            quiet(context, now)
+            return
+        }
         val tonight = tonight(context, now, duringNight = true)
         val prefs = prefs(context, tonight?.night)
         val fired = prefs.getStringSet(KEY_FIRED, emptySet()).orEmpty().toMutableSet()
@@ -114,6 +119,18 @@ object BedtimeReminders {
             }
         prefs.edit().putStringSet(KEY_FIRED, fired).apply()
         refresh(context, clock, now)
+    }
+
+    /**
+     * Paused (the master switch or the car, ADR 68): nothing rings. The next reminder's alarm and the countdown go, and snoozes that
+     * fell due are dropped; tonight's record is kept, so the first refresh after the pause sets the next one again (a reminder
+     * missed meanwhile does not ring late: past the grace it is skipped).
+     */
+    fun quiet(context: Context, now: LocalDateTime = LocalDateTime.now()) {
+        val nowInstant = now.atZone(ZoneId.systemDefault()).toInstant()
+        snoozes(context).filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.keys.forEach { clearSnooze(context, it) }
+        context.getSystemService(AlarmManager::class.java).cancel(firePending(context))
+        NotificationManagerCompat.from(context).cancel(COUNTDOWN_ID)
     }
 
     /**

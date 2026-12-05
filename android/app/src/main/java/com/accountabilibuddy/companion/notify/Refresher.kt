@@ -97,6 +97,9 @@ object Refresher {
             if (!quiet) {
                 // ADR 38: tonight's reminders follow bedtime; the countdown redraws every minute.
                 runCatching { BedtimeReminders.refresh(context, clock, now) }
+            } else if (app.pause.isQuiet) {
+                // ADR 68: paused (the master switch or the car), no bedtime reminder rings: the alarm set before and the countdown go.
+                runCatching { BedtimeReminders.quiet(context) }
             }
             // ADR 79 (GS4): the steps and sleep this phone measured become goal entries (only when a value changed).
             runCatching { com.accountabilibuddy.companion.goals.PhoneGoalDerived.refresh(app) }
