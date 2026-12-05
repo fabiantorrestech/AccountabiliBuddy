@@ -103,7 +103,8 @@ public sealed class BackupRestoreService
 
         try
         {
-            await _received.AcceptAsync(file with { PastKeys = null }, SyncDeviceCard.MethodFile, []);
+            // PC-SYNC-8: the stripped copy, as every other path keeps (the shared lists, task, goal and note parts never stay in the clear).
+            await _received.AcceptAsync(SyncCoordinator.KeptCopy(file, file.Steps), SyncDeviceCard.MethodFile, []);
             // A device that is linked in the group is not marked removed (it was added again after the backup's removal).
             if (held is null || _removal.IsRemoved(id))
             {
