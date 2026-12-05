@@ -226,9 +226,9 @@ object Ps6aSelfCheck {
             listOf(launch, lunchLift, lock, choice, curbox, handover).all { it != null && !it.contains("Instant.now()") && !it.contains("System.currentTimeMillis") && !it.contains("LocalDateTime.now()") })
         report.check("ps6a/sources: the built-in screen's reopen decision runs on trusted time (EssentialsReturnWatch)",
             activity != null && !Regex("""runningSessionStart\(app, Instant\.now\(\)\)""").containsMatchIn(activity) &&
-                activity.contains("runningSessionStart(app, TrustedTime.now())") &&
-                activity.substringAfter("private fun onTick()").substringBefore("val sessionRunning").contains("val now = TrustedTime.now()") &&
-                activity.substringAfter("val sessionRunning").contains("runningSessionStart(app, now)"))
+                activity.contains("sessionWithEssentials(app, TrustedTime.now())") &&
+                activity.substringAfter("private fun onTick()").contains("TickProbe(app, TrustedTime.now(), nowMs)") &&
+                activity.substringAfter("private fun sessionWithEssentials(").contains("runningSessionStart(app, now) != null && EssentialsLaunch.essentialsOnUnlock(app, now)"))
 
         // B2: the night.
         report.check("ps6a/sources (B2): a session takes over the night (unlock and the night lock), then the 5-minute hold",

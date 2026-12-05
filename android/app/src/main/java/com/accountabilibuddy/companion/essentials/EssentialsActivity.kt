@@ -202,9 +202,14 @@ class EssentialsActivity : ComponentActivity() {
         /** Which list: an [EssentialsKind] name (Focus when missing). */
         const val EXTRA_KIND = "kind"
 
-        /** Opens the essentials screen of [kind] (from the work card, emergency time, or an unlock during a session or the night). */
+        /**
+         * Opens the essentials screen of [kind] (from the work card, emergency time, or an unlock during a session or the night).
+         * Always a fresh screen with this intent: the screen is singleTask in its own task and has no onNewIntent, so without
+         * CLEAR_TASK a background arrange, test or bedtime screen would be brought back with its old intent instead.
+         */
         fun intent(context: Context, kind: EssentialsKind = EssentialsKind.Focus): Intent =
-            Intent(context, EssentialsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            Intent(context, EssentialsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(EXTRA_KIND, kind.name)
 
         /** The same screen to arrange (Settings → Essentials, Settings → Sleep → Bedtime essentials). */

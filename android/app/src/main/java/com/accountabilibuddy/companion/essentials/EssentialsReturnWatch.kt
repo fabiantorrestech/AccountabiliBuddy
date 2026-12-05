@@ -21,11 +21,12 @@ import java.time.Instant
  *
  * It starts when the session's Essentials screen goes to the background ([start]) and ticks every
  * [EssentialsReturnRules.TICK_MS] on the main looper (a Handler: no wake lock, no alarm; it doesn't tick while the CPU sleeps).
- * Each tick runs the cheap checks first ([EssentialsReturnRules.decide]) and reads the app in front only when they all pass.
- * It asks for the screen again at every tick until the screen is back (a start Android quietly blocked is retried), and stops:
+ * Each tick asks [EssentialsReturnRules.decide], which reads the phone through [TickProbe] cheapest first and only as far as
+ * it needs (the app in front last). It asks for the screen again at every tick until the screen is back (a start Android
+ * quietly blocked is retried), and stops:
  * - when the screen shows again ([stop] from the screen's resume);
  * - when the app itself closed the screen (lunch, [stop]);
- * - when the session ends;
+ * - when the session ends, or Essentials isn't part of it;
  * - when LockMyPhone-Extended is the lock (ADR 73: the built-in screen never shows then).
  *
  * With the screen off it keeps ticking (only the cheap checks), because the unlock path may be off or blocked.
@@ -37,7 +38,8 @@ object EssentialsReturnWatch {
 
     // The app in front that came forward last. The usage log only holds the moment an app came forward, so the first read
     // looks back an hour; after that only the time since the last read (the last answer stands until something else comes
-    // forward). Own screens are left out by the reader, the home screen is not (it counts as not an essential).
+    // forward). Own screens are left out by the reader (they are asked through the app's flags), the home screen is not (it
+    // counts as not an essential).
     private const val FRONT_LOOKBACK_SECONDS = 3_600L
 
     private val main = Handler(Looper.getMainLooper())
@@ -46,7 +48,7 @@ object EssentialsReturnWatch {
     private var leftAtMs = 0L
     private var openedEssential = false
     private var awakeSinceMs: Long? = null
-    private var attemptsThisAwake = 0
+    private var attempts = 0
     private var front: Pair<String, String?>? = null
     private var frontCheckedAt: Instant? = null
 
@@ -58,8 +60,8 @@ object EssentialsReturnWatch {
      */
     fun start(context: Context, openedEssentialFromScreen: Boolean) {
         val app = context.applicationContext as CompanionApp
-        // Nothing to come back to outside a session.
-        if (EssentialsLaunch.runningSessionStart(app, TrustedTime.now()) == null) {
+        // Nothing to come back to outside a session, or in one without Essentials.
+        if (!sessionWithEssentials(app, TrustedTime.now())) {
             stop()
             return
         }
@@ -71,7 +73,10 @@ object EssentialsReturnWatch {
         leftAtMs = nowMs
         openedEssential = openedEssentialFromScreen
         awakeSinceMs = if (isAwake(app)) nowMs else null
-        attemptsThisAwake = 0
+        attempts = 0
+        // A fresh look at the usage log for this time away.
+        front = null
+        frontCheckedAt = null
         main.postDelayed(tick, EssentialsReturnRules.TICK_MS)
         Log.d(TAG, "watching (opened an essential: $openedEssentialFromScreen)")
     }
@@ -87,61 +92,54 @@ object EssentialsReturnWatch {
         val app = appContext as? CompanionApp ?: return stop()
         if (!running) return
         val nowMs = SystemClock.elapsedRealtime()
-        val now = TrustedTime.now()
 
-        val awake = isAwake(app)
-        if (!awake) {
-            awakeSinceMs = null
-        } else if (awakeSinceMs == null) {
-            // A new screen-on period.
-            awakeSinceMs = nowMs
-            attemptsThisAwake = 0
-        }
+        // The screen-on period is followed at every tick (cheap), whatever the rules ask.
+        if (!isAwake(app)) awakeSinceMs = null else if (awakeSinceMs == null) awakeSinceMs = nowMs
 
-        val sessionRunning = EssentialsLaunch.runningSessionStart(app, now) != null
-        val usageAccess = PhoneUsageReader(app).hasAccess()
-        val conditions = EssentialsReturnRules.Conditions(
-            sessionRunning = sessionRunning,
-            // Read only during a session (it asks the package manager); with no session the watch stops anyway.
-            lockMyPhoneLocks = sessionRunning && SessionLock.lockMyPhoneLocks(app, now),
-            essentialsOnScreen = app.essentialsOnScreen,
-            awake = awake,
-            awakeForMs = awakeSinceMs?.let { nowMs - it } ?: 0L,
-            inCall = PhoneDownLaunch.inCall(app),
-            emergency = app.emergency.isActive(now),
-            lunch = app.lunch.isOnLunch(now),
-            workUse = app.workUse.active(now) != null,
-            ourScreenUp = app.ringOnScreen || app.phoneDownOnScreen,
-            usageAccess = usageAccess,
-            msSinceLeft = nowMs - leftAtMs,
-            openedEssentialFromScreen = openedEssential,
-            attemptsThisAwake = attemptsThisAwake,
-        )
-
-        var step = EssentialsReturnRules.decide(conditions)
-        if (step == EssentialsReturnRules.Step.CHECK_FRONT) {
-            step = EssentialsReturnRules.afterFront(essentialInFront(app))
-        } else if (!usageAccess) {
-            front = null
-            frontCheckedAt = null
-        }
-
-        when (step) {
+        val probe = TickProbe(app, TrustedTime.now(), nowMs)
+        when (EssentialsReturnRules.decide(probe, nowMs - leftAtMs, openedEssential, attempts)) {
             EssentialsReturnRules.Step.STOP -> {
-                Log.d(TAG, if (sessionRunning) "LockMyPhone-Extended is the lock: stopping" else "session over: stopping")
+                Log.d(TAG, "session over, no Essentials in it, or LockMyPhone-Extended is the lock: stopping")
                 stop()
                 return
             }
             EssentialsReturnRules.Step.REOPEN -> {
-                attemptsThisAwake++
-                Log.i(TAG, "bringing Essentials back (attempt $attemptsThisAwake this screen-on)")
-                // Not EssentialsLaunch.showEssentials: that sends LockMyPhone-Extended's hold again; the check above already ruled it out.
+                attempts++
+                Log.i(TAG, "bringing Essentials back (attempt $attempts)")
+                // Not EssentialsLaunch.showEssentials: that sends LockMyPhone-Extended's hold again; the rules already ruled it out.
                 Takeover.startFromBackground(app, EssentialsActivity.intent(app, EssentialsKind.Focus))
             }
-            EssentialsReturnRules.Step.WAIT, EssentialsReturnRules.Step.CHECK_FRONT -> Unit
+            EssentialsReturnRules.Step.WAIT -> Unit
         }
         main.postDelayed(tick, EssentialsReturnRules.TICK_MS)
     }
+
+    /** The phone at one tick, each answer read only when the rules ask for it. */
+    private class TickProbe(private val app: CompanionApp, private val now: Instant, private val nowMs: Long) : EssentialsReturnRules.Probe {
+        override fun sessionWithEssentials() = sessionWithEssentials(app, now)
+        override fun awakeForMs() = awakeSinceMs?.let { nowMs - it }
+        override fun lockMyPhoneLocks() = SessionLock.lockMyPhoneLocks(app, now)
+        override fun essentialsOnScreen() = app.essentialsOnScreen
+        override fun ownScreenUp() = app.appOnScreen || app.chooserOnScreen || app.ringOnScreen || app.phoneDownOnScreen || app.nudgeOnScreen
+        override fun inCall() = PhoneDownLaunch.inCall(app)
+        override fun emergency() = app.emergency.isActive(now)
+        override fun lunch() = app.lunch.isOnLunch(now)
+        override fun workUse() = app.workUse.active(now) != null
+        override fun usageAccess(): Boolean {
+            val access = PhoneUsageReader(app).hasAccess()
+            // Taken away after a read: the remembered answer is stale and nothing can refresh it.
+            if (!access) {
+                front = null
+                frontCheckedAt = null
+            }
+            return access
+        }
+        override fun essentialInFront() = essentialInFront(app)
+    }
+
+    // A session runs and Essentials is part of it (the "During focus sessions" switch; a ProductaBuddy session's profile).
+    private fun sessionWithEssentials(app: CompanionApp, now: Instant): Boolean =
+        EssentialsLaunch.runningSessionStart(app, now) != null && EssentialsLaunch.essentialsOnUnlock(app, now)
 
     // An essential app (whole, or the allowed screen of it), the phone's dialer or its clock in front.
     private fun essentialInFront(app: CompanionApp): Boolean {

@@ -29,7 +29,7 @@ internal fun EssentialsOverlaySetupPage() {
         Text("Essentials comes back after Home", style = MaterialTheme.typography.headlineSmall)
         Text(
             "During a session, Home or a swipe away in Recents no longer gets you out of the Essentials screen: it comes back " +
-                "every few seconds until it's on screen again (never over a call, an essential app or emergency phone time).",
+                "every few seconds until it's on screen again (never over a call, an essential app or this app's own screens).",
         )
         Text("Android lets the app bring it back only with \"Display over other apps\" on for AccountabiliBuddy.")
         OutlinedButton(
