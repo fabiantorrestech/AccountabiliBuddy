@@ -144,7 +144,9 @@ public sealed class BedtimeReminderService : IDisposable
 
         DateTime now = TimeZoneInfo.ConvertTime(_time.GetUtcNow(), _time.LocalTimeZone).DateTime;
         LocalWindow night = _sleep.Schedule(_plan()).NightAround(now);
-        if (night.End <= night.Start || now >= night.Start)
+        // The night that has begun still counts until its wake time, so the reminder at bedtime (0 minutes before) and a snooze ending at
+        // or after bedtime still ring; each only on time (within the grace), so nothing stale rings in the middle of the night.
+        if (night.End <= night.Start)
         {
             FireSnoozes(now, null);
             return;
@@ -179,6 +181,13 @@ public sealed class BedtimeReminderService : IDisposable
         {
             _state.Snoozes.Remove(number);
             Save();
+
+            // Only on time, as the due reminders: a snooze that ended long ago (the PC was asleep or off) stays quiet.
+            if (now - at > BedtimeReminderTimes.Grace)
+            {
+                continue;
+            }
+
             BedtimeReminderTimes.Due? reminder = due?.FirstOrDefault(d => d.Number == number);
             AlarmDue?.Invoke(this, new BedtimeAlarm(number, reminder?.Count ?? number, $"Bedtime · {number}/{reminder?.Count ?? number}", "Snoozed reminder: time for bed."));
         }
