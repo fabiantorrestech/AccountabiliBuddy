@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Globalization;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Tasks;
@@ -18,7 +17,7 @@ namespace AccountabiliBuddy.App.ViewModels;
 /// action; Cancel or Esc goes back to the add box, which still holds its text and chips. Titles, steps and notes are the user's text:
 /// never logged.
 /// </summary>
-public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
+public sealed partial class TaskDraftViewModel : ObservableObject
 {
     private readonly TasksViewModel _owner;
     private readonly List<string> _tags;
@@ -190,10 +189,6 @@ public sealed partial class TaskDraftViewModel : ObservableObject, IDisposable
 
     /// <summary>The due date, only where it shows.</summary>
     public DateOnly? DueOn => ShowsDue && DueDate is DateTime date ? DateOnly.FromDateTime(date) : null;
-
-    public void Dispose()
-    {
-    }
 
     private void ToggleTag(string tag)
     {

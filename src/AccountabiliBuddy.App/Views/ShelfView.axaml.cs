@@ -113,6 +113,7 @@ public partial class ShelfView : UserControl
     private const double SplitKeyStep = 0.02;
 
     private TaskColumnsPanel? _columnsPanel;
+    private bool _bandRowHooked;
     private TaskColumnSplitPair? _dragPair;
 
     protected override void OnLoaded(RoutedEventArgs e)
@@ -143,6 +144,12 @@ public partial class ShelfView : UserControl
         }
 
         _columnsPanel = panel;
+        if (!_bandRowHooked)
+        {
+            _bandRowHooked = true;
+            BandRow.PropertyChanged += OnBandRowPropertyChanged;
+        }
+
         panel.SplitHandleChanged += OnSplitHandleChanged;
         panel.SizeChanged += OnColumnsSizeChanged;
         PlaceHandle();
@@ -162,6 +169,14 @@ public partial class ShelfView : UserControl
         if (Math.Abs(_columnsPanel.RightReserve - reserve) > 0.5)
         {
             _columnsPanel.RightReserve = reserve;
+        }
+    }
+
+    private void OnBandRowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+        {
+            FitRailsToBands();
         }
     }
 

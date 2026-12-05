@@ -208,10 +208,12 @@ public sealed partial class TaskToastViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // The toast that offered Undo keeps it when it turns into the "hidden" explanation.
+        Func<Task>? keptUndo = _undo;
         switch (_goTo(id))
         {
             case TaskJumpOutcome.Hidden:
-                Show("Hidden by the current view", TaskToastLength.Explanation, undo: null, "Show", () => ShowTask(id));
+                Show("Hidden by the current view", TaskToastLength.Explanation, keptUndo, "Show", () => ShowTask(id));
                 break;
             case TaskJumpOutcome.Gone:
                 Show(TaskGoneText, TaskToastLength.Plain, undo: null);

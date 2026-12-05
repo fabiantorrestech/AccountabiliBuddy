@@ -45,10 +45,18 @@
             <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
         </Style>
         <Style Selector="Button.toastText:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
         </Style>
         <Style Selector="Button.toastText:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.toastText:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
         </Style>
         <Style Selector="Button.toastText:pointerover:not(:disabled) TextBlock">

@@ -206,7 +206,6 @@ public sealed partial class TasksViewModel
             return;
         }
 
-        _draft.Dispose();
         _draft = null;
         RaiseEditor();
         AddBox.Open();
@@ -260,7 +259,6 @@ public sealed partial class TasksViewModel
             return;
         }
 
-        draft.Dispose();
         _draft = null;
         RaiseEditor();
         AddBox.ClearAfterDetails();
