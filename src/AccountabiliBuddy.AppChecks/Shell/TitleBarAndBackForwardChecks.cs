@@ -554,53 +554,24 @@ internal static class TitleBarAndBackForwardChecks
             && sessionXaml.Contains("Text=\"{Binding EndsShortText}\" ToolTip.Tip=\"{Binding EndsText}\"", StringComparison.Ordinal)
             && sessionVm.Contains("ToString(\"h:mm\", CultureInfo.InvariantCulture)", StringComparison.Ordinal)
             && sessionVm.Contains("EndsShortText = EndsFor(state, now, zone, at => ShortClock(at, zone));", StringComparison.Ordinal));
-        string rules = File.ReadAllText(RepoPaths.Root + "/doc/hard-rules.md");
-        Check("tbfix2/docs: hard-rules › UI records the owner's title-bar exception to \"session start or end keeps the layout\"",
-            rules.Contains("owner-approved exception", StringComparison.OrdinalIgnoreCase));
+        // Rule 7's title-bar note: the owner's cemented session slot of 2026-11-27 (81bb1e5e), which replaced the 2026-11-14 exception.
+        string rules = File.ReadAllText(RepoPaths.Root + "/doc/hard-rules.md").Replace("\r\n", "\n");
+        int rule7At = rules.IndexOf("7. **Session start or end keeps the layout.**", StringComparison.Ordinal);
+        int rule7End = rule7At > 0 ? rules.IndexOf("\n### ", rule7At, StringComparison.Ordinal) : -1;
+        string rule7 = rule7At > 0 && rule7End > rule7At ? rules[rule7At..rule7End] : string.Empty;
+        Check("tbfix2/docs: hard-rules › UI rule 7 records the owner's cemented title-bar session slot (it replaced the 2026-11-14 exception): full width always, extras only whole in the free room, never over the noise control",
+            rule7.Contains("**The PC title bar: a cemented session slot (owner 2026-11-27; replaces the owner-approved exception of 2026-11-14", StringComparison.Ordinal)
+            && rule7.Contains("The title bar keeps its layout too.", StringComparison.Ordinal)
+            && rule7.Contains("each always takes its slot's full width, which depends only on the window's width", StringComparison.Ordinal)
+            && rule7.Contains("open leftwards into the slot's free room and are shown only whole", StringComparison.Ordinal)
+            && rule7.Contains("never trimmed, so they never spill over the noise control and opening them moves nothing", StringComparison.Ordinal)
+            && !rule7.Contains("eases over about 200 ms", StringComparison.Ordinal) && !rule7.Contains("takes only the room its state needs", StringComparison.Ordinal),
+            rule7.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-        // The layout: the start group gives way first, then the reserving end child's room; nothing overlaps at 901.
-        var tbStart = new AccountabiliBuddy.App.Controls.GiveWayPanel();
-        var tbNav = new TitleBarFixedBox(56);
-        var tbLine1 = new TitleBarFixedBox(19);
-        var tbName = new TitleBarFixedBox(110);
-        var tbLine2 = new TitleBarFixedBox(21);
-        var tbNoise = new TitleBarFixedBox(230) { MinWidth = 156 };
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetFirstMinWidth(tbNoise, 204);
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetHideBelow(tbName, 44);
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetIsDivider(tbLine1, true);
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetIsDivider(tbLine2, true);
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetOrder(tbName, 2);
-        AccountabiliBuddy.App.Controls.GiveWayPanel.SetOrder(tbNoise, 1);
-        tbStart.Children.AddRange([tbNav, tbLine1, tbName, tbLine2, tbNoise]);
-        var tbSession = new TitleBarReservingBox(372, 152);
-        var tbEnd = new TitleBarFixedBox(316);
-        var tbBar = new AccountabiliBuddy.App.Controls.TitleBarLayout();
-        AccountabiliBuddy.App.Controls.TitleBarLayout.SetSlot(tbStart, AccountabiliBuddy.App.Controls.TitleBarSlot.Start);
-        AccountabiliBuddy.App.Controls.TitleBarLayout.SetSlot(tbSession, AccountabiliBuddy.App.Controls.TitleBarSlot.End);
-        AccountabiliBuddy.App.Controls.TitleBarLayout.SetSlot(tbEnd, AccountabiliBuddy.App.Controls.TitleBarSlot.End);
-        tbBar.Children.AddRange([tbStart, tbSession, tbEnd]);
-        (double SessionLeft, double SessionRight, double StartRight, double Noise, double Name, double NavWidth, double Line2) LayOut(double width)
-        {
-            tbBar.InvalidateMeasure();
-            tbStart.InvalidateMeasure();
-            tbSession.InvalidateMeasure();
-            foreach (Avalonia.Controls.Control child in tbStart.Children)
-            {
-                child.InvalidateMeasure();
-            }
-
-            tbBar.Measure(new Avalonia.Size(width, 40));
-            tbBar.Arrange(new Avalonia.Rect(0, 0, width, 40));
-            return (tbSession.Bounds.X, tbSession.Bounds.Right, tbStart.Bounds.Right, tbNoise.Bounds.Width, tbName.Bounds.Width, tbNav.Bounds.Width, tbLine2.Opacity);
-        }
-
-        var wide = LayOut(1440);
-        var narrow = LayOut(901);
-        Check("tbfix/layout: wide, nothing gives way and the session control's right edge sits against the right group",
-            wide.Name == 110 && wide.Noise == 230 && Math.Abs(wide.SessionRight - (1440 - 316)) < 0.5 && wide.StartRight <= wide.SessionLeft, wide.ToString());
-        // The bar as rebuilt (owner 2026-11-27, 81bb1e5e): the left group is back / forward │ the app name and its mode badge; the sound name
-        // is no longer in it but in the noise control's cemented slot at the right. A narrower window takes the noise slot down first, then
-        // the session slot, each to its floor, and only then the app name. The slot widths are the ones MainWindow.axaml sets.
+        // The layout, on a model of the bar as rebuilt (owner 2026-11-27, 81bb1e5e): the left group is back / forward │ the app name and its
+        // mode badge; the sound name is no longer in it but in the noise control's cemented slot at the right. A narrower window takes the
+        // noise slot down first, then the session slot, each to its floor, and only then the app name. The slot widths are the ones
+        // MainWindow.axaml sets; the right group (title-bar menu and window buttons) is a 190 wide box.
         int noiseTagEnd = noiseSlotAt > 0 ? windowXaml.IndexOf(">", noiseSlotAt, StringComparison.Ordinal) : -1;
         string noiseTag = noiseSlotAt > 0 && noiseTagEnd > noiseSlotAt ? windowXaml[noiseSlotAt..noiseTagEnd] : string.Empty;
         bool slotsAsBuilt = sessionTag.Contains("controls:TitleBarLayout.CementedWidth=\"330\"", StringComparison.Ordinal)
@@ -655,8 +626,14 @@ internal static class TitleBarAndBackForwardChecks
         var nowSmallest = LayOutNow(901);
         var nowBelow = LayOutNow(850);
         var nowSqueezed = LayOutNow(800);
+        double squeezedLine = nowLine.Opacity;
         bool nowNeverOverlaps = new[] { nowWide, nowMid, nowSmallest, nowBelow, nowSqueezed }
             .All(laid => laid.StartRight <= laid.SessionLeft + 0.5 && laid.SessionRight <= laid.NoiseLeft + 0.5);
+        var nowWidest = LayOutNow(1440);
+        Check("tbfix/layout: wide, nothing gives way and the session control's right edge sits against the noise control, whose right edge sits against the right group",
+            slotsAsBuilt && nowWidest.Name == 110 && nowWidest.Noise == 228 && nowWidest.Session == 330
+            && Math.Abs(nowWidest.SessionRight - nowWidest.NoiseLeft) < 0.5 && Math.Abs(nowWidest.NoiseLeft + nowWidest.Noise - (1440 - 190)) < 0.5
+            && nowWidest.StartRight <= nowWidest.SessionLeft, nowWidest.ToString());
         Check("tbfix/layout: narrower, the sound name gives way first (the noise slot, to its floor), then the session slot, last the app name; back / forward keep their size",
             slotsAsBuilt
             && nowWide.Noise == 228 && nowWide.Session == 330 && nowWide.Name == 110
@@ -668,15 +645,20 @@ internal static class TitleBarAndBackForwardChecks
         Check("tbfix2/layout: an app name squeezed below 44 is left out (no lone \"…\"); back / forward and the mode badge keep their size",
             slotsAsBuilt && nowSqueezed.Name == 0 && nowSqueezed.NavWidth == 56 && nowSqueezed.Badge == 36 && nowSqueezed.Noise == 212 && nowSqueezed.Session == 212
             && nowSqueezed.StartRight <= nowSqueezed.SessionLeft + 0.5, nowSqueezed.ToString());
-        Check("tbfix/layout: at 901 the left group stops before the session control (its extras' room took the rest), the right edge stays, and the empty app name's line is dropped",
-            narrow.StartRight <= narrow.SessionLeft + 0.5 && Math.Abs(narrow.SessionRight - (901 - 316)) < 0.5 && narrow.SessionRight - narrow.SessionLeft >= 152
-            && narrow.Line2 == 0 && wide.Line2 == 1, narrow.ToString());
-        tbSession.Natural = 216;
-        var idleNarrow = LayOut(901);
-        Check("tbfix/layout: a narrower end child keeps the same right edge (the control grows and shrinks only to the left)",
-            Math.Abs(idleNarrow.SessionRight - narrow.SessionRight) < 0.5, $"{idleNarrow} vs {narrow}");
-        Check("tbfix2/layout: at 901 with only the Start pill's room taken, the sound name keeps its short name (room for the headphones notice)",
-            idleNarrow.Noise >= 204 && idleNarrow.StartRight <= idleNarrow.SessionLeft + 0.5, idleNarrow.ToString());
+        Check("tbfix/layout: at 901 the left group stops before the session control and keeps the app name whole, the right edges stay (session against the noise control, noise against the right group), and the 1 px line stays while the badge follows it",
+            slotsAsBuilt && nowSmallest.StartRight <= nowSmallest.SessionLeft + 0.5 && nowSmallest.Name == 110 && nowSmallest.Session >= 212
+            && Math.Abs(nowSmallest.SessionRight - nowSmallest.NoiseLeft) < 0.5 && Math.Abs(nowSmallest.NoiseLeft + nowSmallest.Noise - (901 - 190)) < 0.5
+            && squeezedLine == 1, $"{nowSmallest}, line at 800: {squeezedLine}");
+        // What the slots show changing (the Start pill alone instead of a running pill; a short sound name) moves nothing: cemented.
+        nowSession.Natural = 216;
+        nowNoise.Natural = 120;
+        var nowIdle = LayOutNow(901);
+        Check("tbfix/layout: a narrower end child keeps the same right edge (the control's cemented slot neither grows nor shrinks with what it shows, and the noise slot doesn't move)",
+            Math.Abs(nowIdle.SessionRight - nowSmallest.SessionRight) < 0.5 && Math.Abs(nowIdle.SessionLeft - nowSmallest.SessionLeft) < 0.5
+            && Math.Abs(nowIdle.NoiseLeft - nowSmallest.NoiseLeft) < 0.5 && nowIdle.Noise == nowSmallest.Noise,
+            $"{nowIdle} vs {nowSmallest}");
+        Check("tbfix2/layout: at 901 with only the Start pill showing, the noise slot keeps at least its floor (212: a short sound name, room for the headphones notice)",
+            slotsAsBuilt && nowIdle.Noise >= 212 && nowIdle.StartRight <= nowIdle.SessionLeft + 0.5, nowIdle.ToString());
 
         // The headphones notice in the name box.
         var plan = new AccountabiliBuddy.App.ViewModels.NoticeMarqueePlan(100, 250, reducedMotion: false);
