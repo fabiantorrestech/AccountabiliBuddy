@@ -523,6 +523,16 @@
                     <TextBlock Classes="muted" TextWrapping="Wrap" Text="Nothing to set up." />
                 </StackPanel>
 
+                <!-- Item 40: say the headphones' name before auto-play -->
+                <StackPanel IsVisible="{Binding IsHeadphoneName}" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
+                    <TextBlock Classes="body" TextWrapping="Wrap"
+                               Text="When your focus headphones connect, the PC can say &quot;Noise on Pixel Buds&quot; in them before the noise starts, so you know which pair took it. It uses a voice installed on this PC, never an online one; without one, the noise just starts." />
+                    <TextBlock Classes="muted" TextWrapping="Wrap"
+                               Text="Settings › Alerts &amp; on-screen › Play when headphones connect. Give each pair a name to say there, or leave it blank for its own name." />
+                    <Button Classes="pill" HorizontalAlignment="Left" Content="{Binding HeadphoneNameButtonText}" Command="{Binding TurnOnHeadphoneNameCommand}"
+                            AutomationProperties.Name="Turn on saying the headphones' name" />
+                </StackPanel>
+
                 <!-- Where the account's Tasks view comes from (owner, 2026-11-11) -->
                 <StackPanel IsVisible="{Binding IsTaskViewChooser}" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
                     <views:TaskViewChooserView DataContext="{Binding TaskViewChooser}" />

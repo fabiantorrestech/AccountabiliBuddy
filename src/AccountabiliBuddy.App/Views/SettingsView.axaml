@@ -926,6 +926,34 @@
                                 </StackPanel>
                             </Border>
                             <Border Classes="sRow">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Classes="sTitle" Text="Say the headphones' name first" />
+                                            <TextBlock Classes="sHint"
+                                                       Text="Before the noise starts, announces e.g. &quot;Noise on Pixel Buds&quot; in the headphones with a voice installed on this PC (never an online one), so you know which pair took it. It can say the name each pair has or a nickname you give it." />
+                                        </StackPanel>
+                                        <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding AnnounceName}" VerticalAlignment="Center" AutomationProperties.Name="Say the headphones' name first" />
+                                    </Grid>
+                                    <TextBlock Text="{Binding NoVoiceNote}" Foreground="{DynamicResource Ab.Waiting}" TextWrapping="Wrap"
+                                               IsVisible="{Binding NoVoiceNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                    <StackPanel Spacing="6" IsVisible="{Binding ShowsNicknames}">
+                                        <ItemsControl ItemsSource="{Binding Devices}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:HeadphoneChoiceViewModel">
+                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" Margin="0,2" IsVisible="{Binding IsChosen}">
+                                                        <TextBlock Text="{Binding NicknameLabel}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                        <TextBox Grid.Column="1" Width="240" MaxLength="60" Text="{Binding Nickname}" PlaceholderText="{Binding Name}"
+                                                                 LostFocus="OnHeadphoneNicknameLostFocus" AutomationProperties.Name="{Binding NicknameLabel}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Classes="sHint" Text="Leave a name blank to say the headphones' own name." />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Only at certain times" VerticalAlignment="Center" />
                                     <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding OnlyAtTimes}" VerticalAlignment="Center" AutomationProperties.Name="Only at certain times" />

@@ -353,7 +353,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsWelcome), nameof(IsLinkFirst), nameof(IsRestore), nameof(IsComputerType), nameof(IsImport), nameof(IsUsage), nameof(IsReview), nameof(IsBrowsers),
         nameof(IsBasics), nameof(IsWorkdays), nameof(IsColdTurkeyKeys), nameof(IsSpareKey), nameof(IsOwnRelay), nameof(IsDpAssistant), nameof(IsStartOfDay), nameof(IsTasks), nameof(IsPlanHelper), nameof(IsOverlayTaskbar), nameof(IsQuitSafeguard), nameof(IsShutdownRoutine), nameof(IsGuidance), nameof(IsPanelCtrlAlt), nameof(IsCalendarRules), nameof(IsAppearance), nameof(IsGoal), nameof(IsDone), nameof(StepTitle), nameof(StepNumberText), nameof(NextText),
-        nameof(IsTasksRedesign), nameof(IsTaskViewChooser), nameof(IsTaskRingDevices), nameof(IsTaskCalendarExport), nameof(IsGoalsIntro), nameof(IsTodayChoices), nameof(IsDeviceRoles), nameof(IsLabelCategories), nameof(IsNotesToSort))]
+        nameof(IsTasksRedesign), nameof(IsTaskViewChooser), nameof(IsTaskRingDevices), nameof(IsTaskCalendarExport), nameof(IsGoalsIntro), nameof(IsTodayChoices), nameof(IsDeviceRoles), nameof(IsLabelCategories), nameof(IsNotesToSort), nameof(IsHeadphoneName))]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BackCommand))]
     public partial AssistantStep Step { get; set; }
 
@@ -680,6 +680,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.DeviceRoles => "What is each device?",
         AssistantStep.LabelCategories => "Labels can have categories",
         AssistantStep.NotesToSort => "Come-backs and session notes are now in To sort",
+        AssistantStep.HeadphoneName => "Say the headphones' name first",
         AssistantStep.Goal => "How much focus a day?",
         _ => "All set",
     };
@@ -718,7 +719,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.CalendarRules => "Finish",
         AssistantStep.Appearance => "Finish",
         AssistantStep.TasksRedesign or AssistantStep.TaskViewChooser or AssistantStep.TaskRingDevices or AssistantStep.TaskCalendarExport
-            or AssistantStep.GoalsIntro or AssistantStep.TodayChoices or AssistantStep.DeviceRoles
+            or AssistantStep.GoalsIntro or AssistantStep.TodayChoices or AssistantStep.DeviceRoles or AssistantStep.HeadphoneName
             => IsLastPage(Step) ? "Finish" : "Next",
         AssistantStep.LabelCategories => AnyCategoryTicked ? "Create" : "Not now",
         AssistantStep.NotesToSort => "Got it",
@@ -966,6 +967,10 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
                 break;
             case AssistantStep.NotesToSort:
                 await FinishNotesToSortStepAsync();
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.HeadphoneName:
+                await FinishHeadphoneNameStepAsync();
                 GoToNextQuickStep();
                 break;
             default:

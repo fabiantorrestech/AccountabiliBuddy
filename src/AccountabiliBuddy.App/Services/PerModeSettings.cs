@@ -41,6 +41,8 @@ public static class PerModeSettings
         new(HeadphonesKey, "bluetooth", "Alerts & on-screen", "Play when Bluetooth headphones connect", OnOff),
         new(HeadphonesKey, "devices", "Alerts & on-screen", "Bluetooth headphones", Count),
         new(HeadphonesKey, "onlyAtTimes", "Alerts & on-screen", "Only at certain times", OnOff),
+        new(HeadphonesKey, "announceName", "Alerts & on-screen", "Say the headphones' name first", OnOff),
+        new(HeadphonesKey, "nicknames", "Alerts & on-screen", "Names to say", Names),
         new(OverlayKey, "style", "Alerts & on-screen", "On-screen timer style", Enum<OverlayStyle>),
         new(OverlayKey, "size", "Alerts & on-screen", "On-screen timer size", Enum<OverlaySize>),
         new(OverlayKey, "opacity", "Alerts & on-screen", "On-screen timer opacity at rest", Percent01),
@@ -77,6 +79,9 @@ public static class PerModeSettings
         value is null ? "Default" : $"{Math.Round(value.GetValue<double>() * 100).ToString(CultureInfo.InvariantCulture)}%";
 
     private static string Count(JsonNode? value) => value is JsonArray list ? (list.Count == 0 ? "None" : $"{list.Count} chosen") : "None";
+
+    // The names to say for headphones, by device: how many are set.
+    private static string Names(JsonNode? value) => value is JsonObject names && names.Count > 0 ? $"{names.Count} set" : "None";
 
     // An object (the overlay's placement): its contents, short, so two different ones read differently.
     private static string Set(JsonNode? value)

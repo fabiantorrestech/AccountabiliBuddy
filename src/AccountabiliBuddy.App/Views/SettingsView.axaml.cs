@@ -75,4 +75,13 @@ public partial class SettingsView : UserControl
             new FolderPickerOpenOptions { Title = "Folder of noise sounds", AllowMultiple = false });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
+
+    // "Name to say for …": saved when its box loses focus too, not only half a second after the last key.
+    private void OnHeadphoneNicknameLostFocus(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is TextBox { DataContext: HeadphoneChoiceViewModel device })
+        {
+            device.CommitNickname();
+        }
+    }
 }

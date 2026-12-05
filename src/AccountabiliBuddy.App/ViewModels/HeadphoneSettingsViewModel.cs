@@ -7,13 +7,17 @@ using CommunityToolkit.Mvvm.Input;
 namespace AccountabiliBuddy.App.ViewModels;
 
 /// <summary>
-/// Settings → Noise player → "Play when headphones connect": wired on/off, Bluetooth on/off and which paired devices.
-/// Changes apply at once.
+/// Settings → Noise player → "Play when headphones connect": wired on/off, Bluetooth on/off and which paired devices, and "Say the
+/// headphones' name first" with a name to say for each chosen device (item 40). Changes apply at once.
 /// </summary>
 public sealed partial class HeadphoneSettingsViewModel : ObservableObject
 {
+    // A voice check slower than this leaves it unknown (no note), checked again when the switch is next turned on.
+    private static readonly TimeSpan VoiceCheckTimeout = TimeSpan.FromSeconds(8);
+
     private readonly HeadphoneAutoPlayService _service;
     private bool _loading;
+    private bool? _hasVoice;
 
     public HeadphoneSettingsViewModel(HeadphoneAutoPlayService service)
     {
@@ -21,6 +25,7 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         _loading = true;
         Wired = service.Current.Wired;
         Bluetooth = service.Current.Bluetooth;
+        AnnounceName = service.Current.AnnounceName;
         LoadSchedule(service.Current);
         // Each choice reports a change as it's built, before it's in Devices; saving then would drop it.
         ShowChosen(service.Current.Devices);
@@ -29,10 +34,37 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         {
             _ = RefreshDevicesAsync();
         }
+
+        if (AnnounceName)
+        {
+            _ = CheckVoiceAsync();
+        }
+
+        // The setup assistant's page can turn the name on.
+        service.Changed += (_, _) =>
+        {
+            if (service.Current.AnnounceName != AnnounceName)
+            {
+                _loading = true;
+                AnnounceName = service.Current.AnnounceName;
+                _loading = false;
+            }
+        };
     }
 
     [ObservableProperty]
     public partial bool Wired { get; set; }
+
+    /// <summary>"Say the headphones' name first": before the noise starts, says "Noise on &lt;name&gt;" in the headphones.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsNicknames), nameof(NoVoiceNote))]
+    public partial bool AnnounceName { get; set; }
+
+    /// <summary>A name to say for each ticked Bluetooth device, shown with the switch on.</summary>
+    public bool ShowsNicknames => AnnounceName && Bluetooth && Devices.Any(device => device.IsChosen);
+
+    /// <summary>Shown with the switch on when this PC has no installed voice; empty while unknown.</summary>
+    public string NoVoiceNote => AnnounceName && _hasVoice == false ? "This PC has no installed voice, so the noise just starts." : string.Empty;
 
     [ObservableProperty]
     public partial bool Bluetooth { get; set; }
@@ -81,6 +113,15 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
 
     partial void OnWiredChanged(bool value) => _ = SaveAsync();
 
+    partial void OnAnnounceNameChanged(bool value)
+    {
+        _ = SaveAsync();
+        if (value)
+        {
+            _ = CheckVoiceAsync();
+        }
+    }
+
     partial void OnBluetoothChanged(bool value)
     {
         _ = SaveAsync();
@@ -101,7 +142,8 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         Devices.Clear();
         foreach (BluetoothAudioDevice device in all)
         {
-            Devices.Add(new HeadphoneChoiceViewModel(device, chosen.Any(other => other.Id == device.Id), () => _ = SaveAsync()));
+            Devices.Add(new HeadphoneChoiceViewModel(
+                device, chosen.Any(other => other.Id == device.Id), () => _ = SaveAsync(), _service.Current.NicknameFor(device.Id)));
         }
 
         _loading = false;
@@ -114,6 +156,7 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
         _loading = true;
         Wired = _service.Current.Wired;
         Bluetooth = _service.Current.Bluetooth;
+        AnnounceName = _service.Current.AnnounceName;
         LoadSchedule(_service.Current);
         Devices.Clear();
         ShowChosen(_service.Current.Devices);
@@ -128,7 +171,7 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
     {
         foreach (BluetoothAudioDevice device in chosen)
         {
-            Devices.Add(new HeadphoneChoiceViewModel(device, true, () => _ = SaveAsync()));
+            Devices.Add(new HeadphoneChoiceViewModel(device, true, () => _ = SaveAsync(), _service.Current.NicknameFor(device.Id)));
         }
 
         ShowStatus();
@@ -140,6 +183,47 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
             : Devices.Count == 0 ? "No paired Bluetooth audio devices. Pair them in Windows' Bluetooth settings, then press Look again."
             : Devices.Any(device => device.IsChosen) ? string.Empty
             : "Tick the headphones that should start the noise.";
+        OnPropertyChanged(nameof(ShowsNicknames));
+    }
+
+    // Once known it stays known; a check that doesn't answer in time leaves it unknown (no note).
+    private async Task CheckVoiceAsync()
+    {
+        if (_hasVoice is not null)
+        {
+            return;
+        }
+
+        Task<bool> check = _service.HasOfflineVoiceAsync();
+        if (await Task.WhenAny(check, Task.Delay(VoiceCheckTimeout)) == check)
+        {
+            _hasVoice = await check;
+            OnPropertyChanged(nameof(NoVoiceNote));
+        }
+    }
+
+    // The saved nicknames, with each listed device's as it is now (blank removes it); null when there are none.
+    private IReadOnlyDictionary<string, string>? Nicknames()
+    {
+        var nicknames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string id, string nickname) in _service.Current.Nicknames ?? new Dictionary<string, string>())
+        {
+            if (!string.IsNullOrWhiteSpace(nickname))
+            {
+                nicknames[id] = nickname.Trim();
+            }
+        }
+
+        foreach (HeadphoneChoiceViewModel device in Devices)
+        {
+            nicknames.Remove(device.Device.Id);
+            if (device.SavedNickname.Length > 0)
+            {
+                nicknames[device.Device.Id] = device.SavedNickname;
+            }
+        }
+
+        return nicknames.Count == 0 ? null : new SortedDictionary<string, string>(nicknames, StringComparer.Ordinal);
     }
 
     private void LoadSchedule(HeadphoneSettings settings)
@@ -186,6 +270,8 @@ public sealed partial class HeadphoneSettingsViewModel : ObservableObject
             Days = Days.Where(option => option.IsChosen).Select(option => (DayOfWeek)option.Value).ToList(),
             Start = TimeOnly.FromTimeSpan(StartTime ?? HeadphoneSettings.DefaultStart.ToTimeSpan()),
             End = TimeOnly.FromTimeSpan(EndTime ?? HeadphoneSettings.DefaultEnd.ToTimeSpan()),
+            AnnounceName = AnnounceName,
+            Nicknames = Nicknames(),
         });
     }
 }

@@ -571,7 +571,8 @@ public partial class App : Application
         _noise = new NoisePlayerService(
             () => new AccountabiliBuddy.Platform.Windows.Audio.WindowsNoisePlayer(), _noiseSettings, () => new Win32GlobalHotkey(), headphoneWatcher);
         _noise.Start();
-        _headphones = new HeadphoneAutoPlayService(documents, headphoneWatcher, _noise, time) { Modes = modeSettings };
+        _headphones = new HeadphoneAutoPlayService(
+            documents, headphoneWatcher, _noise, time, new AccountabiliBuddy.Platform.Windows.Audio.WindowsSpeechAnnouncer()) { Modes = modeSettings };
         _headphones.PlanProvider = () => effectivePlan.Current;
         _headphones.LoadBlocking();
         var noisePlayer = new NoisePlayerViewModel(_noise);
@@ -1264,6 +1265,7 @@ public partial class App : Application
             StepsMoved = _stepsMovedCard,
             // ADR 93: the label categories page, only with the task list in use.
             LabelCategories = taskStore.IsActive ? new AccountabiliBuddy.App.Services.Tasks.LabelGroupSetupService(taskStore, sessionTasks) : null,
+            Headphones = _headphones,
         };
         setupViewModel.OpenAssistant = () => ShowSetupAssistant(quick: false);
 
@@ -2684,7 +2686,7 @@ public partial class App : Application
         // The migration assistant: features added since the last version that aren't set up yet.
         var setupFeatures = new AccountabiliBuddy.App.Services.Setup.SetupFeaturesService(
             documents, () => AccountabiliBuddy.App.Services.Setup.SetupFeatures.All(coldTurkeyKeys, _coldTurkey!, syncSettings, _configuration, _startNudge!, dpAssistant, appTheme, sessionTasks, planHelperDismissals, overlaySettings, calendarOverlay, quitGuard, _shutdown!, _guidance!,
-                taskStore, taskAccount, _taskCalendarExport, _taskReminderSettings, () => _taskReminderAlerts?.HasPhones == true, _goals, todayLayout, deviceRoles), BackupService.AppVersion);
+                taskStore, taskAccount, _taskCalendarExport, _taskReminderSettings, () => _taskReminderAlerts?.HasPhones == true, _goals, todayLayout, deviceRoles, _headphones), BackupService.AppVersion);
         setupFeatures.LoadBlocking();
         _setupFeatures = setupFeatures;
         coldTurkeyKeys.Changed += (_, _) => setupFeatures.Refresh();
@@ -2692,6 +2694,7 @@ public partial class App : Application
         sessionTasks.Changed += (_, _) => setupFeatures.Refresh();
         syncSettings.Changed += (_, _) => setupFeatures.Refresh();
         quitGuard.Changed += (_, _) => setupFeatures.Refresh();
+        _headphones!.Changed += (_, _) => setupFeatures.Refresh();
         _guidance!.Changed += (_, _) => setupFeatures.Refresh();
         _coldTurkey!.Changed += (_, _) => setupFeatures.Refresh();
         // SR1-P1: the roles entry follows the roles (a pick, a received list, a device joining or leaving).
