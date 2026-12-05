@@ -11,6 +11,7 @@ import com.accountabilibuddy.companion.usage.PhoneUsageReader
 import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.essentials.EssentialsLaunch
 import com.accountabilibuddy.companion.nudge.Takeover
+import java.time.Duration
 import java.time.Instant
 
 /**
@@ -59,12 +60,34 @@ object PhoneDownLaunch {
     /**
      * Brings the screen back in [delayMs] when it should be there: the conditions hold ([applies]), the phone is unlocked
      * with the screen on, and no screen of ours is up. With Usage access an essential app in front is left alone and
-     * asked again every 3 s; without it nothing is known and the screen comes back. One re-open waits at a time.
+     * asked again every 3 s (however long it has been in front); without it nothing is known and the screen comes back.
+     * One re-open waits at a time.
      */
     fun scheduleReopen(context: Context, delayMs: Long, pocket: Boolean) {
         val appContext = context.applicationContext
         cancelReopen()
         val runnable = object : Runnable {
+            // The app in front that came forward last, kept between retries as EssentialsReturnWatch does: the usage log only holds the
+            // moment an app came forward, so the first read looks back an hour and each retry only since the last read. A fixed 30-s
+            // look-back lost an essential app 30 s after it opened, and the screen came back over it.
+            private var front: Pair<String, String?>? = null
+            private var frontCheckedAt: Instant? = null
+
+            private fun frontApp(now: Instant): Pair<String, String?>? {
+                val reader = PhoneUsageReader(appContext)
+                if (!reader.hasAccess()) {
+                    front = null
+                    frontCheckedAt = null
+                    return null
+                }
+                val sinceLast = frontCheckedAt?.let { Duration.between(it, now).seconds + 1 }
+                val fresh = sinceLast == null || sinceLast < 0 || sinceLast > FRONT_LOOKBACK_SECONDS
+                if (fresh) front = null
+                reader.foregroundApp(now, if (fresh) FRONT_LOOKBACK_SECONDS else sinceLast!!)?.let { front = it }
+                frontCheckedAt = now
+                return front
+            }
+
             override fun run() {
                 val app = appContext as CompanionApp
                 val now = Instant.now()
@@ -75,7 +98,7 @@ object PhoneDownLaunch {
                     return
                 }
 
-                val inFront = PhoneUsageReader(appContext).foregroundApp(now)
+                val inFront = frontApp(now)
                 if (inFront != null && app.essentials.isAllowed(inFront.first, inFront.second)) {
                     main.postDelayed(this, RETRY_MS)
                 } else {
@@ -95,6 +118,7 @@ object PhoneDownLaunch {
     }
 
     private const val RETRY_MS = 3_000L
+    private const val FRONT_LOOKBACK_SECONDS = 3_600L
 
     // A call, ringing too.
     fun inCall(context: Context): Boolean = context.getSystemService(AudioManager::class.java).mode.let {
