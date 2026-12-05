@@ -480,7 +480,11 @@ class CompanionApp : Application() {
     }
 
     /** Later items and come-backs sent to a running PC session, which leave their list once the PC takes them (Tasks, ADR 48). */
-    val todayHandoff by lazy { com.accountabilibuddy.companion.sync.TodayHandoff(this, sharedLists) { message -> pcRemote.tell(message) } }
+    val todayHandoff by lazy {
+        com.accountabilibuddy.companion.sync.TodayHandoff(
+            this, sharedLists, { id -> taskModel.lists.value.tasks.firstOrNull { it.id.equals(id, ignoreCase = true) }?.task },
+        ) { message -> pcRemote.tell(message) }
+    }
 
     /** "Play when headphones connect" (Settings → Noise player). */
     val headphones by lazy { com.accountabilibuddy.companion.noise.HeadphoneStore(this) }

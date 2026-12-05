@@ -314,7 +314,7 @@ class ShelfController(private val app: CompanionApp, private val sessionFull: ((
         } ?: return false
         if (!result.changed) return false
         if (viaPc) {
-            sendToPcSession(listOf(id), pc)
+            sendToPcSession(listOf(id), pc, added = true)
             return true
         }
 
@@ -438,14 +438,14 @@ class ShelfController(private val app: CompanionApp, private val sessionFull: ((
         )
     }
 
-    // This session during a PC's session: asked of the PC, one task at a time, as "Add to Today" always did.
-    private fun sendToPcSession(ids: List<String>, pc: TasksPc) {
+    // This session during a PC's session: asked of the PC, one task at a time, as "Add to Today" always did. [added]: just made in Next by add.
+    private fun sendToPcSession(ids: List<String>, pc: TasksPc, added: Boolean = false) {
         val old = TasksController(app) { message, _ -> toast(TasksToast(message)) }
         val tasks = store.lists.value.tasks.map { it.task }.filter { task -> task.isLive && ids.any { it.equals(task.id, ignoreCase = true) } }
         for (task in tasks) {
             when (task.bin) {
-                TaskBin.SORT -> old.addToToday(TaskRef(TaskKind.ComeBack, task.id), pc)
-                TaskBin.NEXT, TaskBin.LATER -> old.addToToday(TaskRef(TaskKind.Later, task.id), pc)
+                TaskBin.SORT -> old.addToToday(TaskRef(TaskKind.ComeBack, task.id), pc, added = added)
+                TaskBin.NEXT, TaskBin.LATER -> old.addToToday(TaskRef(TaskKind.Later, task.id), pc, added = added)
                 else -> toast(TasksToast("${pc.name}'s session is running: move this one there."))
             }
         }
