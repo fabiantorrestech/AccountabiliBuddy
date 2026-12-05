@@ -167,7 +167,10 @@ class PhoneDownActivity : ComponentActivity() {
                 // stops when the session is over, Essentials isn't part of it or LockMyPhone-Extended is the lock).
                 val app = application as CompanionApp
                 app.phoneDownOnScreen = false
-                com.accountabilibuddy.companion.essentials.EssentialsReturnWatch.start(app, openedEssentialFromScreen = false)
+                // Lunch closed it: the return watch stays off, as when the app closes Essentials for lunch (hard rules, Essentials).
+                if (!app.lunch.isOnLunch(Instant.now())) {
+                    com.accountabilibuddy.companion.essentials.EssentialsReturnWatch.start(app, openedEssentialFromScreen = false)
+                }
                 finish()
                 return
             }

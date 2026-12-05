@@ -162,7 +162,8 @@ object BedtimeReminders {
         NotificationManagerCompat.from(context).cancel(ALARM_ID)
         BedtimeAlarmActivity.stopIfShowing(number)
         if (fromHere) (context.applicationContext as CompanionApp).reminderRelay.send(tonight?.night, number, ReminderRelay.SNOOZE, until)
-        refresh(context, ClockFormat(is24Hour = false))
+        // ADR 68: while paused the countdown stays away (as the Refresher keeps it).
+        refresh(context, ClockFormat(is24Hour = false), countdown = !(context.applicationContext as CompanionApp).pause.isQuiet)
     }
 
     private fun show(context: Context, clock: ClockFormat, tonight: Tonight, due: BedtimeReminderTimes.Due, now: LocalDateTime) {

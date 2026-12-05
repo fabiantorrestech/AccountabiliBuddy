@@ -99,8 +99,10 @@ object Refresher {
                 runCatching { BedtimeReminders.refresh(context, clock, now) }
             } else if (app.pause.isQuiet) {
                 // ADR 68: paused (the master switch or the car), no bedtime reminder rings: the countdown and a ringing alarm go; the next
-                // reminder's alarm stays so the chain carries on (its fire() skips what falls due while paused).
+                // reminder's alarm stays so the chain carries on (its fire() skips what falls due while paused), and is set again here, so a
+                // reboot during the pause doesn't break it.
                 runCatching { BedtimeReminders.quiet(context) }
+                runCatching { BedtimeReminders.refresh(context, clock, now, countdown = false) }
             }
             // ADR 79 (GS4): the steps and sleep this phone measured become goal entries (only when a value changed).
             runCatching { com.accountabilibuddy.companion.goals.PhoneGoalDerived.refresh(app) }
