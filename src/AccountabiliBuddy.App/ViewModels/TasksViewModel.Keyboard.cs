@@ -138,8 +138,8 @@ public sealed partial class TasksViewModel
     }
 
     // The row the pages list for this task: the Shelf first (a Shelf task with a reminder due today is also listed under Today's Reminders
-    // due today). The task's own row; in a running session's Quiet view it may show only as its focused steps' rows. Session rows are
-    // keyed by their session or step key, so the match is by the task's id.
+    // due today). The task's own row: in a running session's Quiet view too, where its focused steps sit under it (AB fixes #50). Session
+    // rows are keyed by their session key, so the match is by the task's id.
     private (TaskSectionsPanelViewModel Panel, TaskSectionViewModel Section, TaskListRowViewModel Row)? FindRow(Guid id)
     {
         foreach (TaskSectionsPanelViewModel panel in new[] { Shelf.Panel, TodayTabPanel })

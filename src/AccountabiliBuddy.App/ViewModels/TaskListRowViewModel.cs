@@ -84,6 +84,9 @@ public sealed partial class TaskListRowViewModel : ObservableObject, ITaskMenuSo
     /// <summary>A This session task with no number of its own whose focused steps under it hold its places.</summary>
     public bool PlacesAreSteps => Number == 0 && StepLines.Any(line => line.IsNumbered);
 
+    /// <summary>A header over focused steps with no tick of its own (Quiet view): the title keeps the place the ticked rows have.</summary>
+    public bool HasUntickableStepsHeader => PlacesAreSteps && !HasToggle;
+
     /// <summary>The number left of the check box: This session's own number, else the row's place in its list.</summary>
     public int ShownNumber => Number > 0 ? Number : Position;
 
