@@ -25,6 +25,7 @@ public static class BedtimeReminderTimes
         return ordered.Select((r, i) => new Due(bedtime.AddMinutes(-r.MinutesBefore), i + 1, ordered.Count, r)).ToList();
     }
 
-    /// <summary>The night's id for dismissals: its bedtime's date ("2026-10-25").</summary>
-    public static string NightId(DateTime bedtime) => DateOnly.FromDateTime(bedtime.Hour < 12 ? bedtime.AddDays(-1) : bedtime).ToString("yyyy-MM-dd");
+    /// <summary>The night's id for dismissals: its bedtime's date ("2026-10-25"), Gregorian whatever the region (the phone's form).</summary>
+    public static string NightId(DateTime bedtime) =>
+        DateOnly.FromDateTime(bedtime.Hour < 12 ? bedtime.AddDays(-1) : bedtime).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 }

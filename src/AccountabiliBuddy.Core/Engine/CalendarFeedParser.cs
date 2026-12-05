@@ -57,7 +57,7 @@ public static class CalendarFeedParser
             string? sourceUid = string.IsNullOrEmpty(source.Uid) ? null : source.Uid;
             string uid = sourceUid ?? Guid.NewGuid().ToString("N");
             events.Add(new CalendarEvent(
-                $"{uid}@{localStart:yyyyMMddTHHmm}",
+                string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{uid}@{localStart:yyyyMMddTHHmm}"),
                 calendarId,
                 string.IsNullOrWhiteSpace(source.Summary) ? "(no title)" : source.Summary.Trim(),
                 localStart,
@@ -81,11 +81,11 @@ public static class CalendarFeedParser
     {
         if (source.RecurrenceIdentifier?.StartTime is CalDateTime original)
         {
-            return $"{ToLocal(original, zone):yyyyMMddTHHmm}";
+            return ToLocal(original, zone).ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         bool repeats = source.Properties.Any(property => property.Name is "RRULE" or "RDATE");
-        return repeats ? $"{ToLocal(occurrenceStart, zone):yyyyMMddTHHmm}" : null;
+        return repeats ? ToLocal(occurrenceStart, zone).ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture) : null;
     }
 
     private static DateTime ToLocal(CalDateTime value, TimeZoneInfo zone)

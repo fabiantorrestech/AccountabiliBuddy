@@ -47,7 +47,7 @@ public static partial class BeeminderEntries
     /// <summary>The entry's id for a goal's link and day: the same every time, on every read.</summary>
     public static Guid IdFor(Guid goalId, string key, DateOnly day)
     {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"beeminder|{goalId:D}|{key.ToLowerInvariant()}|{day:yyyy-MM-dd}"));
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"beeminder|{goalId:D}|{key.ToLowerInvariant()}|{day:yyyy-MM-dd}")));
         return new Guid(hash.AsSpan(0, 16));
     }
 
