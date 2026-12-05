@@ -167,6 +167,16 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
             }
         }
 
+        // The PC's add carries only the title, category, open steps, estimate and note, under a new id, and the original goes once the PC
+        // took it (a come-back is ticked instead, so it keeps its fields): a task with more would lose it, so it stays and nothing is sent.
+        if (ref.kind == TaskKind.Later || (ref.kind == TaskKind.ComeBack && lists.autoSaved.value.any { it.id == ref.id })) {
+            val lost = notCarried(ref.id)
+            if (lost.isNotEmpty()) {
+                say("${pc.name}'s session would take only its title, category, open steps, estimate and note; its ${lost.joinToString(", ")} would go. So it stays where it is: move it on ${pc.name}, or take those off first.", null)
+                return
+            }
+        }
+
         // A full checklist parks a 4th task as a bare come-back: a Later item's note, steps, estimate and due date would not go with it.
         if (ref.kind == TaskKind.Later && pc.checklist.tasks.size >= OverLimitStore.MAX_TASKS) {
             say("${pc.name}'s session already has ${OverLimitStore.MAX_TASKS} tasks. It may park this as a bare come-back, so it stays in Later.", null)
@@ -205,6 +215,29 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
 
         app.todayHandoff.hold(taskId.toString(), source, sentStamp)
         say("Sent to ${pc.name}. It stays here until ${pc.name} has added it as a task (a full list parks it instead, and then it stays).", null)
+    }
+
+    /** What task [id] holds that a `taskAdd` to a PC's session doesn't carry (from the task list; the old lists' fields without it). */
+    private fun notCarried(id: String): List<String> {
+        val task = app.taskModel.lists.value.tasks.firstOrNull { it.id.equals(id, ignoreCase = true) }?.task
+        if (task == null) {
+            val later = lists.later.value.firstOrNull { it.id == id }
+            val saved = lists.autoSaved.value.firstOrNull { it.id == id }
+            return listOfNotNull(
+                "due date".takeIf { later?.dueOn != null },
+                "tags".takeIf { !later?.labels.isNullOrEmpty() || !saved?.labels.isNullOrEmpty() },
+                "done steps".takeIf { later?.subtasks.orEmpty().any { it.isDone } },
+            )
+        }
+
+        return listOfNotNull(
+            "due date".takeIf { task.dueOn != null || task.dueAt != null || task.cantMiss },
+            "reminders".takeIf { !task.reminders.isNullOrEmpty() },
+            "tags".takeIf { !task.tags.isNullOrEmpty() },
+            "goal link".takeIf { task.goalId != null },
+            "highlight".takeIf { task.highlight },
+            "done steps".takeIf { task.steps.orEmpty().any { it.isDone } },
+        )
     }
 
     /** "Move to Later" for a next-session task or a come-back. */
