@@ -3318,6 +3318,7 @@ public partial class App : Application
     private void CreateTrayIcon()
     {
         var quickItem = new NativeMenuItem($"Quick session…  ({_quickSession!.Preferences.Hotkey})");
+        _quickSession.HotkeyChanged += (_, _) => quickItem.Header = $"Quick session…  ({_quickSession.Preferences.Hotkey})";
         quickItem.Click += (_, _) => _quickSession.Show();
 
         var openItem = new NativeMenuItem($"Open {AppBrand.Name}");

@@ -122,8 +122,12 @@ public sealed class QuickSessionService
         HotkeyError = null;
         Preferences = Preferences with { Hotkey = chord.ToString() };
         await SavePreferencesAsync();
+        HotkeyChanged?.Invoke(this, EventArgs.Empty);
         return null;
     }
+
+    /// <summary>Raised when the shortcut changed (the tray's "Quick session…" item shows it).</summary>
+    public event EventHandler? HotkeyChanged;
 
     public void Show()
     {
