@@ -2,6 +2,9 @@ package com.accountabilibuddy.companion.setup
 
 import android.content.Context
 import com.accountabilibuddy.companion.curbox.CurboxClient
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** A feature that needs setting up on the phone, for the migration assistant ("What's new"). */
 data class SetupFeature(
@@ -195,10 +198,22 @@ object SetupFeatures {
             },
             setUp = {
                 done(it, HEADPHONE_NAME) ||
-                    (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value.announceName
+                    (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).headphones.settings.value.announceName ||
+                    announceNameOnInAnyModeCopy(it)
             },
         ),
     )
+
+    /** True when the copy kept for either mode (ADR 69, preferences "modeSettings") has "say the name" on, so a mode switch can't make it pending again. */
+    private fun announceNameOnInAnyModeCopy(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(com.accountabilibuddy.companion.guidance.PhoneModeSettings.PREFS, Context.MODE_PRIVATE)
+        return com.accountabilibuddy.companion.guidance.GuidanceMode.values().any { mode ->
+            val text = prefs.getString("headphones.${mode.name}", null) ?: return@any false
+            runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject["announceName"]?.jsonPrimitive?.boolean == true
+            }.getOrDefault(false)
+        }
+    }
 
     fun pending(context: Context): List<SetupFeature> = all.filter { it.relevant(context) && !it.setUp(context) }
 

@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
@@ -162,6 +163,8 @@ private fun NicknameField(deviceName: String, saved: String, onSave: (String) ->
         delay(NICKNAME_SAVE_DELAY_MILLIS)
         commit()
     }
+    // Leaving within the delay cancels the effect above and focus loss on dispose isn't guaranteed: save what is pending.
+    DisposableEffect(Unit) { onDispose { commit() } }
     AbTextField(
         value = text,
         onValueChange = { text = it },
