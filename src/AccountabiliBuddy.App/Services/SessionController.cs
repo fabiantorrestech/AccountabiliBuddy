@@ -107,7 +107,10 @@ public sealed class SessionController : IDisposable
     /// <summary>Raised with the new state when "+10 min" lengthened the running focus phase (for the activity log).</summary>
     public event EventHandler<SessionState>? FocusExtended;
 
-    /// <summary>Raised at launch when a session saved before the app stopped was put back (before catching up).</summary>
+    /// <summary>
+    /// Raised at launch when a session saved before the app stopped was put back (before catching up), after a sleep the session
+    /// survived, and after a forward network-time step it was moved on by: the stretch from LastAliveAt to ResumedAt is time off.
+    /// </summary>
     public event EventHandler<SessionResume>? SessionResumed;
 
     /// <summary>True while a saved session is being put back: its StateChanged continues a session rather than starting one.</summary>
@@ -473,8 +476,9 @@ public sealed class SessionController : IDisposable
         Ticked?.Invoke(this, EventArgs.Empty);
     }
 
-    // A forward step of the trusted time between ticks (a network-time correction) is never time off and never shortens the
-    // running session: it moves on by the step, with no record or notice. Small steps and backward steps are left alone.
+    // A forward step of the trusted time between ticks (a network-time correction) never shortens the running session: it moves
+    // on by the step, with no notice and without the gap rule. The stepped stretch is logged as time off (an Interrupted/Resumed
+    // pair from the last tick), so History never counts it as focus. Small steps and backward steps are left alone.
     private void MoveOnByClockStep(TimeSpan step)
     {
         if (!State.IsRealSession || step <= TrustedClock.JumpTolerance)
@@ -482,6 +486,7 @@ public sealed class SessionController : IDisposable
             return;
         }
 
+        SessionState session = State;
         IsResuming = true;
         try
         {
@@ -491,5 +496,7 @@ public sealed class SessionController : IDisposable
         {
             IsResuming = false;
         }
+
+        SessionResumed?.Invoke(this, new SessionResume(session, _lastTickAt, _lastTickAt + step));
     }
 }
