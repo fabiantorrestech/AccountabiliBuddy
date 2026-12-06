@@ -112,9 +112,10 @@ class AutoBackup(private val app: CompanionApp) {
     }
 
     // Sealed with the group's key, so Drive holds nothing readable; quietly skipped offline, signed out or outside a group.
+    // Clean text (GoalJson.text), as BackupFile writes the local copy: a plain toString() keeps the time marks the PC can't read.
     private fun toDrive(kind: PhoneKindBackup.Kind, stamp: String, content: JsonObject) {
         if (!app.sync.settings.value.driveOn || !app.sync.isJoined) return
-        val (deviceFolder, sealed) = app.sync.sealSettingsBackup(kind.written, content.toString()) ?: return
+        val (deviceFolder, sealed) = app.sync.sealSettingsBackup(kind.written, com.accountabilibuddy.shared.goals.GoalJson.text(content)) ?: return
         scope.launch {
             runCatching {
                 val token = app.driveSignIn.accessToken() ?: return@launch

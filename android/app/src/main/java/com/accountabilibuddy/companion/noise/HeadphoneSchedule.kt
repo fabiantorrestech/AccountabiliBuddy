@@ -47,7 +47,8 @@ object HeadphoneSchedule {
         val minute = now.hour * 60 + now.minute
         val start = settings.startMinute
         val end = settings.endMinute
-        // An end before the start runs past midnight.
+        // The same start and end is all day (as on the PC); an end before the start runs past midnight.
+        if (start == end) return true
         return if (start <= end) minute in start until end else minute >= start || minute < end
     }
 }

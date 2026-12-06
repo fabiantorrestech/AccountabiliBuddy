@@ -727,7 +727,8 @@ class GoalHistorySync(
         val transport = pass.transport
         for (year in transport.years.values.map { it.year }.distinct()) {
             if (pass.history.any { it.key.kind == GoalHistoryFileKind.Year && it.key.year == year }) continue
-            transport.removed.removeAll { it.startsWith("%04d-".format(year)) }
+            // Locale.ROOT: the entries are ASCII ("2026-03"); a locale with other digits would never match.
+            transport.removed.removeAll { it.startsWith(String.format(java.util.Locale.ROOT, "%04d-", year)) }
             transport.years.entries.removeAll { it.value.year == year }
             transport.rollChecked.remove(year)
         }

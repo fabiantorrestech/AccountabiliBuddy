@@ -46,13 +46,15 @@ object PhaseAlerts {
 
     fun goal(snapshot: WatchSnapshot?, now: Instant, zone: java.time.ZoneId): PhaseAlert? {
         val goal = snapshot?.goalMinutes?.takeIf { it > 0 } ?: return null
-        val running = snapshot.running?.takeIf { !it.onBreak && !it.isPlanning && it.isLiveAt(now) } ?: return null
+        val running = snapshot.liveRunning(now)?.takeIf { !it.onBreak && !it.isPlanning } ?: return null
         val left = goal - snapshot.focusedMinutes(now, zone)
         if (left <= 0) {
             return null
         }
 
         val at = now.plus(Duration.ofMinutes(left.toLong()))
-        return if (running.endsAt != null && running.endsAt.isBefore(at)) null else PhaseAlert(at, PhaseAlert.Kind.Goal, onBreak = false)
+        // With no set end the session is believed only up to the no-end limit after the PC's data ([WatchSnapshot.liveRunning]).
+        val end = running.endsAt ?: snapshot.dataAt.plus(SnapshotBuilder.NO_END_LIMIT)
+        return if (end.isBefore(at)) null else PhaseAlert(at, PhaseAlert.Kind.Goal, onBreak = false)
     }
 }

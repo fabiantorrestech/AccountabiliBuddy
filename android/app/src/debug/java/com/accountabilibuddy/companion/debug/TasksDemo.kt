@@ -127,13 +127,14 @@ class TasksDemo(private val app: CompanionApp) {
             return item(id)!!
         }
 
-        val handoff = com.accountabilibuddy.companion.sync.TodayHandoff(app, lists) { }
+        val taskOf = { id: String -> app.taskModel.lists.value.tasks.firstOrNull { it.id.equals(id, ignoreCase = true) }?.task }
+        val handoff = com.accountabilibuddy.companion.sync.TodayHandoff(app, lists, taskOf) { }
         // 1. The PC parked it (new status, and the older "ok with a message"): the item stays with every detail.
         val a = withDetails()
         val taskA = send(com.accountabilibuddy.companion.sync.TodayHandoff.Source.Later(a.id), handoff, a.editedAt)
         val waitsBefore = handoff.isWaiting(com.accountabilibuddy.companion.sync.TodayHandoff.Source.Later(a.id), pending)
         // 2. A restart: a second instance on the same prefs still knows the hold, so a second send is refused.
-        val afterRestart = com.accountabilibuddy.companion.sync.TodayHandoff(app, lists) { }
+        val afterRestart = com.accountabilibuddy.companion.sync.TodayHandoff(app, lists, taskOf) { }
         val waitsAfterRestart = afterRestart.isWaiting(com.accountabilibuddy.companion.sync.TodayHandoff.Source.Later(a.id), pending)
         answer(afterRestart, taskA, true, com.accountabilibuddy.shared.sync.SyncActionResult.STATUS_PARKED, "Parked: 3 tasks this session")
         val parkedKept = item(a.id)?.let { it.note == "n" && it.estimateMinutes == 50 && it.dueOn != null && it.subtasks?.size == 1 } == true
@@ -145,7 +146,8 @@ class TasksDemo(private val app: CompanionApp) {
         val c = withDetails()
         answer(handoff, send(com.accountabilibuddy.companion.sync.TodayHandoff.Source.Later(c.id), handoff, c.editedAt), false, "refused", "Refused.")
         val refusedKept = item(c.id) != null
-        val d = withDetails()
+        // (Without a due date, which the PC's copy can't carry: an item with one stays, both copies kept.)
+        val d = withDetails().let { held -> lists.updateLater(held.id) { it.copy(dueOn = null) }; item(held.id)!! }
         answer(handoff, send(com.accountabilibuddy.companion.sync.TodayHandoff.Source.Later(d.id), handoff, d.editedAt), true, "applied", null)
         val addedGone = item(d.id) == null
         val e = withDetails()

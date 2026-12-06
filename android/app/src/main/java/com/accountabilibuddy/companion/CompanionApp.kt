@@ -480,7 +480,11 @@ class CompanionApp : Application() {
     }
 
     /** Later items and come-backs sent to a running PC session, which leave their list once the PC takes them (Tasks, ADR 48). */
-    val todayHandoff by lazy { com.accountabilibuddy.companion.sync.TodayHandoff(this, sharedLists) { message -> pcRemote.tell(message) } }
+    val todayHandoff by lazy {
+        com.accountabilibuddy.companion.sync.TodayHandoff(
+            this, sharedLists, { id -> taskModel.lists.value.tasks.firstOrNull { it.id.equals(id, ignoreCase = true) }?.task },
+        ) { message -> pcRemote.tell(message) }
+    }
 
     /** "Play when headphones connect" (Settings → Noise player). */
     val headphones by lazy { com.accountabilibuddy.companion.noise.HeadphoneStore(this) }
@@ -1227,6 +1231,12 @@ class CompanionApp : Application() {
 
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
                 if (com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning) return
+                if (intent.action == android.content.Intent.ACTION_USER_PRESENT) {
+                    // As the pinned service does while it runs: without it (its card off, or Android refused its start) an unlock
+                    // during a session still lands on the essentials screen or Phone down and re-sends the LockMyPhone-Extended hold.
+                    com.accountabilibuddy.companion.essentials.EssentialsLaunch.onUnlock(applicationContext)
+                    syncOnUnlock()
+                }
                 val at = android.os.SystemClock.elapsedRealtime()
                 if (lastAt != 0L && at - lastAt < SCREEN_REFRESH_GAP_MS) return
                 lastAt = at
@@ -1384,7 +1394,7 @@ class CompanionApp : Application() {
         sleepOffWatch = appScope.launch {
             while (true) {
                 val due = sleepSync.pendingOffAt() ?: break
-                val wait = java.time.Duration.between(java.time.Instant.now(), due).toMillis().coerceIn(1_000L, 30_000L)
+                val wait = java.time.Duration.between(com.accountabilibuddy.companion.guidance.TrustedTime.now(), due).toMillis().coerceIn(1_000L, 30_000L)
                 delay(wait)
                 if (sleepSync.applyPendingOffIfDue()) {
                     Refresher.refresh(this@CompanionApp)

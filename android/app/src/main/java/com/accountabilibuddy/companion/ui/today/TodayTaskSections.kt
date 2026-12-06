@@ -55,8 +55,13 @@ import java.time.ZoneOffset
  * Without these the tasks a drop on the Tasks page's Today strip sends to Queued would have nowhere to show on the phone.
  */
 @Composable
-fun TodayTaskSections(inSession: Boolean, onMessage: (String) -> Unit, modifier: Modifier = Modifier) {
+fun TodayTaskSections(inSession: Boolean, onMessage: (String) -> Unit, modifier: Modifier = Modifier, controlPcId: java.util.UUID? = null) {
     val app = LocalContext.current.applicationContext as CompanionApp
+    // The PC whose session runs, as the Tasks page works it out: Move to › This session then goes to its checklist, not the next session's list.
+    val received by app.sync.received.collectAsState()
+    val pc = com.accountabilibuddy.companion.ui.tasks.TasksPc.of(
+        received.firstOrNull { it.file.device.deviceId == controlPcId }, received, java.time.Instant.now(), app.runningTaskEdits.isAvailable,
+    )
     // ADR 89: Today shows the list as this phone shows it (another device's device-only labels and tags stay hidden).
     val scopeView = com.accountabilibuddy.companion.ui.tasks.rememberScopeView(app)
     val lists = remember(scopeView) { scopeView.shown() }
@@ -109,7 +114,7 @@ fun TodayTaskSections(inSession: Boolean, onMessage: (String) -> Unit, modifier:
 
     menu?.let { (id, start) ->
         val task = lists.tasks.firstOrNull { it.id == id && it.task.isLive }?.task
-        if (task != null) TaskMenuSheet(task, lists, self, zone, controller, pc = null, onDismiss = { menu = null }, start = start)
+        if (task != null) TaskMenuSheet(task, lists, self, zone, controller, pc = pc, onDismiss = { menu = null }, start = start)
     }
 }
 

@@ -34,7 +34,6 @@ import com.accountabilibuddy.companion.ui.kit.ChangeWaitsSheet
 import com.accountabilibuddy.companion.ui.kit.abTimePickerColors
 import com.accountabilibuddy.companion.ui.theme.Ab
 import java.time.Duration
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -84,7 +83,7 @@ internal fun SleepSection(saved: SleepSettings, clock: ClockFormat, onSave: (Sle
             ChangeWaitsSheet(
                 title = "Turn off sleep mode?",
                 body = "This waits ${sleepSync.offWait.toMinutes()} minutes. If you still want it then, it turns off on its own.",
-                appliesAt = Instant.now().plus(sleepSync.offWait),
+                appliesAt = com.accountabilibuddy.companion.guidance.TrustedTime.now().plus(sleepSync.offWait),
                 about = true,
                 onQueue = {
                     onSave(saved.copy(enabled = false))

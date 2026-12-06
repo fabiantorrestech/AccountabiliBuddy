@@ -101,6 +101,14 @@ data class WatchSnapshot(
      */
     val endedParts: List<FocusPart> = emptyList(),
 ) {
+    /**
+     * [running] while it is still believed at [now]: [RunningSession.isLiveAt], and one with no set end only while the PC's data
+     * ([dataAt]) is under [SnapshotBuilder.NO_END_LIMIT] old, the limit the phone builds with. Snapshots that stop coming (out of
+     * range, the phone off) don't leave it running, and counting focus, all day.
+     */
+    fun liveRunning(now: Instant): RunningSession? =
+        running?.takeIf { it.isLiveAt(now) && (it.endsAt != null || Duration.between(dataAt, now) < SnapshotBuilder.NO_END_LIMIT) }
+
     /** Today's focus as a share of the goal (ADR 29), 0 to 1; null without a goal. */
     fun goalFraction(now: Instant, zone: ZoneId): Float? =
         goalMinutes?.takeIf { it > 0 }?.let { (focusedMinutes(now, zone).toFloat() / it).coerceIn(0f, 1f) }
@@ -121,7 +129,10 @@ data class WatchSnapshot(
         return minutes(windows)
     }
 
-    /** Where a session with no end stops on the rings: now, or the running session's end once that has passed. */
+    /**
+     * Where a session with no end stops on the rings: now, or the running session's end once that has passed; with no set end,
+     * [SnapshotBuilder.NO_END_LIMIT] after the PC's data ([liveRunning]).
+     */
     fun openUntil(now: Instant): Instant {
         val planning = running?.takeIf { it.isPlanning }
         if (planning != null) {
@@ -129,7 +140,8 @@ data class WatchSnapshot(
             return planning.planningStartedAt ?: Instant.MIN
         }
 
-        return running?.endsAt?.let { minOf(it, now) } ?: now
+        val session = running ?: return now
+        return session.endsAt?.let { minOf(it, now) } ?: minOf(now, dataAt.plus(SnapshotBuilder.NO_END_LIMIT))
     }
 
     companion object {

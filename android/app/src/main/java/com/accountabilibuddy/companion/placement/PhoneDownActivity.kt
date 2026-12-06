@@ -125,6 +125,9 @@ class PhoneDownActivity : ComponentActivity() {
         super.onResume()
         (application as CompanionApp).phoneDownOnScreen = true
         PhoneDownLaunch.cancelReopen()
+        // Phone down is the session's screen now and brings itself back (Home, "Putting it away"): the Essentials return watch must
+        // not open Essentials over what this screen intends (it would 3 s after "Putting it away", or after a work use ends).
+        com.accountabilibuddy.companion.essentials.EssentialsReturnWatch.stop()
         handler.removeCallbacksAndMessages(null)
         stillAppliesCheck.run()
     }
@@ -159,6 +162,15 @@ class PhoneDownActivity : ComponentActivity() {
         override fun run() {
             if (!PhoneDownLaunch.applies(this@PhoneDownActivity, Instant.now())) {
                 done = true
+                // A session with Essentials may still hold (a PC break, a call or a work use ended this screen): the Essentials return
+                // watch brings Essentials back when its own rules allow (it waits through a call, lunch, work use or emergency, and
+                // stops when the session is over, Essentials isn't part of it or LockMyPhone-Extended is the lock).
+                val app = application as CompanionApp
+                app.phoneDownOnScreen = false
+                // Lunch closed it: the return watch stays off, as when the app closes Essentials for lunch (hard rules, Essentials).
+                if (!app.lunch.isOnLunch(Instant.now())) {
+                    com.accountabilibuddy.companion.essentials.EssentialsReturnWatch.start(app, openedEssentialFromScreen = false)
+                }
                 finish()
                 return
             }

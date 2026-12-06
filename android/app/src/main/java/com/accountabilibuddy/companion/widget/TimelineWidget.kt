@@ -2,6 +2,8 @@ package com.accountabilibuddy.companion.widget
 
 import android.content.Context
 import android.text.format.DateFormat
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,19 +50,22 @@ class TimelineWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val state = (context.applicationContext as CompanionApp).store.state.value
+        val app = context.applicationContext as CompanionApp
         val clock = ClockFormat(is24Hour = false) /* always 12-hour AM/PM (project convention) */
-        val model = DayBarBuilder(clock).build(LocalDateTime.now(), state.document, state.events, state.dayBar, state.sleep, state.slept, plan = (context.applicationContext as CompanionApp).effectivePlan(state))
         val density = context.resources.displayMetrics.density
-        val upcoming = Upcoming.items(LocalDateTime.now(), state, clock, (context.applicationContext as CompanionApp).effectivePlan(state))
-        val noise = (context.applicationContext as CompanionApp).noise
-        val noiseState = noise.state.value
-        val noiseSettings = noise.settings.value
-        val showsNoise = (noiseSettings.widgetButton || noiseSettings.widgetVolume) && noiseState.hasFolder && noiseState.fileCount > 0
+        val noise = app.noise
         val toggleNoise = android.content.Intent(context, com.accountabilibuddy.companion.noise.NoiseService::class.java)
             .setAction(com.accountabilibuddy.companion.noise.NoiseService.ACTION_TOGGLE)
 
         provideContent {
+            // Read here, not before provideContent: an update while Glance's session is alive (about 45 s) only recomposes this,
+            // so values read once outside it left the play/pause, status line and day bar stale.
+            val state by app.store.state.collectAsState()
+            val noiseState by noise.state.collectAsState()
+            val noiseSettings by noise.settings.collectAsState()
+            val model = DayBarBuilder(clock).build(LocalDateTime.now(), state.document, state.events, state.dayBar, state.sleep, state.slept, plan = app.effectivePlan(state))
+            val upcoming = Upcoming.items(LocalDateTime.now(), state, clock, app.effectivePlan(state))
+            val showsNoise = (noiseSettings.widgetButton || noiseSettings.widgetVolume) && noiseState.hasFolder && noiseState.fileCount > 0
             val size = LocalSize.current
             val barWidth = ((size.width.value - 24) * density).toInt().coerceAtLeast(100)
             // The widget is always dark (its own background), whatever the phone's theme.

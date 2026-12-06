@@ -41,14 +41,19 @@ object BedtimeReminders {
     const val ALARM_ID = 32
     val SNOOZE: Duration = Duration.ofMinutes(5)
 
-    /** Tonight: its bedtime and the reminders for this phone or its watch; null past bedtime or with sleep off. */
+    /** Tonight: its bedtime and the reminders for this phone or its watch; null with sleep off, or past bedtime (except for [fire], until the wake time). */
     data class Tonight(val night: String, val bedtime: LocalDateTime, val due: List<BedtimeReminderTimes.Due>)
 
-    fun tonight(context: Context, now: LocalDateTime = LocalDateTime.now()): Tonight? {
+    /**
+     * With [duringNight] (only [fire]) the night that has begun still counts until the wake time, so the reminder at bedtime
+     * (0 minutes before) and a snooze ending at or after bedtime still ring; [fire] lets each through only on time (within the grace).
+     */
+    fun tonight(context: Context, now: LocalDateTime = LocalDateTime.now(), duringNight: Boolean = false): Tonight? {
         val state = (context.applicationContext as CompanionApp).store.state.value
         if (!state.sleep.enabled) return null
         val night = state.sleep.toSchedule(state.document.dayPlan).nightAround(now)
-        if (!night.end.isAfter(night.start) || !now.isBefore(night.start)) return null
+        if (!night.end.isAfter(night.start)) return null
+        if (!now.isBefore(night.start) && !(duringNight && now.isBefore(night.end))) return null
         val due = BedtimeReminderTimes.forNight(night.start, state.sleep.reminders)
             .filter { BedtimeReminder.PHONE in it.reminder.devices || BedtimeReminder.WATCH in it.reminder.devices }
         return Tonight(BedtimeReminderTimes.nightId(night.start), night.start, due)
@@ -61,11 +66,14 @@ object BedtimeReminders {
         return !now.isBefore(first.at) && now.isBefore(tonight.bedtime)
     }
 
-    /** Sets the alarm for the next reminder and shows or clears the countdown. Called on every refresh. */
-    fun refresh(context: Context, clock: ClockFormat, now: LocalDateTime = LocalDateTime.now()) {
+    /**
+     * Sets the alarm for the next reminder and shows or clears the countdown. Called on every refresh. Without [countdown]
+     * (paused, ADR 68) the countdown goes but the alarm is still set, so the chain carries on once the pause ends.
+     */
+    fun refresh(context: Context, clock: ClockFormat, now: LocalDateTime = LocalDateTime.now(), countdown: Boolean = true) {
         val tonight = tonight(context, now)
         val prefs = prefs(context, tonight?.night)
-        showCountdown(context, clock, tonight, now)
+        if (countdown) showCountdown(context, clock, tonight, now) else NotificationManagerCompat.from(context).cancel(COUNTDOWN_ID)
         val fired = prefs.getStringSet(KEY_FIRED, emptySet()).orEmpty()
         val snoozes = snoozes(context)
         // The next reminder not fired yet (a late one within the grace still counts), or a snooze.
@@ -90,22 +98,38 @@ object BedtimeReminders {
     fun fire(context: Context, clock: ClockFormat, now: LocalDateTime = LocalDateTime.now()) {
         // ADR 68: an alarm set before ProductaBuddy took effect rings nothing (not here, not on the watch) and sets no next one.
         if ((context.applicationContext as com.accountabilibuddy.companion.CompanionApp).guidance.isCompanion) return
-        val tonight = tonight(context, now)
+        // ADR 68: the phone's pause (the master switch or the car) is quiet: what falls due rings nothing and counts as fired (skipped),
+        // but the next alarm is still set, so the reminders after the pause and the one at bedtime ring.
+        val paused = (context.applicationContext as CompanionApp).pause.isQuiet
+        val tonight = tonight(context, now, duringNight = true)
         val prefs = prefs(context, tonight?.night)
         val fired = prefs.getStringSet(KEY_FIRED, emptySet()).orEmpty().toMutableSet()
         val nowInstant = now.atZone(ZoneId.systemDefault()).toInstant()
         val snoozes = snoozes(context)
-        snoozes.filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.keys.forEach { number ->
+        snoozes.filterValues { !it.isAfter(nowInstant.plusSeconds(5)) }.forEach { (number, at) ->
             clearSnooze(context, number)
+            // A snooze rings only on time (within the grace), as the due reminders below: one that ended long ago (the phone was off)
+            // stays quiet, before bedtime as after it.
+            if (paused || at.isBefore(nowInstant.minus(BedtimeReminderTimes.GRACE))) return@forEach
             tonight?.due?.firstOrNull { it.number == number }?.let { show(context, clock, tonight, it, now) }
         }
         tonight?.due?.filter { it.number.toString() !in fired && !it.at.isAfter(now.plusSeconds(5)) && it.at.isAfter(now.minus(BedtimeReminderTimes.GRACE)) }
             ?.forEach { due ->
                 fired += due.number.toString()
-                show(context, clock, tonight, due, now)
+                if (!paused) show(context, clock, tonight, due, now)
             }
         prefs.edit().putStringSet(KEY_FIRED, fired).apply()
-        refresh(context, clock, now)
+        refresh(context, clock, now, countdown = !paused)
+    }
+
+    /**
+     * Paused (the master switch or the car, ADR 68), from each refresh: the countdown goes and a bedtime alarm ringing here stops.
+     * The next reminder's alarm stays: [fire] skips what falls due while paused and sets the one after, so the chain carries on.
+     */
+    fun quiet(context: Context) {
+        NotificationManagerCompat.from(context).cancel(COUNTDOWN_ID)
+        NotificationManagerCompat.from(context).cancel(ALARM_ID)
+        BedtimeAlarmActivity.stopIfShowing(null)
     }
 
     /**
@@ -138,7 +162,8 @@ object BedtimeReminders {
         NotificationManagerCompat.from(context).cancel(ALARM_ID)
         BedtimeAlarmActivity.stopIfShowing(number)
         if (fromHere) (context.applicationContext as CompanionApp).reminderRelay.send(tonight?.night, number, ReminderRelay.SNOOZE, until)
-        refresh(context, ClockFormat(is24Hour = false))
+        // ADR 68: while paused the countdown stays away (as the Refresher keeps it).
+        refresh(context, ClockFormat(is24Hour = false), countdown = !(context.applicationContext as CompanionApp).pause.isQuiet)
     }
 
     private fun show(context: Context, clock: ClockFormat, tonight: Tonight, due: BedtimeReminderTimes.Due, now: LocalDateTime) {

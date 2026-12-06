@@ -114,13 +114,13 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
     /**
      * "Add to Today": a Later item or a come-back joins today's list. With no session running it becomes the next session's task
      * (a 4th one only with [reason], as "Add anyway" asks); with one running it is sent to the PC's checklist and leaves its list
-     * once the PC has taken it.
+     * once the PC has taken it. [added]: the task was just made in Next by the Add sheet's "This session" (for the words of a refusal).
      *
      * @return False when a reason was needed and it was missing or too short (nothing moved).
      */
-    fun addToToday(ref: TaskRef, pc: TasksPc?, reason: String? = null): Boolean {
+    fun addToToday(ref: TaskRef, pc: TasksPc?, reason: String? = null, added: Boolean = false): Boolean {
         if (pc != null) {
-            sendToPc(ref, pc)
+            sendToPc(ref, pc, added)
             return true
         }
 
@@ -137,7 +137,7 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
         return true
     }
 
-    private fun sendToPc(ref: TaskRef, pc: TasksPc) {
+    private fun sendToPc(ref: TaskRef, pc: TasksPc, added: Boolean) {
         if (!pc.canEdit) {
             say("Update AccountabiliBuddy on ${pc.name} to add tasks to its session from here.", null)
             return
@@ -167,9 +167,33 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
             }
         }
 
+        // The PC's add carries only the title, category, open steps, estimate and note, under a new id, and the original goes once the PC
+        // took it (a come-back is ticked instead, so it keeps its fields): a task with more would lose it, so it stays and nothing is sent.
+        if (ref.kind == TaskKind.Later || (ref.kind == TaskKind.ComeBack && lists.autoSaved.value.any { it.id == ref.id })) {
+            val lost = app.todayHandoff.notCarried(ref.id)
+            if (lost.isNotEmpty()) {
+                val stays = if (added) "So it was added to Next and stays there" else "So it stays where it is"
+                // ADR 89: a tag only another device shows can't be taken off here, so that device is the way.
+                val hiddenOn = hiddenTagDevices(ref.id)
+                val way = when {
+                    hiddenOn.isNotEmpty() -> "it has a tag only ${hiddenOn.joinToString(" or ")} shows, so move it from there instead."
+                    added -> "take those off and move it, or add it on ${pc.name}."
+                    else -> "move it on ${pc.name}, or take those off first."
+                }
+                say("${pc.name}'s session would take only its title, category, open steps, estimate and note; its ${lost.joinToString(", ")} would go. $stays: $way", null)
+                return
+            }
+        }
+
         // A full checklist parks a 4th task as a bare come-back: a Later item's note, steps, estimate and due date would not go with it.
         if (ref.kind == TaskKind.Later && pc.checklist.tasks.size >= OverLimitStore.MAX_TASKS) {
             say("${pc.name}'s session already has ${OverLimitStore.MAX_TASKS} tasks. It may park this as a bare come-back, so it stays in Later.", null)
+            return
+        }
+        // The same for a To sort task still in Auto-saved: the PC would keep a copy outside the session while this one stays, so it would show twice.
+        if (ref.kind == TaskKind.ComeBack && pc.checklist.tasks.size >= OverLimitStore.MAX_TASKS &&
+            lists.autoSaved.value.any { it.id == ref.id && it.deletedAt == null }) {
+            say("${pc.name}'s session already has ${OverLimitStore.MAX_TASKS} tasks, so this stays in To sort.", null)
             return
         }
 
@@ -185,9 +209,32 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
                 )
             }
             TaskKind.ComeBack -> {
-                val item = lists.parked.value.firstOrNull { it.id == ref.id && it.deletedAt == null } ?: return
-                source = TodayHandoff.Source.ComeBack(item.id)
-                app.pcRemote.addTask(pc.pcId, item.text, category = item.category, categoryColor = item.categoryColor, taskId = taskId)
+                val item = lists.parked.value.firstOrNull { it.id == ref.id && it.deletedAt == null }
+                if (item != null) {
+                    source = TodayHandoff.Source.ComeBack(item.id)
+                    app.pcRemote.addTask(pc.pcId, item.text, category = item.category, categoryColor = item.categoryColor, taskId = taskId)
+                } else {
+                    // A To sort task still in Auto-saved (ADR 72) isn't among the come-backs: it goes the same way, with its open steps,
+                    // estimate and note as a Later item's, and leaves Auto-saved once the PC took it ([TodayHandoff.answered]).
+                    val saved = lists.autoSaved.value.firstOrNull { it.id == ref.id && it.deletedAt == null }
+                    if (saved == null) {
+                        say("This task isn't on the list any more.", null)
+                        return
+                    }
+                    val task = app.taskModel.lists.value.tasks.firstOrNull { it.id.equals(ref.id, ignoreCase = true) }?.task
+                    // As for a Later item: a PC before 0.1.114 would drop the note and the estimate and still answer ok.
+                    if (!pc.keepsDetails && task != null && (task.note != null || task.estimateMinutes != null)) {
+                        say("${pc.name} is on an older version that drops a note and an estimate. Update AccountabiliBuddy on it first; this stays in To sort.", null)
+                        return
+                    }
+                    sentStamp = saved.editedAt
+                    source = TodayHandoff.Source.ComeBack(saved.id)
+                    app.pcRemote.addTask(
+                        pc.pcId, task?.title ?: saved.title, category = saved.category, categoryColor = saved.categoryColor,
+                        steps = task?.steps.orEmpty().filter { !it.isDone }.map { it.title }, taskId = taskId,
+                        estimateMinutes = task?.estimateMinutes, note = task?.note,
+                    )
+                }
             }
         }
         if (problem != null) {
@@ -197,6 +244,16 @@ class TasksController(private val app: CompanionApp, private val say: (message: 
 
         app.todayHandoff.hold(taskId.toString(), source, sentStamp)
         say("Sent to ${pc.name}. It stays here until ${pc.name} has added it as a task (a full list parks it instead, and then it stays).", null)
+    }
+
+    /** ADR 89: the devices that alone show one of task [id]'s tags (another device's device-only tags, hidden here); empty for none. */
+    private fun hiddenTagDevices(id: String): List<String> {
+        val all = app.taskModel.lists.value
+        val task = all.tasks.firstOrNull { it.id.equals(id, ignoreCase = true) }?.task ?: return emptyList()
+        val view = com.accountabilibuddy.shared.tasks.TaskScopeView.forPhone(
+            all, app.sync.deviceId.toString(), app.sync.isJoined, app.sync.removedDevices.value.map { it.deviceId.toString().lowercase() }.toSet(),
+        )
+        return task.tags.orEmpty().flatMap { tag -> view.hiddenTagDevices(tag) { scopeDeviceName(app, it) }.orEmpty() }.distinct()
     }
 
     /** "Move to Later" for a next-session task or a come-back. */

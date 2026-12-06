@@ -4,6 +4,7 @@ import android.content.Context
 import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.data.CompanionStore
 import com.accountabilibuddy.companion.data.SettingsJson
+import com.accountabilibuddy.companion.guidance.TrustedTime
 import com.accountabilibuddy.companion.model.SleepSettings
 import com.accountabilibuddy.companion.placement.PlacementSession
 import com.accountabilibuddy.shared.sync.SyncDeviceCard
@@ -59,7 +60,7 @@ class SleepSettingsSync(context: Context, private val store: CompanionStore) {
     val offWait: Duration get() = OFF_WAIT
 
     /** True while a PC focus session runs: sleep mode can't be turned off then. */
-    fun locked(now: Instant = Instant.now()): Boolean = PlacementSession.locking(app, now, com.accountabilibuddy.shared.session.PhoneLockArea.OTHER_SETTINGS) != null
+    fun locked(now: Instant = TrustedTime.now()): Boolean = PlacementSession.locking(app, now, com.accountabilibuddy.shared.session.PhoneLockArea.OTHER_SETTINGS) != null
 
     /**
      * The user changed the sleep settings on this phone: save them and stamp the edit. Turning sleep mode off is held
@@ -68,7 +69,7 @@ class SleepSettingsSync(context: Context, private val store: CompanionStore) {
      * @return null when everything was saved as asked; otherwise what happened to the off.
      */
     @Synchronized
-    fun saveEdit(settings: SleepSettings, now: Instant = Instant.now()): String? {
+    fun saveEdit(settings: SleepSettings, now: Instant = TrustedTime.now()): String? {
         val current = store.state.value.sleep
         var toSave = settings
         var note: String? = null
@@ -105,7 +106,7 @@ class SleepSettingsSync(context: Context, private val store: CompanionStore) {
      * it, as on the PC). The off is marked as waited. True when it was applied.
      */
     @Synchronized
-    fun applyPendingOffIfDue(now: Instant = Instant.now()): Boolean {
+    fun applyPendingOffIfDue(now: Instant = TrustedTime.now()): Boolean {
         val at = pendingOffAt() ?: return false
         if (now.isBefore(at) || locked(now)) {
             return false
@@ -142,7 +143,7 @@ class SleepSettingsSync(context: Context, private val store: CompanionStore) {
             prefs.edit().remove(KEY_OFF_AT).apply()
             store.saveSleep(received)
         } else {
-            startPendingOff(Instant.now())
+            startPendingOff(TrustedTime.now())
             store.saveSleep(received.copy(enabled = true, offWaited = false))
         }
 
