@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -10,52 +11,155 @@ using Avalonia.VisualTree;
 namespace AccountabiliBuddy.App.Views;
 
 /// <summary>
-/// The Tasks page. Code-behind: dragging a This-session row by its handle, Esc in the search box, the search box taking the
-/// keyboard when it opens, keeping a title or note typed in the detail card when the box loses the keyboard, filling a ⋯ menu when
-/// it opens, and putting the keyboard in the detail card's title or step box when a menu asks for it.
+/// The Tasks page. Code-behind: a click on the Today pill opens Today (round 2 R3), Esc in the header's search clears it, the naming
+/// row's box taking the keyboard when a picker asks for it, the dialogs the rows and menus ask for (Rename one by one, Changed on both
+/// devices; Delete (N) acts at once since Tasks redesign 8a), and the right-click menu of the Shelf's rows (<see cref="TaskContextMenuLayer"/>). The open task's editor is the popup (<see cref="TaskEditorView"/>), with its own code-behind.
 /// </summary>
-public partial class TasksView : UserControl
+public partial class TasksView : UserControl, Controls.IHasPageHeader
 {
-    // How far the pointer moves on a drag handle before it's a drag, not a click.
-    private const double DragThreshold = 4;
+    public Controls.PageHeader Header => TasksHeader;
+
+    /// <summary>True → 1, false → 0: the reset button keeps its slot while hidden.</summary>
+    public static readonly Avalonia.Data.Converters.IValueConverter ShownOpacity =
+        new Avalonia.Data.Converters.FuncValueConverter<bool, double>(shown => shown ? 1 : 0);
 
     private TasksViewModel? _subscribed;
-    private TaskListRowViewModel? _dragRow;
-    private Point _dragStart;
-    private bool _isDragging;
-    private TaskListRowViewModel? _dropTarget;
-    private bool _dropAfter;
 
-    // "From your lists": read the lists as the picker opens; an item chosen closes it.
-    private void OnListPickerOpening(object? sender, EventArgs e)
-    {
-        if (DataContext is not TasksViewModel { ListPicker: var picker })
-        {
-            return;
-        }
-
-        picker.Open();
-        picker.Closed -= OnListPickerClosed;
-        picker.Closed += OnListPickerClosed;
-    }
-
-    private void OnListPickerClosed(object? sender, EventArgs e)
-    {
-        ListPullButton.Flyout?.Hide();
-    }
+    // Tasks redesign 8b: dragging the selection as a stack (the press, the 6 px start, the targets, the page-turn hold, the resize lock).
+    private readonly TaskStackDrag _stackDrag;
 
     public TasksView()
     {
         InitializeComponent();
+        _stackDrag = new TaskStackDrag(this, LabelsMenuPopup, MoreLabelsButton);
+        // A row's press is the row button's own (handled), so listen to handled ones too; while dragging the page holds the pointer.
+        AddHandler(PointerPressedEvent, (_, e) => _stackDrag.OnPressed(e), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerMovedEvent, (_, e) => _stackDrag.OnMoved(e), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, (_, e) => _stackDrag.OnReleased(e), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerCaptureLostEvent, (_, e) => _stackDrag.OnCaptureLost(e), RoutingStrategies.Direct | RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnEscapeWithContextMenu, RoutingStrategies.Tunnel);
+        // The reset button's own press and release (a Button handles them itself, so listen to handled ones too).
+        ResetButton.AddHandler(PointerPressedEvent, OnResetPressed, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
+        ResetButton.AddHandler(PointerReleasedEvent, OnResetReleased, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
+        ResetButton.AddHandler(PointerCaptureLostEvent, OnResetCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
+        ResetButton.AddHandler(KeyDownEvent, OnResetKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+        ResetButton.AddHandler(KeyUpEvent, OnResetKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
+        LabelsMenu.Dismissed += (_, _) => MoreLabelsButton.Focus(NavigationMethod.Directional);
+        // The Archive sheet went down with the keyboard in it: back to the Archive row.
+        ArchiveSheet.Closed += (_, _) => ArchiveRowButton.Focus(NavigationMethod.Directional);
+        // Item 7: the Search filters panel takes its place each time it opens and whenever the card changes size.
+        ShelfFiltersLayer.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == IsVisibleProperty && ShelfFiltersLayer.IsVisible)
+            {
+                PlaceShelfFilters();
+                Dispatcher.UIThread.Post(PlaceShelfFilters, DispatcherPriority.Loaded);
+            }
+        };
+        ShelfFiltersLayer.SizeChanged += (_, _) => PlaceShelfFilters();
     }
 
-    // The page stays alive while another tab shows: leaving it ends select mode, so it is not found half-done on return.
+    /// <summary>Tasks redesign 8b: a stack drag starts; any tooltip open on the page closes (none open again until it ends).</summary>
+    internal void CloseToolTipsUnder()
+    {
+        foreach (Control control in this.GetVisualDescendants().OfType<Control>().Where(ToolTip.GetIsOpen))
+        {
+            ToolTip.SetIsOpen(control, false);
+        }
+    }
+
+    /// <summary>Ctrl+F does something here: not while the editor popup or Move and label is open (their own boxes keep the keyboard).</summary>
+    public bool TakesFindKey => DataContext is TasksViewModel { ShowsEditorOnTasks: false, ShowsMoveAndLabel: false };
+
+    /// <summary>
+    /// Ctrl+F on the Tasks page (7.06): the caret goes into the page's search box, its text selected; with the Archive sheet open, into the
+    /// Archive's search. Nothing when <see cref="TakesFindKey"/> is false.
+    /// </summary>
+    public void FocusSearch()
+    {
+        if (!TakesFindKey)
+        {
+            return;
+        }
+
+        if (DataContext is TasksViewModel { IsArchiveOpen: true })
+        {
+            ArchiveSheet.FocusSearch();
+            return;
+        }
+
+        SearchEntry.Focus(NavigationMethod.Pointer);
+        SearchEntry.SelectAll();
+    }
+
+    // 8a.71: Esc with the right-click menu open closes the menu first, wherever the keyboard is (a row's section would otherwise clear the
+    // selection under the open menu); the selection stays, a second Esc clears it. Tunnel, so it runs before the row and the section.
+    private void OnEscapeWithContextMenu(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && ContextMenuLayer.IsOpen)
+        {
+            ContextMenuLayer.Close(restoreFocus: true);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>The right-click menu of the Shelf's rows is open (the page's keys wait until it closes, except Ctrl+Z).</summary>
+    public bool IsContextMenuOpen => ContextMenuLayer.IsOpen;
+
+    // 7.10: 60 from the card's top, the right edge under the search box's right edge, at most the card's height − 72.
+    private void PlaceShelfFilters()
+    {
+        if (ShelfFiltersLayer.IsVisible && ShelfFiltersLayer.Bounds.Height > 0)
+        {
+            ShelfFilters.PlaceIn(ShelfFiltersLayer, SearchPill, 60, ShelfFiltersLayer.Bounds.Height - 72);
+        }
+    }
+
+    // A click outside the panel closes it (the page is not dimmed; the click does nothing else).
+    private void OnShelfFiltersOutsidePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is TasksViewModel page)
+        {
+            page.Shelf.IsSearchFiltersOpen = false;
+            e.Handled = true;
+        }
+    }
+
+    // The page stays alive while another tab shows: leaving it clears the selection, so it is not found half-done on return.
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty && !IsVisible && DataContext is TasksViewModel page)
         {
-            page.LeaveSelectMode();
+            _stackDrag.Cancel();
+            ContextMenuLayer.Close(restoreFocus: false);
+            page.CloseMoveAndLabel();
+            page.ClearSelection();
+            page.Shelf.IsSearchFiltersOpen = false;
+        }
+
+        if (change.Property == IsVisibleProperty && DataContext is TasksViewModel shown)
+        {
+            shown.IsOnScreen = IsEffectivelyVisible;
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (DataContext is TasksViewModel page)
+        {
+            page.IsOnScreen = IsEffectivelyVisible;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _stackDrag.Cancel();
+        base.OnDetachedFromVisualTree(e);
+        if (DataContext is TasksViewModel page)
+        {
+            page.IsOnScreen = false;
         }
     }
 
@@ -64,268 +168,391 @@ public partial class TasksView : UserControl
         base.OnDataContextChanged(e);
         if (_subscribed is not null)
         {
-            _subscribed.PropertyChanged -= OnPagePropertyChanged;
             _subscribed.FocusRequested -= OnFocusRequested;
+            _subscribed.RenameEachRequested -= OnRenameEachRequested;
+            _subscribed.ConflictRequested -= OnConflictRequested;
+            _subscribed.SessionFullRequested -= OnSessionFullRequested;
+            _subscribed.FocusRowRequested -= OnFocusRowRequested;
         }
 
         _subscribed = DataContext as TasksViewModel;
         if (_subscribed is not null)
         {
-            _subscribed.PropertyChanged += OnPagePropertyChanged;
             _subscribed.FocusRequested += OnFocusRequested;
+            _subscribed.RenameEachRequested += OnRenameEachRequested;
+            _subscribed.ConflictRequested += OnConflictRequested;
+            _subscribed.SessionFullRequested += OnSessionFullRequested;
+            _subscribed.FocusRowRequested += OnFocusRowRequested;
+            _subscribed.IsOnScreen = IsEffectivelyVisible && VisualRoot is not null;
         }
     }
 
-    // A row's menu said Rename or Add subtask: the detail card shows that task, and its title or step box takes the keyboard.
-    private void OnFocusRequested(object? sender, string target)
+    // Ctrl+G opened a task: once the page shows it (the tab switch, the Shelf, an unfolded section), its row takes the keyboard.
+    private void OnFocusRowRequested(object? sender, TaskRowKey key)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            string name = target == "step" ? "DetailStepBox" : "DetailTitleBox";
-            TextBox? box = this.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(candidate => candidate.Name == name);
-            if (box is null)
+            Button? row = this.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(button => button.Classes.Contains("listRow") && button.IsEffectivelyVisible && button.DataContext is TaskListRowViewModel candidate && candidate.Key == key);
+            if (row is not null)
             {
-                return;
-            }
-
-            box.Focus();
-            if (target == "title")
-            {
-                box.SelectAll();
+                row.Focus(NavigationMethod.Tab);
+                row.BringIntoView();
             }
         }, DispatcherPriority.Background);
     }
 
-    // A ⋯ button: the menu is built from the row it belongs to each time it opens.
-    private void OnMoreClick(object? sender, RoutedEventArgs e)
+    // ---- The right-click menu of the Shelf's rows (Tasks redesign 8a) ----
+
+    /// <summary>
+    /// A Shelf row was right-clicked (or got the menu key): the row is selected (alone, when it wasn't), and the menu for the whole selection
+    /// opens at the pointer (under the row from the keyboard). False when the redesign's menu doesn't apply to it: the row opens its own.
+    /// </summary>
+    internal bool ShowContextMenu(TaskListRowViewModel row, TaskSectionViewModel? column, Control rowButton, ContextRequestedEventArgs e, Action<TaskMenuEntry> viewAction)
     {
-        if (sender is Button button)
+        if (_subscribed?.OpenContextMenu(row, column) is not { } entries)
         {
-            TaskMenus.Show(button);
+            return false;
+        }
+
+        bool fromPointer = e.TryGetPosition(ContextMenuLayer, out Point at);
+        if (!fromPointer)
+        {
+            at = rowButton.TranslatePoint(new Point(12, rowButton.Bounds.Height), ContextMenuLayer) ?? default;
+        }
+
+        ContextMenuLayer.Open(entries, at, viewAction, rowButton, fromKeyboard: !fromPointer);
+        return true;
+    }
+
+    // ---- The dialogs (spec 03 §C): over the window, the keyboard back where it was once they close ----
+
+    private void OnRenameEachRequested(object? sender, IReadOnlyList<Guid> ids)
+    {
+        if (_subscribed?.RenameEachDialog(ids) is { } rename)
+        {
+            _ = RenameOneByOneDialog.ShowAsync(this, rename);
+        }
+    }
+
+    private void OnConflictRequested(object? sender, Guid id)
+    {
+        if (_subscribed?.ConflictDialogFor(id) is { } conflict)
+        {
+            _ = ConflictDialog.ShowAsync(this, conflict);
+        }
+    }
+
+    private void OnSessionFullRequested(object? sender, SessionFullViewModel dialog)
+    {
+        // A reminder's "Start session" opens it over the reminder's own topmost window; everything else over this page.
+        _ = SessionFullDialog.ShowAsync(dialog.Over ?? this, dialog);
+    }
+
+    // ---- "Hold to reset" (1.5 s): the fill grows while held; let go early (or a click) shows the hint for a moment ----
+
+    private static readonly TimeSpan ResetHold = TimeSpan.FromSeconds(1.5);
+    private DispatcherTimer? _holdTimer;
+    private DateTime _holdStarted;
+    private DispatcherTimer? _hintTimer;
+
+    private void OnResetPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(ResetButton).Properties.IsLeftButtonPressed)
+        {
+            StartHold();
+        }
+    }
+
+    private void OnResetReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        StopHold(showHint: true);
+    }
+
+    private void OnResetCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        StopHold(showHint: false);
+    }
+
+    private void OnResetKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Space or Key.Enter)
+        {
+            if (_holdTimer is null)
+            {
+                StartHold();
+            }
+
             e.Handled = true;
         }
     }
 
-    // A row's category chip or "+ category" spot: the picker of ⋯ › Label. Handled here, so the click does not also select or tick the row.
-    private void OnCategoryClick(object? sender, RoutedEventArgs e)
+    private void OnResetKeyUp(object? sender, KeyEventArgs e)
     {
-        if (sender is Button button)
+        if (e.Key is Key.Space or Key.Enter)
         {
-            TaskMenus.ShowCategoryPicker(button);
+            StopHold(showHint: true);
             e.Handled = true;
         }
     }
 
-    // Select mode's "Set category…": the same choices, applied to every picked row.
-    private void OnSetPickedCategoryClick(object? sender, RoutedEventArgs e)
+    private void StartHold()
     {
-        if (sender is Button button && DataContext is TasksViewModel page)
+        StopHold(showHint: false);
+        _holdStarted = DateTime.UtcNow;
+        _holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        _holdTimer.Tick += (_, _) =>
         {
-            TaskMenus.ShowEntries(button, page.PickedCategoryEntries(), PlacementMode.TopEdgeAlignedRight);
+            double share = Math.Clamp((DateTime.UtcNow - _holdStarted) / ResetHold, 0, 1);
+            ResetFill.Width = ResetButton.Bounds.Width * share;
+            if (share >= 1)
+            {
+                StopHold(showHint: false);
+                _subscribed?.ResetSessionView();
+            }
+        };
+        _holdTimer.Start();
+    }
+
+    // The hold ended: the fill goes; a hold let go early shows the hint for a second.
+    private void StopHold(bool showHint)
+    {
+        bool wasHolding = _holdTimer is not null;
+        _holdTimer?.Stop();
+        _holdTimer = null;
+        ResetFill.Width = 0;
+        if (showHint && wasHolding && _subscribed is not null)
+        {
+            _subscribed.ShowsResetHint = true;
+            _hintTimer?.Stop();
+            _hintTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _hintTimer.Tick += (_, _) =>
+            {
+                _hintTimer?.Stop();
+                _hintTimer = null;
+                if (_subscribed is not null)
+                {
+                    _subscribed.ShowsResetHint = false;
+                }
+            };
+            _hintTimer.Start();
+        }
+    }
+
+    // ---- The Today pill and the header's search (Tasks redesign 4a) ----
+
+    // A click on the Today pill (not on its Open Today button, which says so itself) opens Today too (change note §2: selecting it jumps there).
+    private void OnTodayStripReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.InitialPressMouseButton == MouseButton.Left && DataContext is TasksViewModel page)
+        {
+            page.TodayStrip.OpenTodayCommand.Execute(null);
             e.Handled = true;
         }
     }
 
-    // Esc leaves select mode (the search box has its own Esc and handles it first); otherwise it closes the detail card when that
-    // is a card over the list's room (under 980 wide), unless a text box has the focus: Esc there is left to the edit.
-    protected override void OnKeyDown(KeyEventArgs e)
+    // Esc in the header's search clears it.
+    private void OnSearchKeyDown(object? sender, KeyEventArgs e)
     {
-        base.OnKeyDown(e);
-        if (e.Key != Key.Escape || e.Handled || DataContext is not TasksViewModel page)
+        if (e.Key == Key.Escape && DataContext is TasksViewModel { Shelf.IsSearching: true } page)
+        {
+            page.Shelf.ClearSearchCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    // A picker's "New category…" or "New tag…": the naming row's box takes the keyboard (the editor popup's boxes are its own).
+    private void OnFocusRequested(object? sender, string target)
+    {
+        if (target != "newCategory")
         {
             return;
         }
 
-        if (page.IsSelectMode)
+        Dispatcher.UIThread.Post(() => NewCategoryBox.Focus(), DispatcherPriority.Background);
+    }
+
+    // ---- The label row's +N menu (Tasks redesign 4b) ----
+
+    // When the menu last closed: a click on +N that closed it by light dismiss must not open it again at once.
+    private long _labelsMenuClosedAt;
+
+    // +N was pressed from the keyboard (Enter or Space): the menu's first row shows its focus ring.
+    private bool _labelsMenuFromKeyboard;
+
+    private void OnMoreLabelsClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not TasksViewModel page || Environment.TickCount64 - _labelsMenuClosedAt < 250)
         {
-            page.CancelSelectCommand.Execute(null);
+            return;
+        }
+
+        _labelsMenuFromKeyboard = !MoreLabelsButton.IsPointerOver;
+        page.Shelf.IsLabelsMenuOpen = !page.Shelf.IsLabelsMenuOpen;
+        e.Handled = true;
+    }
+
+    // Opened: at most as tall as the room under the row (8 clear of the window's bottom; its list scrolls), and the keyboard goes in.
+    private void OnLabelsMenuOpened(object? sender, EventArgs e)
+    {
+        if (TopLevel.GetTopLevel(LabelRow) is { } top && LabelRow.TranslatePoint(new Point(0, LabelRow.Bounds.Height), top) is Point bottom)
+        {
+            LabelsMenu.MaxHeight = Math.Max(160, top.ClientSize.Height - bottom.Y - 8 - 8);
+        }
+
+        bool fromKeyboard = _labelsMenuFromKeyboard;
+        _labelsMenuFromKeyboard = false;
+        Dispatcher.UIThread.Post(() => LabelsMenu.FocusFirst(fromKeyboard), DispatcherPriority.Input);
+    }
+
+    private void OnLabelsMenuClosed(object? sender, EventArgs e)
+    {
+        _labelsMenuClosedAt = Environment.TickCount64;
+    }
+
+    // Esc clears the selection; otherwise it closes the editor popup, unless a text box has the focus: Esc there is left to the edit.
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || DataContext is not TasksViewModel pager)
+        {
+            return;
+        }
+
+        // PG1: Ctrl+PageUp / Ctrl+PageDown turn the Shelf's column page (the keyboard stays in the columns when it was in them).
+        if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.PageUp or Key.PageDown && pager.Shelf.Pager.HasPages
+            && this.GetVisualDescendants().OfType<ShelfView>().FirstOrDefault() is { } shelf)
+        {
+            shelf.TurnPage(e.Key == Key.PageDown ? 1 : -1, shelf.KeyboardIsInColumns());
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Escape || DataContext is not TasksViewModel page)
+        {
+            return;
+        }
+
+        // 8c: Move and label is open but the keyboard is outside it (its own Esc already ran inside): it closes first.
+        if (page.ShowsMoveAndLabel)
+        {
+            page.CloseMoveAndLabel();
+            e.Handled = true;
+            return;
+        }
+
+        // Item 7: the Search filters panel closes first.
+        if (page.Shelf.IsSearchFiltersOpen)
+        {
+            page.Shelf.IsSearchFiltersOpen = false;
+            e.Handled = true;
+            return;
+        }
+
+        if (page.ClearSelection())
+        {
             e.Handled = true;
             return;
         }
 
         bool editing = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox;
-        Control? card = this.FindControl<Control>("DetailCard");
-        if (!editing && page.IsDetailOpen && card is { IsEffectivelyVisible: true } && IsDetailOverlay())
+        if (!editing && page.IsArchiveOpen && !page.ShowsEditorOnTasks)
         {
-            page.CloseDetailCommand.Execute(null);
+            // The Archive sheet is open (6.03): Esc closes it (inside the sheet, its own handler already did).
+            page.IsArchiveOpen = false;
+            e.Handled = true;
+            return;
+        }
+
+        if (!editing && page.ShowsEditorOnTasks)
+        {
+            page.CloseEditorCommand.Execute(null);
             e.Handled = true;
         }
     }
 
-    // The close button shows only on a page under 980 wide, which is also when the card can be hidden.
-    private bool IsDetailOverlay() => this.FindControl<Control>("Page") is { Bounds.Width: < 980 };
+    // ---- The page header (round 2, brief §3.3): Views and Options (History went into the Archive sheet, Tasks redesign item 6) ----
 
-    // The filter flyout is taller than a short window leaves room for under its button: it scrolls inside instead of running off the window.
-    private void OnFilterFlyoutOpening(object? sender, EventArgs e)
+    // Views (bookmark): the saved views, Create a view… and This view ›.
+    private void OnViewsClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Flyout { Content: ScrollViewer scroll })
+        if (sender is Control button && DataContext is TasksViewModel tasks)
         {
-            scroll.MaxHeight = Math.Clamp(Bounds.Height - 240, 200, 420);
-        }
-    }
-
-    // A step's inline box (rename, a step after it) takes the keyboard as it opens.
-    private void OnInlineBoxPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-    {
-        if (e.Property == IsVisibleProperty && sender is TextBox { IsVisible: true } box)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                box.Focus();
-                box.SelectAll();
-            });
-        }
-    }
-
-    // Opening the search puts the keyboard in its box.
-    private void OnPagePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(TasksViewModel.IsSearchOpen) && _subscribed is { IsSearchOpen: true })
-        {
-            Dispatcher.UIThread.Post(() => this.FindControl<TextBox>("SearchBox")?.Focus(), DispatcherPriority.Loaded);
-        }
-    }
-
-    private void OnSearchKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape && _subscribed is not null)
-        {
-            _subscribed.ToggleSearchCommand.Execute(null);
+            TaskMenus.ShowEntries(button, tasks.Shelf.SavedViewsMenu(), PlacementMode.BottomEdgeAlignedRight);
             e.Handled = true;
         }
     }
 
-    private void OnDetailTitleLostFocus(object? sender, RoutedEventArgs e)
+    // Options (tune; board 09): the panel menu under the button, aligned to its right edge, floating over the page (nothing moves).
+    private void OnTasksOptionsRequested(object? sender, RoutedEventArgs e)
     {
-        if (sender is Control { DataContext: TaskDetailViewModel detail })
-        {
-            detail.CommitTitleCommand.Execute(null);
-        }
-    }
-
-    private void OnDetailNoteLostFocus(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Control { DataContext: TaskDetailViewModel detail })
-        {
-            detail.CommitNoteCommand.Execute(null);
-        }
-    }
-
-    // Drag to reorder: pressing a row's handle takes the pointer; the drag starts once it has moved a few pixels.
-    private void OnHandlePressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (sender is not Control { DataContext: TaskListRowViewModel row } handle || !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed)
+        if (DataContext is not TasksViewModel tasks)
         {
             return;
         }
 
-        _dragRow = row;
-        _dragStart = e.GetPosition(this);
-        _isDragging = false;
-        e.Pointer.Capture(handle);
+        ShowTasksOptions(tasks);
         e.Handled = true;
     }
 
-    private void OnHandleMoved(object? sender, PointerEventArgs e)
+    private void ShowTasksOptions(TasksViewModel tasks)
     {
-        if (_dragRow is null)
+        Control anchor = TasksHeader.OptionsAnchor;
+        TasksHeader.SetOptionsOpen(true);
+        TaskMenus.ShowEntries(
+            anchor, tasks.TasksOptionsMenu(), PlacementMode.BottomEdgeAlignedRight, entry => OnTasksOptionsViewAction(tasks, entry),
+            () => TasksHeader.SetOptionsOpen(tasks.LayoutMenu.IsOpen), panelLook: true);
+    }
+
+    // Options › Layout › (0.1.154): the Layout panel opens where the Options panel was.
+    private void OnTasksOptionsViewAction(TasksViewModel tasks, TaskMenuEntry entry)
+    {
+        if (entry.ViewAction != PageOptionsMenus.LayoutAction)
         {
             return;
         }
 
-        Point at = e.GetPosition(this);
-        if (!_isDragging)
+        LayoutMenuPopup.PlacementTarget = TasksHeader.OptionsAnchor;
+        // After the Options panel has closed (its light dismiss would close this one too).
+        Dispatcher.UIThread.Post(() =>
         {
-            Point moved = at - _dragStart;
-            if (Math.Abs(moved.X) < DragThreshold && Math.Abs(moved.Y) < DragThreshold)
-            {
-                return;
-            }
-
-            _isDragging = true;
-        }
-
-        // Between two rows the last place found stays; outside the page there is none.
-        if (FindDropTarget(at) is { } found)
-        {
-            ShowDropTarget(found.Row, found.After);
-        }
-        else if (!new Rect(Bounds.Size).Contains(at))
-        {
-            ShowDropTarget(null, false);
-        }
-
-        e.Handled = true;
+            TasksHeader.SetOptionsOpen(true);
+            tasks.LayoutMenu.IsOpen = true;
+        }, DispatcherPriority.Input);
     }
 
-    private void OnHandleReleased(object? sender, PointerReleasedEventArgs e)
+    private void OnLayoutMenuOpened(object? sender, EventArgs e)
     {
-        if (_dragRow is not null && _isDragging && _dropTarget is not null && DataContext is TasksViewModel page)
+        Control anchor = TasksHeader.OptionsAnchor;
+        if (TopLevel.GetTopLevel(anchor) is { } top && anchor.TranslatePoint(new Point(0, anchor.Bounds.Height), top) is Point bottom)
         {
-            _ = page.MoveSessionRowAsync(_dragRow.Id, _dropTarget.Id, _dropAfter);
+            LayoutMenu.MaxHeight = Math.Max(160, top.ClientSize.Height - bottom.Y - 6 - 8);
         }
 
-        EndDrag();
-        e.Pointer.Capture(null);
-        e.Handled = true;
+        // The panel takes the keyboard (↓ goes to the first row, Esc closes); no row looks picked until a key is pressed.
+        Dispatcher.UIThread.Post(() => LayoutMenu.FocusFirst(fromKeyboard: false), DispatcherPriority.Input);
     }
 
-    private void OnHandleCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    private void OnLayoutMenuClosed(object? sender, EventArgs e)
     {
-        EndDrag();
+        TasksHeader.SetOptionsOpen(false);
     }
 
-    // The This-session row under the pointer that the dragged one can go next to: above or below it by the pointer's half.
-    private (TaskListRowViewModel Row, bool After)? FindDropTarget(Point at)
+    // Esc in the Layout panel: the keyboard goes back to the Options button.
+    private void OnLayoutMenuDismissed(object? sender, EventArgs e)
     {
-        if (_dragRow is null || this.InputHitTest(at) is not Visual hit)
-        {
-            return null;
-        }
-
-        foreach (Visual visual in hit.GetSelfAndVisualAncestors())
-        {
-            if (visual == this)
-            {
-                return null;
-            }
-
-            if (visual is not Control { DataContext: TaskListRowViewModel row } item || !item.Classes.Contains("listItem") || !row.CanDrag)
-            {
-                continue;
-            }
-
-            if (row == _dragRow)
-            {
-                return null;
-            }
-
-            Point? local = this.TranslatePoint(at, item);
-            return local is Point point ? (row, point.Y > item.Bounds.Height / 2) : null;
-        }
-
-        return null;
+        TasksHeader.OptionsAnchor.Focus(NavigationMethod.Directional);
     }
 
-    private void ShowDropTarget(TaskListRowViewModel? row, bool after)
+    // ‹ in the Layout panel: back to the Options panel.
+    private void OnLayoutMenuBack(object? sender, EventArgs e)
     {
-        if (_dropTarget is not null)
+        if (DataContext is not TasksViewModel tasks)
         {
-            _dropTarget.DropMark = 0;
+            return;
         }
 
-        _dropTarget = row;
-        _dropAfter = after;
-        if (row is not null)
-        {
-            row.DropMark = after ? 1 : -1;
-        }
-    }
-
-    private void EndDrag()
-    {
-        ShowDropTarget(null, false);
-        _dragRow = null;
-        _isDragging = false;
+        tasks.LayoutMenu.IsOpen = false;
+        Dispatcher.UIThread.Post(() => ShowTasksOptions(tasks), DispatcherPriority.Input);
     }
 }

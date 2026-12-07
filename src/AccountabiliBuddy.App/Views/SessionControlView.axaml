@@ -1,0 +1,217 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AccountabiliBuddy.App.ViewModels"
+             xmlns:controls="using:AccountabiliBuddy.App.Controls"
+             xmlns:mi="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+             x:Class="AccountabiliBuddy.App.Views.SessionControlView"
+             x:DataType="vm:SessionControlViewModel">
+    <UserControl.Styles>
+        <!-- Idle: the accent "Start session" pill, 32 tall like the noise player beside it, so their edges line up (owner 2026-11-28; was 34);
+             its shortcut shows only in the tooltip (owner 2026-11-14). -->
+        <Style Selector="Button.sessionStart">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="12,0,8,0" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.sessionStart /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.sessionStart:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+            <Setter Property="Opacity" Value="0.92" />
+        </Style>
+        <Style Selector="Button.sessionStart:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+            <Setter Property="Opacity" Value="0.8" />
+        </Style>
+        <Style Selector="Button.sessionStart:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRingOnAccent}" />
+        </Style>
+
+        <!-- The [Step away] pill inside the running pill and the ⋯ after the time: quiet, on Surface. -->
+        <Style Selector="Button.sessionHalf">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.sessionHalf /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.sessionHalf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <Style Selector="Button.sessionHalf:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <Style Selector="Button.sessionHalf:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRing}" />
+        </Style>
+
+        <!-- Hover or keyboard focus (or away) opens the extras to the left of the ring, into room the control keeps free on its
+             left (owner 2026-11-14: the control sits at the right of the title bar); nothing else moves. -->
+        <Style Selector="Border#Extras">
+            <Setter Property="MaxWidth" Value="0" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="Border#Pill.open Border#Extras">
+            <Setter Property="MaxWidth" Value="360" />
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border#Pill">
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Border#Pill.open">
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
+        </Style>
+
+        <!-- The ring: accent arc on the line colour; a break uses the sleep colour (as on Today). -->
+        <Style Selector="controls|ProgressRing.titleRing">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Thickness" Value="4" />
+            <Setter Property="TrackBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="ArcBrush" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <Style Selector="controls|ProgressRing.titleRing.break">
+            <Setter Property="ArcBrush" Value="{DynamicResource Ab.Sleep}" />
+        </Style>
+
+        <!-- Ended: the target fades in and out (only while motion is on; the view sets .fade). -->
+        <Style Selector="mi|MaterialIcon.endedTarget.fade">
+            <Style.Animations>
+                <Animation Duration="0:0:2.4" IterationCount="Infinite" Easing="SineEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                    <KeyFrame Cue="50%">
+                        <Setter Property="Opacity" Value="0.25" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+        <Style Selector="Button.sessionEnded">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="10,0,13,0" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.sessionEnded /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.sessionEnded:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRing}" />
+        </Style>
+
+        <Style Selector="TextBlock.menuSub">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Panel VerticalAlignment="Center" HorizontalAlignment="Right">
+        <!-- Idle: the app's usual start controls open (the quick-session popup), the same as the global shortcut. -->
+        <Button x:Name="StartButton" Classes="sessionStart" IsVisible="{Binding IsIdle, FallbackValue=False}" Command="{Binding StartCommand}"
+                ToolTip.Tip="{Binding StartTip}" AutomationProperties.Name="Start session">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <mi:MaterialIcon Kind="Play" Width="17" Height="17" VerticalAlignment="Center" />
+                <TextBlock Text="Start session" VerticalAlignment="Center" />
+            </StackPanel>
+        </Button>
+
+        <!-- Running, paused or away: [extras] ring  32 min left. -->
+        <!-- A dock row, not a stack: in a slot narrower than the pill (a narrow window, a long "1 h 05 min left · planning") the extras give
+             way first (the view caps them) and then the muted words trim; the ring, the time and the ⋯ never do. -->
+        <Border x:Name="Pill" IsVisible="{Binding IsRunningOrAway, FallbackValue=False}" Height="32" CornerRadius="16" Padding="4,0,4,0"
+                Background="{DynamicResource Ab.Surface2}" BorderThickness="1">
+            <DockPanel>
+                <Border x:Name="Extras" DockPanel.Dock="Left" ClipToBounds="True" VerticalAlignment="Center">
+                    <Border.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="MaxWidth" Duration="0:0:0.28" Easing="CubicEaseOut" />
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Border.Transitions>
+                    <!-- Compact (owner 2026-11-14, smaller reserve): Step away (or I'm back / Resume) as an icon with its name in the
+                         tooltip, and the short end time ("ends 11:20"; the full one in its tooltip). In a slot too narrow for both, the end
+                         time is left out (never trimmed), then Step away too (owner 2026-11-27); the ⋯ menu has both. -->
+                    <controls:GiveWayPanel x:Name="ExtrasRow">
+                        <Border x:Name="StepAwayPill" Height="28" CornerRadius="14" Background="{DynamicResource Ab.Surface}" ClipToBounds="True">
+                            <Button x:Name="MainActionButton" Classes="sessionHalf" Width="30" Padding="0" HorizontalContentAlignment="Center"
+                                    Command="{Binding MainActionCommand}" ToolTip.Tip="{Binding MainActionText}"
+                                    AutomationProperties.Name="{Binding MainActionText}">
+                                <mi:MaterialIcon Kind="{Binding MainActionIcon}" Width="15" Height="15" VerticalAlignment="Center" />
+                            </Button>
+                        </Border>
+                        <TextBlock x:Name="EndsShort" controls:GiveWayPanel.Order="1" controls:GiveWayPanel.HideBelow="100000" Text="{Binding EndsShortText}" ToolTip.Tip="{Binding EndsText}"
+                                   Foreground="{DynamicResource Ab.Muted}" FontSize="13" FontWeight="Medium" Margin="8,0,0,0" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                    </controls:GiveWayPanel>
+                </Border>
+                <Panel DockPanel.Dock="Left" Width="20" Height="20" Margin="8,0,8,0" VerticalAlignment="Center">
+                    <controls:ProgressRing Classes="titleRing" Classes.break="{Binding IsBreak}" Value="{Binding RingValue}"
+                                           IsVisible="{Binding HasRing}" Opacity="{Binding RingOpacity}"
+                                           AutomationProperties.Name="Share of this phase left" />
+                    <Ellipse IsVisible="{Binding IsCountUp}" Margin="1.5" Stroke="{DynamicResource Ab.Accent}" StrokeThickness="3"
+                             StrokeDashArray="1,1" AutomationProperties.Name="Counting up" />
+                    <mi:MaterialIcon Kind="Pause" Width="10" Height="10" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding IsPaused}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Panel>
+                <TextBlock DockPanel.Dock="Left" Classes="numeral" Text="{Binding PrimaryText}" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                <!-- Round 2 (brief §4.2): "32 min left ⋯": the Session menu, anchored under the ⋯ and aligned to its right edge. -->
+                <Button x:Name="MoreButton" DockPanel.Dock="Right" Classes="sessionHalf" Width="26" Height="26" Margin="8,0,0,0" Padding="0" CornerRadius="13"
+                        HorizontalContentAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Ab.Muted}" AutomationProperties.Name="Session menu"
+                        ToolTip.Tip="Session menu: step away, pause, add time, end" Click="OnMoreClick">
+                    <mi:MaterialIcon Kind="DotsHorizontal" Width="16" Height="16" />
+                </Button>
+                <TextBlock x:Name="RunningWords" Text="{Binding SecondaryText}" ToolTip.Tip="{Binding SecondaryText}" Foreground="{DynamicResource Ab.Muted}"
+                           FontSize="13" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+
+        <!-- Another device runs a session (ADR 85, R1/R2): "[device] Session on Pixel · 32 min left", in Start's place. Not clickable (only that
+             device can end it, R6); the tooltip says so. The name trims when long; the time never does. No board: the pill look of the running
+             control (same height, Surface2), without the ring or the menu. -->
+        <Border x:Name="ElsewherePill" IsVisible="{Binding IsElsewhere, FallbackValue=False}" Height="32" CornerRadius="16" Padding="11,0,13,0"
+                Background="{DynamicResource Ab.Surface2}" ToolTip.Tip="{Binding ElsewhereTip}" AutomationProperties.Name="{Binding ElsewhereLabel}" Focusable="True" IsTabStop="True">
+            <!-- The pill shows the device icon, the name and the time (the "Session on" words are in the accessible name and the tooltip): the
+                 name gives way (trims; the time and status are measured first) when the title bar has less room; the time and "paused" never do. Focusable, so the
+                 tooltip is reachable by keyboard. -->
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Center">
+                <mi:MaterialIcon Grid.Column="0" Kind="{Binding ElsewhereIcon}" Width="17" Height="17" Margin="0,0,8,0" Foreground="{DynamicResource Ab.Muted}"
+                                 VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding ElsewhereTitle}" FontSize="13" FontWeight="Medium" MaxWidth="150"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Ab.Ink}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="·" FontSize="13" Margin="8,0,8,0" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="3" Classes="numeral" Text="{Binding ElsewhereDetail}" FontSize="13" Foreground="{DynamicResource Ab.Muted}"
+                           VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- Ended: "◌ Ended · switches next time"; a click switches Tasks back now. -->
+        <Button x:Name="EndedButton" Classes="sessionEnded" IsVisible="{Binding IsEnded, FallbackValue=False}" Command="{Binding ClearEndedCommand}"
+                ToolTip.Tip="{Binding EndedTip}" AutomationProperties.Name="Session ended. Switch Tasks back now">
+            <!-- A dock row: in a narrow slot "switches next time" trims; the target and "Ended" never do. -->
+            <DockPanel>
+                <mi:MaterialIcon x:Name="EndedTarget" DockPanel.Dock="Left" Classes="endedTarget" Kind="Target" Width="19" Height="19" Margin="0,0,8,0"
+                                 Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Left" Classes="numeral" Text="{Binding PrimaryText}" FontSize="13" Margin="0,0,8,0" Foreground="{DynamicResource Ab.Ink}"
+                           VerticalAlignment="Center" />
+                <TextBlock Text="{Binding SecondaryText}" Foreground="{DynamicResource Ab.Muted}" FontSize="13" FontWeight="Medium"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Button>
+    </Panel>
+</UserControl>

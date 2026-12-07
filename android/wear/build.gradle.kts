@@ -15,11 +15,15 @@ android {
         // Wear OS 3 and newer (every Pixel Watch).
         minSdk = 30
         targetSdk = 36
-        versionCode = 174
-        versionName = "0.1.74"
+        versionCode = 185
+        versionName = "0.1.85"
     }
 
     buildTypes {
+        debug {
+            // CP1a: the same suffix as the phone app's debug build, so each watch app still pairs with the phone app of its own id.
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

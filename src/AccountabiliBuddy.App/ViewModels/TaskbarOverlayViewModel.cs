@@ -237,6 +237,41 @@ public sealed partial class TaskbarOverlayViewModel : ObservableObject
     [ObservableProperty]
     public partial bool ShowsStart { get; set; }
 
+    /// <summary>The clock has a solid backing: its time or date is kept solid (Settings › Overlay).</summary>
+    [ObservableProperty]
+    public partial bool ClockBacked { get; set; }
+
+    /// <summary>A black card behind the kept-solid clock, white text on it (Settings › Overlay).</summary>
+    [ObservableProperty]
+    public partial bool ClockCard { get; set; }
+
+    /// <summary>A black outline around the letters of the kept-solid clock (Settings › Overlay).</summary>
+    [ObservableProperty]
+    public partial bool ClockOutline { get; set; }
+
+    /// <summary>The time line's own opacity; the clock block isn't dimmed while it is backed, so a line that isn't kept solid is dimmed here.</summary>
+    [ObservableProperty]
+    public partial double ClockTimeOpacity { get; set; } = 1;
+
+    /// <summary>The same for the date line.</summary>
+    [ObservableProperty]
+    public partial double ClockDateOpacity { get; set; } = 1;
+
+    /// <summary>The date is kept solid: it reads in Ink rather than Muted.</summary>
+    [ObservableProperty]
+    public partial bool ClockDateSolid { get; set; }
+
+    /// <summary>How the clock block looks now, from <see cref="Controls.OverlayTileView"/>.</summary>
+    public void SetClockLook(bool backed, double timeOpacity, double dateOpacity, bool dateSolid, bool card, bool outline)
+    {
+        ClockBacked = backed;
+        ClockCard = card;
+        ClockOutline = outline;
+        ClockTimeOpacity = timeOpacity;
+        ClockDateOpacity = dateOpacity;
+        ClockDateSolid = dateSolid;
+    }
+
     [ObservableProperty]
     public partial string ClockText { get; set; }
 
@@ -401,6 +436,8 @@ public sealed partial class TaskbarOverlayViewModel : ObservableObject
         DateTimeOffset? changeAt = Actions.PendingChangeAt();
         HasChangeWaiting = changeAt is not null;
         string waiting = changeAt is DateTimeOffset at ? $"Change waiting · applies {TimeZoneInfo.ConvertTime(at, zone).ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture)}" : string.Empty;
+        // A wait running in the background (ADR 66) comes before a waiting change: it ends something soon.
+        waiting = Actions.RunningWaitText() ?? waiting;
 
         string accent = "Accent";
         string border = "Line";
@@ -425,7 +462,8 @@ public sealed partial class TaskbarOverlayViewModel : ObservableObject
             string progress = Checklist is { HasTasks: true, ProgressText.Length: > 0 } ? $" · {Checklist.ProgressText.Replace("/", " of ")}" : string.Empty;
             string next = session.Mode == SessionMode.Pomodoro && session.Phase == SessionPhase.Focus ? " · break next" : string.Empty;
 
-            if (_drift is { } drift && session.IsEnforcing && !session.IsAway)
+            // A step away with the timer running keeps enforcement on (ADR 77): drift still shows.
+            if (_drift is { } drift && session.IsEnforcing && (!session.IsAway || session.AwayTimerRuns))
             {
                 state = OverlayState.Drift;
                 dot = true;
@@ -438,9 +476,9 @@ public sealed partial class TaskbarOverlayViewModel : ObservableObject
             {
                 state = OverlayState.Away;
                 accent = "Muted";
-                MinutesText = session.Away == AwayKind.SideTask ? "Side task" : "Paused";
+                MinutesText = session.AwayTimerRuns ? minutes : session.Away == AwayKind.SideTask ? "Side task" : "Paused";
                 TaskText = StepAway?.AwayText ?? string.Empty;
-                Line2 = "the countdown waits";
+                Line2 = session.AwayTimerRuns ? "the timer keeps running" : "the countdown waits";
             }
             else if (session.IsPlanning)
             {
@@ -491,7 +529,7 @@ public sealed partial class TaskbarOverlayViewModel : ObservableObject
             RingValue = settings.FillUp ? 1 - Fraction : Fraction;
             ShowsPause = true;
             PauseIcon = session.IsAway ? MaterialIconKind.Play : MaterialIconKind.Pause;
-            ShowsDone = session.IsEnforcing && !session.IsPlanning && !session.IsAway;
+            ShowsDone = session.IsEnforcing && !session.IsPlanning && (!session.IsAway || session.AwayTimerRuns);
             ShowsStart = false;
         }
         else

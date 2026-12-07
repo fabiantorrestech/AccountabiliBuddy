@@ -25,6 +25,7 @@ object PlanTimelineBuilder {
     // Parts closer than this run into one work row.
     private val BRIDGE: Duration = Duration.ofMinutes(15)
     private val SHORTEST_STRETCH: Duration = Duration.ofMinutes(15)
+    private const val ENDED_ALPHA: Long = 0x4D000000L
 
     /**
      * @param events every calendar event the phone has; the ones on [date] are used.
@@ -45,6 +46,8 @@ object PlanTimelineBuilder {
         val day = LocalWindow(dayStart, dayStart.plusDays(1))
         val isToday = now.toLocalDate() == date
         val parts = DayWorkWindows.partsIn(plan, day, now, { other -> if (other == date) focused else Duration.ZERO }, nightFallback)
+        // Work ended early on a PC (ADR 65): a faint row of its own where the part would have gone on.
+        val endedEarly = DayWorkWindows.endedPartsIn(plan, day, now, { other -> if (other == date) focused else Duration.ZERO }, nightFallback)
         val template = plan.templateFor(date)
         val budget = template.budgetMinutes?.takeIf { template.mode == DayMode.Budget && it > 0 }?.let { Duration.ofMinutes(it.toLong()) }
 
@@ -54,7 +57,7 @@ object PlanTimelineBuilder {
         val rows = mutableListOf<PlanTimelineRow>()
         // All-day events head the day.
         for (event in allDay) {
-            rows += PlanTimelineRow(time = "All day", title = event.title, sub = "Calendar", isEvent = true)
+            rows += PlanTimelineRow(time = "All day", title = event.title, sub = "Calendar", isEvent = true, event = event)
         }
 
         var group: MutableList<PlannedPart>? = null
@@ -77,7 +80,15 @@ object PlanTimelineBuilder {
             trailing.clear()
         }
 
-        for (part in parts) {
+        val entries = (parts.map { it to false } + endedEarly.map { it to true })
+            .sortedWith(compareBy({ it.first.window.start }, { it.first.window.end }))
+        for ((part, isEnded) in entries) {
+            if (isEnded) {
+                flush()
+                rows += endedRow(part, clock)
+                continue
+            }
+
             val behavior = part.category.behavior
             val current = group
             if (behavior.isWork) {
@@ -99,7 +110,20 @@ object PlanTimelineBuilder {
         }
 
         flush()
-        return PlanDayTimeline(rows, hasWork = parts.any { it.category.behavior.isWork })
+        // A timed event outside every work block gets a row of its own, in time order, so it can be reached too (ADR 64). Not one a part already shows: a classified
+        // event's own part stands for it there.
+        for ((event, window) in timed) {
+            val shown = rows.any { row -> row.subRows.any { it.event === event } } ||
+                parts.any { it.part.fromEvent && it.window.start < window.end && window.start < it.window.end }
+            if (shown) continue
+            val index = rows.indexOfFirst { row -> row.at != null && row.at > window.start }
+            val row = PlanTimelineRow(
+                time = clock.time(window.start), title = event.title, sub = "Calendar · until ${clock.time(window.end)}", isEvent = true, event = event, at = window.start,
+            )
+            if (index < 0) rows += row else rows.add(index, row)
+        }
+
+        return PlanDayTimeline(rows, hasWork = parts.any { it.category.behavior.isWork } || endedEarly.isNotEmpty())
     }
 
     /** "2h", "1h 10m" or "45m"; rounded to the nearest minute, as the PC does. */
@@ -155,7 +179,7 @@ object PlanTimelineBuilder {
 
         for ((event, window) in inside) {
             val at = if (window.start < span.start) span.start else window.start
-            lines += at to PlanSubRow(time = clock.time(at), title = event.title, right = "Calendar", isEvent = true)
+            lines += at to PlanSubRow(time = clock.time(at), title = event.title, right = "Calendar", isEvent = true, event = event)
         }
 
         val sorted = lines.sortedBy { it.first }
@@ -172,6 +196,15 @@ object PlanTimelineBuilder {
             else -> until
         }
         return PlanTimelineRow(time = clock.time(span.start), title = first.name, sub = sub, argb = first.category.argb, subRows = ordered)
+    }
+
+    // Work ended early (ADR 65): the part's colour, faint, and what it would have run to.
+    private fun endedRow(part: PlannedPart, clock: ClockFormat): PlanTimelineRow {
+        val length = Duration.between(part.window.start, part.window.end)
+        return PlanTimelineRow(
+            time = clock.time(part.window.start), title = "${part.name} · ended early",
+            sub = "Was until ${clock.time(part.window.end)} · ${span(length)}", argb = (part.category.argb and 0x00FFFFFFL) or ENDED_ALPHA,
+        )
     }
 
     // A part that isn't work: a break, a pre-work window.

@@ -76,12 +76,37 @@ public sealed partial class SessionTasksService
         await Comebacks.DeleteAsync(id);
     }
 
+    /// <summary>
+    /// Whether the item this PC deleted is back in its list already (brought back on another device: its task, Later item, come-back or
+    /// auto-saved item is there again by id). Its "this PC only" line is hidden then and Restore adds nothing (AR1b review).
+    /// </summary>
+    public bool ExistsAgain(DeletedItem item)
+    {
+        Guid id = item.IsStep ? Guid.Empty : item.ItemId;
+        return id != Guid.Empty && item.Kind switch
+        {
+            DeletedKind.Task => Current.Tasks.Any(task => task.Id == id) || _taskStore?.Lists.Tasks.Any(held => held.Id == id && held.Task.IsLive) == true,
+            DeletedKind.HistoryTask => HistoryTaskOf(id) is not null,
+            DeletedKind.Later => Later?.Items.Any(held => held.Id == id) == true || Later?.DoneItems.Any(held => held.Id == id) == true,
+            DeletedKind.ComeBack => Comebacks?.All.Any(held => held.Id == id) == true,
+            DeletedKind.AutoSaved => AutoSaved?.Items.Any(held => held.Id == id) == true,
+            _ => false,
+        };
+    }
+
     /// <summary>Brings a deleted item back as it was. False with the reason when it can't come back now; the entry then stays.</summary>
     public async Task<(bool Restored, string? Message)> RestoreAsync(Guid entryId)
     {
         if (Deleted?.Find(entryId) is not DeletedItem entry)
         {
             return (false, "That item is no longer in Recently deleted.");
+        }
+
+        if (ExistsAgain(entry))
+        {
+            // Brought back elsewhere in the meantime: nothing to add (no duplicate); the stale entry goes.
+            await Deleted.RemoveAsync(entryId);
+            return (true, null);
         }
 
         (bool Restored, string? Message) outcome = entry.Kind switch
@@ -94,6 +119,7 @@ public sealed partial class SessionTasksService
             DeletedKind.LaterStep when Later is not null => await RestoreLaterStepAsync(entry),
             DeletedKind.HistoryTask => await RestoreHistoryTaskAsync(entry),
             DeletedKind.HistoryStep => await RestoreHistoryStepAsync(entry),
+            DeletedKind.ForeignPastTask => await RestoreForeignPastAsync(entry),
             _ => (false, "That can't be restored here."),
         };
         if (outcome.Restored)
@@ -123,12 +149,12 @@ public sealed partial class SessionTasksService
         {
             // The list it left is gone (that session ended, or a session started since): it comes back as a new task today.
             (AddToTodayResult result, _) = await AddToTodayAsync(SourceOfTask(task));
-            return result == AddToTodayResult.Added ? (true, null) : (false, $"Today already has {MaxTasks} tasks. Take one off first.");
+            return result == AddToTodayResult.Added ? (true, null) : (false, $"Today already has {ActionCap} actions. Take one off first.");
         }
 
-        if (!_sessions.State.IsTest && Current.Tasks.Count >= TaskAllowance)
+        if (!_sessions.State.IsTest && ActionsUsed >= ActionAllowance)
         {
-            return (false, $"This session already has {TaskAllowance} tasks.");
+            return (false, $"This session already has {ActionAllowance} actions.");
         }
 
         Guid? categoryId = await CategoryIdOfAsync(task);
@@ -198,11 +224,30 @@ public sealed partial class SessionTasksService
         if (at < 0)
         {
             (AddToTodayResult result, _) = await AddToTodayAsync(SourceOfTask(entry.Task!));
-            return result == AddToTodayResult.Added ? (true, null) : (false, $"Today already has {MaxTasks} tasks. Take one off first.");
+            return result == AddToTodayResult.Added ? (true, null) : (false, $"Today already has {ActionCap} actions. Take one off first.");
         }
 
         _history = _history.Select((checklist, index) => index == at ? checklist.Insert(entry.Task!, entry.Index) : checklist).ToList();
         await SaveHistoryAsync();
+        // AR1-fix review: the delete left a Deleted settle record; a newer one beats it on every device (not for "done outside" records, which never had one).
+        if (PastSettled is not null && !_history[at].OutsideSession)
+        {
+            await PastSettled.SetAsync(entry.Task!.Id, entry.Task.IsDone ? SyncPastSettled.Done : SyncPastSettled.Open);
+        }
+
+        return (true, null);
+    }
+
+    // Another PC's task deleted here (AR1-fix review): nothing of it is in this PC's history, so a restore only settles it again.
+    private async Task<(bool, string?)> RestoreForeignPastAsync(DeletedItem entry)
+    {
+        if (PastSettled is null)
+        {
+            return (false, "That can't be restored here.");
+        }
+
+        await PastSettled.SetAsync(entry.Task!.Id, entry.Task.IsDone ? SyncPastSettled.Done : SyncPastSettled.Open);
+        Changed?.Invoke(this, EventArgs.Empty);
         return (true, null);
     }
 

@@ -6,6 +6,46 @@
              x:Class="AccountabiliBuddy.App.Controls.OverlayTileView"
              x:DataType="vm:TaskbarOverlayViewModel">
     <UserControl.Styles>
+        <!-- The clock: with its time or date kept solid only the text stays solid (the date in Ink); what's behind it is the tile's own
+             fill at the overlay's opacity, like the rest of the tile. -->
+        <Style Selector="Border.clockBack">
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style Selector="controls|OutlinedText.clockTime">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="controls|OutlinedText.clockDate">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="controls|OutlinedText.clockDate.solid">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <!-- Optional, only while the time or date is kept solid: a black card (white text on it, whatever the theme) and/or a black
+             outline, so the clock reads over any background. -->
+        <!-- The plate is a layer behind the clock, never part of its size: turning it on moves nothing and clips nothing. It hugs
+             the two text lines (inset from the button's padding). -->
+        <Style Selector="Border.clockPlate">
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Margin" Value="2,1" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="Panel.clockBox.card > Border.clockPlate">
+            <Setter Property="Background" Value="#000000" />
+        </Style>
+        <!-- The outline goes around each letter of the time and date, not around their area. -->
+        <Style Selector="Panel.clockBox.outline controls|OutlinedText">
+            <Setter Property="OutlineBrush" Value="#000000" />
+            <Setter Property="OutlineThickness" Value="1.2" />
+        </Style>
+        <Style Selector="Panel.clockBox.card controls|OutlinedText.clockTime">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Panel.clockBox.card controls|OutlinedText.clockDate">
+            <Setter Property="Foreground" Value="#B8B8B8" />
+        </Style>
+        <Style Selector="Panel.clockBox.card controls|OutlinedText.clockDate.solid">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
         <!-- Icon buttons: flat, 28 px, Muted until hovered (Surface2). -->
         <Style Selector="Button.tilebtn">
             <Setter Property="Width" Value="28" />
@@ -117,12 +157,15 @@
             </StackPanel>
         </DataTemplate>
         <DataTemplate x:Key="clock" x:DataType="vm:TaskbarOverlayViewModel">
-            <Button Classes="quiet" Command="{Binding OpenCalendarCommand}" Padding="6,2" MinHeight="0" VerticalAlignment="Center" AutomationProperties.Name="Open the calendar">
-                <StackPanel Spacing="0" HorizontalAlignment="Right">
-                    <TextBlock Text="{Binding ClockText}" FontSize="13" Foreground="{DynamicResource Ab.Ink}" TextAlignment="Right" />
-                    <TextBlock Text="{Binding DateText}" FontSize="11" Foreground="{DynamicResource Ab.Muted}" TextAlignment="Right" />
-                </StackPanel>
-            </Button>
+            <Panel Classes="clockBox" Classes.solid="{Binding ClockBacked}" Classes.card="{Binding ClockCard}" Classes.outline="{Binding ClockOutline}" VerticalAlignment="Center">
+                <Border Classes="clockPlate" />
+                <Button Classes="quiet" Command="{Binding OpenCalendarCommand}" Padding="6,2" MinHeight="0" VerticalAlignment="Center" AutomationProperties.Name="Open the calendar">
+                    <StackPanel Spacing="0" HorizontalAlignment="Right">
+                        <controls:OutlinedText Classes="clockTime" Text="{Binding ClockText}" FontSize="13" HorizontalAlignment="Right" Opacity="{Binding ClockTimeOpacity}" />
+                        <controls:OutlinedText Classes="clockDate" Classes.solid="{Binding ClockDateSolid}" Text="{Binding DateText}" FontSize="11" HorizontalAlignment="Right" Opacity="{Binding ClockDateOpacity}" />
+                    </StackPanel>
+                </Button>
+            </Panel>
         </DataTemplate>
         <DataTemplate x:Key="batteries" x:DataType="vm:TaskbarOverlayViewModel">
             <ItemsControl ItemsSource="{Binding Batteries}" VerticalAlignment="Center">
@@ -161,14 +204,16 @@
         </DataTemplate>
     </UserControl.Resources>
     <Panel>
-        <Border x:Name="Tile" Background="{DynamicResource Ab.Surface}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,0" ClipToBounds="True">
+        <!-- The tile's fill and line, dimmed on their own, so a part can stay more solid than the tile around it. -->
+        <Border x:Name="TileBack" Background="{DynamicResource Ab.Surface}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="10" IsHitTestVisible="False" />
+        <Border x:Name="Tile" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="10,0" ClipToBounds="True">
             <StackPanel x:Name="Rows" VerticalAlignment="Center" Spacing="2">
                 <controls:PriorityRowPanel x:Name="MainRow" Spacing="12" VerticalAlignment="Center" />
                 <controls:PriorityRowPanel x:Name="ExtraRow" Spacing="12" VerticalAlignment="Center" IsVisible="False" />
             </StackPanel>
         </Border>
         <!-- 18d: a nudge went unread; the dot stays until the user looks. -->
-        <Ellipse Width="7" Height="7" Fill="{DynamicResource Ab.Waiting}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0"
+        <Ellipse x:Name="NudgeDot" Width="7" Height="7" Fill="{DynamicResource Ab.Waiting}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,4,0"
                  IsVisible="{Binding HasNudgeDot}" IsHitTestVisible="False" />
     </Panel>
 </UserControl>

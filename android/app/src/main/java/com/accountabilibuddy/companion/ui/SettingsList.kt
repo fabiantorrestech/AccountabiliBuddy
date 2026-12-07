@@ -1,9 +1,9 @@
 package com.accountabilibuddy.companion.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -70,9 +70,14 @@ fun SettingsList(
     val searching = query.isNotBlank()
     val results = remember(query) { SettingsSearch.search(query) }
 
-    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { AbPageHeader("Settings") }
-        item { AbSearchField(query, onQueryChange, "Search settings") }
+    AbLazyColumn(state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // One item, 12 dp apart: the first row under the title sits where every tab's first row sits (brief §3.1 rule 1).
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AbPageHeader("Settings")
+                AbSearchField(query, onQueryChange, "Search settings")
+            }
+        }
         inputs.guardsLock?.let { lock ->
             item { GuardsRestBanner(lock) }
         }
@@ -104,7 +109,7 @@ private fun SearchResults(results: List<SearchEntry>, resting: Boolean, onOpenRe
         results.forEachIndexed { index, entry ->
             AbListRow(
                 title = entry.title, icon = entry.category.icon, subtitle = "Settings › ${entry.category.title}",
-                onClick = { onOpenResult(entry) }, locked = resting && entry.category == SettingsCategory.Guards, divider = index < results.lastIndex,
+                onClick = { onOpenResult(entry) }, locked = resting && (entry.category == SettingsCategory.Guards || entry.category == SettingsCategory.Goals), divider = index < results.lastIndex,
             )
         }
     }
@@ -122,7 +127,7 @@ private fun CategoryCard(
         categories.forEachIndexed { index, category ->
             AbListRow(
                 title = category.title, icon = category.icon, subtitle = summaries[category]?.takeIf { it.isNotEmpty() },
-                onClick = { onOpen(category) }, locked = resting && category == SettingsCategory.Guards,
+                onClick = { onOpen(category) }, locked = resting && (category == SettingsCategory.Guards || category == SettingsCategory.Goals),
                 divider = index < categories.lastIndex,
                 modifier = if (category == selected) Modifier.background(Ab.colors.surface2, Ab.shapes.mediumShape) else Modifier,
             )
@@ -134,12 +139,14 @@ private fun settingsSummaries(inputs: SettingsListInputs, appearance: String, pe
     val sleep = inputs.state.sleep
     return mapOf(
         SettingsCategory.YourDay to "Lunch ${LunchStore.formatLength(inputs.lunchLengthMinutes)} · work hours and day types in Plan",
+        SettingsCategory.Goals to "Weekly review · default reminders · areas",
         SettingsCategory.Sleep to listOfNotNull(
             if (sleep.enabled) "Sleep mode on" else "Sleep mode off",
             "smart bedtime".takeIf { sleep.smartWorkdays || sleep.smartOffDays },
             "reminders".takeIf { sleep.reminders.on },
         ).joinToString(" · "),
         SettingsCategory.FocusSessions to "Test session",
+        SettingsCategory.Tasks to "Labels · reminders · during a session",
         SettingsCategory.Guards to listOfNotNull(
             inputs.pause?.let { if (it.pausedAt != null) "Paused" else "Guarding" },
             "work card".takeIf { inputs.takeoverOn },
@@ -149,7 +156,7 @@ private fun settingsSummaries(inputs: SettingsListInputs, appearance: String, pe
         SettingsCategory.Devices to inputs.devicesSummary,
         SettingsCategory.Connections to listOfNotNull("Beeminder", "Curbox".takeIf { inputs.curbox.granted }, "other blockers").joinToString(", "),
         SettingsCategory.Appearance to appearance,
-        SettingsCategory.AppAndData to "Startup · backup · import",
+        SettingsCategory.AppAndData to "App mode · startup · backup",
         SettingsCategory.Setup to permissions,
         SettingsCategory.About to "Version ${inputs.appVersion}",
     )

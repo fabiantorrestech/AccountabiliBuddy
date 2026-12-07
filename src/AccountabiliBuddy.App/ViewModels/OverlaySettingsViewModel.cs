@@ -113,6 +113,11 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
             HeldOpacity = SessionHeldOpacityPercent / 100,
             TimelineOpacity = TimelineOpacityPercent / 100,
             TimelineHeldOpacity = TimelineHeldOpacityPercent / 100,
+            SolidClockTime = SolidClockTime,
+            SolidClockDate = SolidClockDate,
+            ClickThrough = ClickThrough,
+            SolidClockCard = SolidClockCard,
+            SolidClockOutline = SolidClockOutline,
             ContentOrder = _usesDefaultOrder ? null : Items.Select(row => row.ToItem()).ToList(),
         });
     }
@@ -160,6 +165,29 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool ShowSeconds { get; set; }
+
+    /// <summary>The tile's time stays solid whatever the opacity (<see cref="OverlaySettings.SolidClockTime"/>).</summary>
+    [ObservableProperty]
+    public partial bool SolidClockTime { get; set; }
+
+    /// <summary>The same for its date (<see cref="OverlaySettings.SolidClockDate"/>).</summary>
+    [ObservableProperty]
+    public partial bool SolidClockDate { get; set; }
+
+    /// <summary>A black card behind the kept-solid clock (<see cref="OverlaySettings.SolidClockCard"/>).</summary>
+    [ObservableProperty]
+    public partial bool SolidClockCard { get; set; }
+
+    /// <summary>A black outline around the letters of the kept-solid clock (<see cref="OverlaySettings.SolidClockOutline"/>).</summary>
+    [ObservableProperty]
+    public partial bool SolidClockOutline { get; set; }
+
+    /// <summary>The card and outline only apply while the time or date is kept solid.</summary>
+    public bool CanBackClock => SolidClockTime || SolidClockDate;
+
+    /// <summary>Clicks pass through the tile (<see cref="OverlaySettings.ClickThrough"/>).</summary>
+    [ObservableProperty]
+    public partial bool ClickThrough { get; set; }
 
     /// <summary>The tile at rest during a session, 20 to 100% (<see cref="OverlaySettings.Opacity"/>).</summary>
     [ObservableProperty]
@@ -223,6 +251,10 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool HideShortcutOn { get; set; }
 
+    /// <summary>While hidden (Ctrl+Alt+H or the panel's Disable), AB keeps its other shortcuts (<see cref="OverlaySettings.KeepShortcutsWhileHidden"/>).</summary>
+    [ObservableProperty]
+    public partial bool KeepShortcutsWhileHidden { get; set; }
+
     /// <summary>A focus session the user started is running: the overlay can't be turned off now (turning it on always works), like the panel's Disable.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanChangeOverlayOn), nameof(ShowsOverlayLockedText))]
@@ -251,6 +283,7 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
         _loading = true;
         OverlayOn = settings.OverlayOn;
         HideShortcutOn = settings.HideShortcutOn;
+        KeepShortcutsWhileHidden = settings.KeepShortcutsWhileHidden;
         PlacementIndex = Array.IndexOf(PlacementChoices, settings.EffectivePlacement);
         AutoHideIndex = (int)settings.AutoHide;
         LeftAlignedIndex = (int)settings.LeftAligned;
@@ -267,6 +300,11 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
         SessionHeldOpacityPercent = Math.Round(settings.HeldOpacity * 100);
         TimelineOpacityPercent = Math.Round(settings.TimelineOpacity * 100);
         TimelineHeldOpacityPercent = Math.Round(settings.TimelineHeldOpacity * 100);
+        SolidClockTime = settings.SolidClockTime;
+        SolidClockDate = settings.SolidClockDate;
+        ClickThrough = settings.ClickThrough;
+        SolidClockCard = settings.SolidClockCard;
+        SolidClockOutline = settings.SolidClockOutline;
         PanelSizeIndex = (int)settings.PanelSize;
         HoldToPeek = settings.HoldToPeek;
         PeekDelayIndex = Array.IndexOf(PeekDelayValues, settings.PeekDelayMs);
@@ -380,6 +418,11 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
         Save(s => s with { HideShortcutOn = value, HiddenByShortcut = value && s.HiddenByShortcut });
     }
 
+    partial void OnKeepShortcutsWhileHiddenChanged(bool value)
+    {
+        Save(s => s with { KeepShortcutsWhileHidden = value });
+    }
+
     partial void OnPlacementIndexChanged(int value)
     {
         FollowDefaultOrder();
@@ -484,6 +527,33 @@ public sealed partial class OverlaySettingsViewModel : ObservableObject
             Touch(OverlayPreviewScene.Panel);
             Save(s => s with { PeekDelayMs = PeekDelayValues[value] });
         }
+    }
+
+    partial void OnSolidClockTimeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanBackClock));
+        Save(s => s with { SolidClockTime = value });
+    }
+
+    partial void OnSolidClockDateChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanBackClock));
+        Save(s => s with { SolidClockDate = value });
+    }
+
+    partial void OnSolidClockCardChanged(bool value)
+    {
+        Save(s => s with { SolidClockCard = value });
+    }
+
+    partial void OnSolidClockOutlineChanged(bool value)
+    {
+        Save(s => s with { SolidClockOutline = value });
+    }
+
+    partial void OnClickThroughChanged(bool value)
+    {
+        Save(s => s with { ClickThrough = value });
     }
 
     partial void OnPanelStickyChanged(bool value)

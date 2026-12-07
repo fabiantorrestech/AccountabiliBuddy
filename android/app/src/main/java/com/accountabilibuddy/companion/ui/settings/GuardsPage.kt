@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Computer
@@ -35,6 +34,7 @@ import com.accountabilibuddy.companion.pause.PauseState
 import com.accountabilibuddy.companion.pause.PauseStatus
 import com.accountabilibuddy.companion.placement.GuardsLock
 import com.accountabilibuddy.companion.sync.PcState
+import com.accountabilibuddy.companion.ui.abVerticalScroll
 import com.accountabilibuddy.companion.ui.rememberTickingNow
 import com.accountabilibuddy.companion.ui.CurboxSetupPage
 import com.accountabilibuddy.companion.ui.EmergencySection
@@ -125,12 +125,12 @@ fun GuardsPage(
                 onOpenLock = { toLock = true; open(GuardsView.Essentials) },
                 onOpenCurbox = { open(GuardsView.CurboxSetup) },
             )
-            GuardsView.Essentials -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GuardsView.Essentials -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val context = LocalContext.current
                 NeedsLine(listOf(Need("Usage access", remember { PhoneUsageReader(context).hasAccess() }, onAllowUsage)), forWhat = "Essentials")
                 EssentialsSection(scrollToLock = toLock)
             }
-            GuardsView.CurboxSetup -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            GuardsView.CurboxSetup -> Column(Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(16.dp)) {
                 CurboxSetupPage(onConnectCurbox, onReenableTime)
             }
         }
@@ -242,7 +242,8 @@ private fun PhoneGuardPage(
     val rows = buildList {
         // While a focus session runs these are view-only (the guard lock); the banner says until when.
         guardsLock?.let { lock -> add(PageRow("rest") { GuardsRestBanner(lock) }) }
-        if (pause != null) {
+        // ADR 69: the phone guard's pause is AccountabiliBuddy-only (ProductaBuddy has nothing to pause).
+        if (pause != null && !com.accountabilibuddy.companion.guidance.isCompanionMode()) {
             add(PageRow(SettingsAnchors.PHONE_GUARD) {
                 // Ticks the wait down while it's shown.
                 // 1 s while the wait runs, 15 s while paused (when it ends), and not at all when the guard is simply on.
@@ -264,7 +265,8 @@ private fun PhoneGuardPage(
         add(PageRow(SettingsAnchors.EMERGENCY) { EmergencySection() })
         add(PageRow(SettingsAnchors.ADVANCED) {
             Section("Advanced", summary = "Car pause · takeover screen · nudge repeat · Curbox and LockMyPhone", startOpen = anchor == SettingsAnchors.ADVANCED) {
-                if (pause != null) PauseAdvancedControls(pause, pauseActions)
+                // ADR 69: car pause, the takeover screen and the nudge repeat are AccountabiliBuddy-only.
+                if (pause != null && !com.accountabilibuddy.companion.guidance.isCompanionMode()) PauseAdvancedControls(pause, pauseActions)
                 AbListRow(
                     "Curbox setup",
                     icon = Icons.Outlined.PhoneAndroid,

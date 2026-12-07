@@ -50,6 +50,12 @@ public sealed class SyncActionsService
     private readonly TimeProvider _time;
     private readonly SyncEndEarlyOffers _offers = new();
 
+    /// <summary>What classifies an event a phone asked about (ADR 64); set by the app once the calendars and lists exist.</summary>
+    public CalendarEventActions? EventActions { get; set; }
+
+    /// <summary>Cancels an armed end by id (ADR 66); false when it is no longer armed. Set by the app.</summary>
+    public Func<Guid, bool>? CancelArmed { get; set; }
+
     // When this PC first saw each action still in a file (its file's arrival). In memory: applied ones are kept by id.
     private readonly Dictionary<Guid, DateTimeOffset> _firstSeen = [];
     private List<AppliedAction> _applied = [];
@@ -271,12 +277,44 @@ public sealed class SyncActionsService
             case SyncAction.KindTaskEdit:
             case SyncAction.KindTaskReorder:
                 return await ChangeTasksAsync(action, now);
+            case SyncAction.KindClassifyEvent:
+                return ClassifyEvent(action, now);
+            case SyncAction.KindArmedCancel:
+                return CancelArmedEnd(action);
             default:
                 return Unsupported(action);
         }
     }
 
-    // Refused while a session runs, the profile must exist, the length 1 minute to 12 hours.
+    // Stricter, so never too late: a cancel that arrives after the end applied is answered as such (ADR 66).
+    private SyncActionResult CancelArmedEnd(SyncAction action)
+    {
+        if (CancelArmed is null || action.Item is not Guid id)
+        {
+            return Invalid(action, "The PC couldn't read this request.");
+        }
+
+        return CancelArmed(id) ? Ok(action, "Cancelled on the PC.") : Refused(action, "Too late: it already applied on the PC, or was cancelled there.");
+    }
+
+    // Through the same provider as the event menu, so a session refuses it and a looser change waits (ADR 64).
+    private SyncActionResult ClassifyEvent(SyncAction action, DateTimeOffset now)
+    {
+        if (IsLate(action, PlanEditFresh, now))
+        {
+            return TooLate(action);
+        }
+
+        if (EventActions is null || Read<SyncEventClassifyRequest>(action.Text) is not SyncEventClassifyRequest request)
+        {
+            return Invalid(action, "The PC couldn't read this request.");
+        }
+
+        (bool ok, string message) = EventActions.Apply(request, out bool invalid);
+        return ok ? Ok(action, message) : invalid ? Invalid(action, message) : Refused(action, message);
+    }
+
+    // Refused while a session runs here or on another device (R5), the profile must exist, the length 1 minute to 12 hours.
     private async Task<SyncActionResult> StartAsync(SyncAction action, DateTimeOffset now)
     {
         if (IsLate(action, ControlFresh, now))
@@ -287,6 +325,13 @@ public sealed class SyncActionsService
         if (Read<SyncStartRequest>(action.Text) is not SyncStartRequest request)
         {
             return Invalid(action, "The PC couldn't read this request.");
+        }
+
+        // R5 (ADR 85): any received file with a live session, the sender's own included, refuses the start (the phone may have started
+        // its own meanwhile); a session already running here is refused by the control below, as before.
+        if (!_sessions.State.IsActive && SessionsElsewhere.LiveAmong(_received.Active, now) is { } elsewhere)
+        {
+            return Refused(action, SessionElsewhereText.Refusal(elsewhere));
         }
 
         // Three kinds of request: a profile for some minutes; "no set end" (explicit: it counts up); and a Quick Start, which

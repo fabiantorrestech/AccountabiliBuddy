@@ -59,15 +59,21 @@ public partial class App : Application
     private SessionEndFlow? _endFlow;
     private SessionCheckpointService? _checkpoints;
     private ClockAnchorService? _clockAnchors;
+    private NetworkTimeService? _networkTime;
+    private AccountabiliBuddy.App.Services.Backup.AutoBackupService? _autoBackup;
+    private bool _appUpdated;
     private ThemeService? _themes;
     private AppTheme? _appearance;
     private WatchedBrowsersService? _watchedBrowsers;
     private UnlockService? _unlocks;
+    private ArmedEndService? _armedEnds;
+    private RunningWaitsService? _runningWaits;
     private SessionOverlayService? _sessionOverlay;
     private AccountabiliBuddy.Platform.Windows.Taskbar.Win32TaskbarGeometry? _taskbarGeometry;
     private AccountabiliBuddy.Platform.Windows.Power.WinRtBatteryReader? _batteryReader;
     private AccountabiliBuddy.Platform.Windows.Hotkeys.Win32CtrlAltWatcher? _ctrlAltWatcher;
     private AccountabiliBuddy.Platform.Windows.Hotkeys.Win32PanelKeys? _panelKeys;
+    private AccountabiliBuddy.Platform.Windows.Hotkeys.Win32CursorWatcher? _cursorWatcher;
     private Win32GlobalHotkey? _overlayStickyHotkey;
     private Win32GlobalHotkey? _overlayHideHotkey;
     private PcAlarmService? _pcAlarm;
@@ -97,6 +103,34 @@ public partial class App : Application
     private static readonly TimeSpan GoingOffWriteBudget = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan GoingOffStale = TimeSpan.FromSeconds(30);
     private PcOffSettingsService? _pcOff;
+    private AccountabiliBuddy.App.Services.Tasks.TaskSettingsService? _taskSettings;
+    private AccountabiliBuddy.App.Services.TaskFilterPresetStore? _filterPresets;
+    private AccountabiliBuddy.App.Services.Tasks.TaskActionsService? _taskActions;
+
+    // Which layout Tasks shows around a session ("Ended · switches next time"); read by the title bar's session control.
+    private AccountabiliBuddy.App.Services.Tasks.SessionLayoutService? _sessionLayout;
+
+    private AccountabiliBuddy.App.Services.DayTurnWatch? _dayTurn;
+
+    // Round 2: how the PC's Today page is arranged ("today.layout", device-local; Settings › Today).
+    private AccountabiliBuddy.App.Services.Today.TodayLayoutService? _todayLayout;
+    private StepsMovedCardViewModel? _stepsMovedCard;
+    private AccountabiliBuddy.App.Services.Tasks.TaskViewService? _taskViews;
+    private AccountabiliBuddy.App.Services.Tasks.TaskTidyUpService? _taskTidyUp;
+
+    // Round 2 R4: this PC's goals (store, Deep work rules); the Goals screens come in R5.
+    private AccountabiliBuddy.App.Services.Goals.GoalsService? _goals;
+    private AccountabiliBuddy.App.Services.Tasks.TaskReminderService? _taskReminders;
+    private AccountabiliBuddy.App.Services.Tasks.TaskReminderRinger? _taskReminderRinger;
+
+    // Round 2 R5: goal reminders (through the task reminder engine) and the weekly goals review.
+    private AccountabiliBuddy.App.Services.Goals.GoalReminderSource? _goalReminders;
+    private AccountabiliBuddy.App.Services.Goals.GoalReviewService? _goalReview;
+    private AccountabiliBuddy.App.Services.Tasks.TaskCalendarExportService? _taskCalendarExport;
+    private AccountabiliBuddy.App.Services.Tasks.TaskReminderSettingsService? _taskReminderSettings;
+    private AccountabiliBuddy.App.Services.Tasks.TaskAccountSettingsService? _taskAccount;
+    // Settings › Alerts & on-screen › Task reminders (ring on); the setup assistant's "Which devices should ring?" page shows its switches.
+    private TaskReminderAlertsViewModel? _taskReminderAlerts;
     private AccountabiliBuddy.App.Services.Sync.SyncCoordinator? _syncCoordinator;
     private bool _windowsEndingHandled;
 
@@ -115,8 +149,18 @@ public partial class App : Application
     private EnforcementPresenter? _presenter;
     private Window? _coldTurkeyKeyWindow;
     private AccountabiliBuddy.App.Services.Sync.SyncFolderService? _syncFolder;
+    // NG1: a phone is in this PC's sync group (set once the received devices exist); the goal sources offered follow it.
+    private Func<bool> _groupHasPhone = () => false;
+    private Func<bool> _inSyncGroup = () => false;
+    // ST2: this PC's id and name, the other devices of its group (watches left out) and whether goals sync is on, for the screen-time device list.
+    private Func<(Guid Id, string Name)> _goalSelfDevice = () => (Guid.Empty, "This PC");
+    private Func<IReadOnlyList<GoalChoice>> _goalOtherDevices = () => [];
+    private Func<bool> _goalsSyncOn = () => false;
+    private Func<string?> _goalMainPhoneName = () => null;
+    private Func<bool> _goalHasAndroidDevice = () => false;
     private AccountabiliBuddy.App.Services.Sync.SyncDriveService? _syncDrive;
     private AccountabiliBuddy.App.Services.Sync.SyncRelayService? _syncRelay;
+    private AccountabiliBuddy.App.Services.Remote.NoiseCommandSender? _noiseSender;
     private AccountabiliBuddy.App.Services.Sync.SyncRemovalService? _syncRemoval;
     private UnlinkedViewModel? _unlinkedViewModel;
 
@@ -148,9 +192,20 @@ public partial class App : Application
     private AccountabiliBuddy.App.Services.Sync.PhonePlacementService? _phonePlacement;
     private DeepWorkService? _deepWork;
     private ShutdownService? _shutdown;
+    private WorkEndedService? _workEnded;
+    private GuidanceModeService? _guidance;
+    private GuidanceModeViewModel? _guidanceViewModel;
+    private ModeSettings? _modeSettings;
+    private EndWorkEarlyDialog? _endWorkDialog;
     private ComebackStore? _comebacks;
     private LaterStore? _later;
+    // ADR 72: every task list syncs (history, settle records, Auto-saved, local items).
+    private AccountabiliBuddy.App.Services.Sync.TaskListSync? _taskListSync;
+    private ReceivedTaskHistoryStore? _receivedHistory;
+    private KeptPastStore? _keptPast;
+    private PastSettledStore? _pastSettled;
     private AccountabiliBuddy.App.Services.Beeminder.BeeminderService? _beeminder;
+    private AccountabiliBuddy.App.Services.Beeminder.BeeminderDatapointsService? _beeminderDatapoints;
     private SessionNotesStore? _sessionNotes;
     private CaptureService? _capture;
     private WorkGateService? _workGate;
@@ -159,6 +214,7 @@ public partial class App : Application
     private StartOfDayWindow? _startOfDayWindow;
     // The cards in front of everything (gate, Pre-Work, start nudge, session cards): dim behind, kept in front, follow the virtual desktop.
     private readonly FrontCardHost _frontCards = new(new WindowsVirtualDesktops(), new WindowsForegroundFocus(), new Win32OverlayWindowControl());
+    private PowerTransitions? _power;
     private AwayCardWindow? _awayCardWindow;
     private PickTasksWindow? _pickTasksWindow;
     private ReadyCardWindow? _readyCardWindow;
@@ -284,7 +340,8 @@ public partial class App : Application
 
         var documents = new SqliteJsonDocumentStore(database, time);
         // First launch of a new version: keep a copy of the data before anything migrates it.
-        UpgradeSafety.BackupIfNewVersionBlocking(database, documents, BackupService.AppVersion, time);
+        // A database copy when this version runs for the first time; then auto-backup writes every kind too (ADR 71).
+        _appUpdated = UpgradeSafety.BackupIfNewVersionBlocking(database, documents, BackupService.AppVersion, time) is not null;
         _clockAnchors = new ClockAnchorService(time, documents);
         _clockAnchors.RestoreBlocking();
         _configuration = new ConfigurationService(new SqliteProfileStore(database, time), documents, time);
@@ -301,7 +358,37 @@ public partial class App : Application
         // Guided sessions (ADR 24, 25): the next or running session's checklist.
         var sessionTasks = new SessionTasksService(documents, new DpapiDataProtector(), _sessions, time);
         sessionTasks.LoadBlocking();
-        _endFlow = new SessionEndFlow(_sessions);
+        // ADR 76: the one task list; it becomes the source once every list is loaded (TaskModelMigration, below).
+        var taskStore = new AccountabiliBuddy.App.Services.Tasks.TaskStore(documents, new DpapiDataProtector(), time);
+        // The account's Tasks settings (default view, picked calendar): kept and synced with the task list, the same on every device.
+        var taskAccount = new AccountabiliBuddy.App.Services.Tasks.TaskAccountSettingsService(taskStore);
+        _taskAccount = taskAccount;
+        // ADR 76: Settings › Tasks (actions per session, the next step takes the slot); more actions is a looser change and waits.
+        var taskSettings = new AccountabiliBuddy.App.Services.Tasks.TaskSettingsService(
+            documents, time, _sessions, () => _configuration!.Current.Locks.LooseningDelay);
+        taskSettings.LoadBlocking();
+        sessionTasks.Settings = taskSettings;
+        // The list's This session bin is the next session's draft: split by the setting (the next session starts with it). The running
+        // checklist keeps its own cap (SessionTasksService.ActionCap), which its add, remote adds and undo's offer go through.
+        taskStore.SessionActions = () => taskSettings.SessionActions;
+        taskStore.ReviewPending = () => _sessionReview?.Pending is not null;
+        _taskSettings = taskSettings;
+        // ADR 77: each session keeps the step-away setting it started with (in its checkpoint too).
+        _sessions.StepAwaySetting = () => taskSettings.Current.StepAway;
+        _sessions.SideTaskSetting = () => taskSettings.Current.SideTask;
+        // ADR 66: waited ends confirmed early apply themselves when their wait is over; the notice shows where the cursor is.
+        _armedEnds = new ArmedEndService(_sessions, documents, new DpapiDataProtector(), (title, message) => _presenter?.ShowNotice(title, message));
+        var sessionArmedEnd = new SessionArmedEndHandler(_sessions);
+        _armedEnds.Register(sessionArmedEnd);
+        // A session that ended some other way (completed, ended from the phone, unlocked) takes its armed end with it.
+        _sessions.SessionEnded += (_, _) => _armedEnds.Drop(ArmedEndKind.EndSession);
+        _endFlow = new SessionEndFlow(_sessions, _armedEnds);
+        // Every wait running in the background, for the tile, Today and the tray (ADR 66).
+        _runningWaits = new RunningWaitsService(_sessions);
+        ArmedEndService armedEnds = _armedEnds;
+        _runningWaits.AddSource(() => armedEnds.Current.Select(end => new RunningWait(
+            $"armed:{end.Id}", armedEnds.Label(end), end.ReadyAt, () => { armedEnds.Cancel(end.Id); return Task.CompletedTask; })));
+        armedEnds.Changed += (_, _) => _runningWaits.NotifyChanged();
 
         var startupRegistrar = new RunKeyStartupRegistrar(AppPaths.LaunchPath, StartupOptions.MinimizedArgument);
 
@@ -312,6 +399,11 @@ public partial class App : Application
         // Loaded before the sessions start, so an unlock in effect is known at launch.
         _unlocks = new UnlockService(_sessions, documents);
         _unlocks.LoadBlocking();
+        UnlockService unlocks = _unlocks;
+        _runningWaits.AddSource(() => unlocks.Current is { } unlock && unlocks.Status == UnlockStatus.Waiting
+            ? [new RunningWait("unlock", $"Unlock ({unlock.OptionName})", unlock.ReadyAt, () => { unlocks.Cancel(); return Task.CompletedTask; })]
+            : []);
+        unlocks.Changed += (_, _) => _runningWaits.NotifyChanged();
         _watchedBrowsers = new WatchedBrowsersService(_browserSource, documents);
         _watchedBrowsers.LoadBlocking();
         _privateAccess = new PrivateWindowAccessMonitor(new WindowsPrivateWindowAccessReader(), _browserSource, _watchedBrowsers, time);
@@ -330,6 +422,9 @@ public partial class App : Application
         // Step away: the countdown pauses until "Back on track" (the card the first input brings up), the shortcut again or "I'm back".
         _stepAwayHotkey = new Win32GlobalHotkey();
         _stepAway = new StepAwayService(_sessions, new Win32UserIdleDetector(), new Win32CursorPosition(), _stepAwayHotkey, documents, time);
+        // ADR 77: "When I step away" (keep the timer running by default), never looser than at the running session's start.
+        _stepAway.StepAwaySetting = () => _taskSettings?.StepAwayNow ?? AccountabiliBuddy.Core.Engine.StepAwayTimerPolicy.Default;
+        _stepAway.SideTaskSetting = () => _taskSettings?.SideTaskNow ?? AccountabiliBuddy.Core.Engine.StepAwayTimerPolicy.Default;
         _stepAway.LoadBlocking();
         // M6 screen reading and M7 activity history.
         var privacy = new PrivacySettingsService(documents);
@@ -365,6 +460,21 @@ public partial class App : Application
         enforcementLimit.LoadBlocking();
         var enforcementEngine = new EnforcementEngine(new RuleEvaluator(new RuleMatcher())) { MaxLevel = enforcementLimit.MaxLevel };
         enforcementLimit.Changed += (_, level) => enforcementEngine.MaxLevel = level;
+        // ADR 68: AccountabiliBuddy (guarding) or ProductaBuddy (companion only), one synced choice; the brand name follows it.
+        var guidance = new GuidanceModeService(documents, _sessions!, () => _configuration!.Current.Locks.LooseningDelay, new DpapiDataProtector());
+        guidance.LoadBlocking();
+        _guidance = guidance;
+        // ADR 68: "ProductaBuddy now" during a session waits what ending it early waits, in the background once confirmed (ADR 66).
+        _armedEnds.Register(new CompanionArmedEndHandler(guidance));
+        // ADR 69: some settings are kept per mode; their services read the active mode's copy.
+        var modeSettings = new ModeSettings(documents, guidance);
+        _modeSettings = modeSettings;
+        // ADR 69, 77: the Tasks settings (actions per session, when I step away) are kept per mode, same defaults in both.
+        _taskSettings?.UseModes(modeSettings);
+        _runningWaits!.AddSource(() => guidance.State.Pending is GuidancePending pending
+                && (pending.DuringSession || !_sessions!.State.IsActive || pending.ApplyAt > _sessions.Now)
+            ? [new RunningWait("guidance", AppBrand.CompanionName, pending.ApplyAt, guidance.ChooseGuardingAsync)]
+            : []);
         _enforcement = new EnforcementCoordinator(
             _activityWatcher,
             _browserSource,
@@ -379,12 +489,13 @@ public partial class App : Application
             _privateAccess)
         {
             GuardedPlan = () => effectivePlan.Current,
+            IsCompanion = () => guidance.IsCompanion,
         };
 
         var pendingChanges = new PendingChangesViewModel(_configuration, _sessions);
         var dayBarSettings = new DayBarSettingsService(documents);
         dayBarSettings.LoadBlocking();
-        var overlaySettings = new OverlaySettingsService(documents);
+        var overlaySettings = new OverlaySettingsService(documents) { Modes = modeSettings };
         overlaySettings.LoadBlocking();
         var sleepSettings = new SleepSettingsService(documents, time, _sessions!, () => _configuration!.Current.Locks.LooseningDelay);
         sleepSettings.LoadBlocking();
@@ -418,7 +529,7 @@ public partial class App : Application
         var timelineDay = new DayBarViewModel(
             _configuration, _sessions, calendars, activityLog, dayBarSettings, sleepSettings, omittedSessions, _coldTurkey, deletedUsage, time,
             ignoresShowSetting: true);
-        var soundSettings = new SessionSoundSettingsService(documents);
+        var soundSettings = new SessionSoundSettingsService(documents) { Modes = modeSettings };
         soundSettings.LoadBlocking();
         _soundPlayer = new Win32SoundPlayer();
         _sessionCues = new SessionCueService(_sessions, soundSettings, _soundPlayer);
@@ -428,11 +539,13 @@ public partial class App : Application
         _panelKeys = new AccountabiliBuddy.Platform.Windows.Hotkeys.Win32PanelKeys();
         _overlayStickyHotkey = new Win32GlobalHotkey();
         _overlayHideHotkey = new Win32GlobalHotkey();
+        _cursorWatcher = new AccountabiliBuddy.Platform.Windows.Hotkeys.Win32CursorWatcher();
         var batteryVisibility = new BatteryVisibilityService(documents);
         batteryVisibility.LoadBlocking();
         _sessionOverlay = new SessionOverlayService(
             _sessions, _configuration, overlaySettings, new Win32OverlayWindowControl(), _taskbarGeometry, _batteryReader,
             batteryVisibility, _ctrlAltWatcher, _panelKeys, _overlayStickyHotkey, _overlayHideHotkey, timelineDay, _sessionCues);
+        _sessionOverlay.Actions.RunningWaitText = _runningWaits.Line;
         _dayBar = new DayBarViewModel(
             _configuration, _sessions, calendars, activityLog, dayBarSettings, sleepSettings, omittedSessions, _coldTurkey, deletedUsage, time);
         // ADR 35: this PC's alarm, when Settings → Sleep takes the wake time from it.
@@ -443,6 +556,7 @@ public partial class App : Application
         _timers = new AccountabiliBuddy.App.Services.Timers.TimersService(documents, _sessions);
         _timers.LoadBlocking();
         _sessionOverlay.SetTimers(_timers);
+        _sessionOverlay.SetCursorWatcher(_cursorWatcher);
         _ = new AccountabiliBuddy.App.Services.Timers.TimerRinger(
             _timers,
             // Never silent: with "Focus ends" set to Off they ring with the bell.
@@ -456,7 +570,7 @@ public partial class App : Application
         _noise = new NoisePlayerService(
             () => new AccountabiliBuddy.Platform.Windows.Audio.WindowsNoisePlayer(), _noiseSettings, () => new Win32GlobalHotkey(), headphoneWatcher);
         _noise.Start();
-        _headphones = new HeadphoneAutoPlayService(documents, headphoneWatcher, _noise, time);
+        _headphones = new HeadphoneAutoPlayService(documents, headphoneWatcher, _noise, time) { Modes = modeSettings };
         _headphones.PlanProvider = () => effectivePlan.Current;
         _headphones.LoadBlocking();
         var noisePlayer = new NoisePlayerViewModel(_noise);
@@ -517,17 +631,41 @@ public partial class App : Application
         // Notes kept in Focus mode (redesign phase 5): this computer only, sealed.
         _sessionNotes = new SessionNotesStore(documents, new DpapiDataProtector(), time);
         _sessionNotes.LoadBlocking();
+        // ADR 87: a new note keeps the running real session's own start (the one the task history keys), never the phase's; the notes stored
+        // before it get their session once, from this PC's own history (only the days around each note are read).
+        _sessionNotes.CurrentSession = SessionNotesStore.RunningSessionOf(_sessions, sessionTasks);
+        _sessionNotes.SessionOf = at =>
+        {
+            IReadOnlyList<SessionRecord> around = Task.Run(async () => SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(at.AddDays(-1), at.AddDays(1)))).GetAwaiter().GetResult();
+            SessionRecord? found = around.FirstOrDefault(record => record.StartedAt <= at && at <= (record.EndedAt ?? DateTimeOffset.MaxValue));
+            return found is null ? null : (found.StartedAt, found.ProfileId);
+        };
+        // ADR 94: session notes become To sort tasks (once at start below, after each received file or backup with live notes, and every new
+        // Focus-mode line); works only once the task list is open, until then the notes are kept.
+        var noteConversion = new AccountabiliBuddy.App.Services.Tasks.SessionNoteConversion(taskStore, _sessionNotes, documents, time, dataDirectory);
         _capture = new CaptureService(_comebacks, new Win32GlobalHotkey(), monitorLocator);
+        // Owner (AB-Bugs #31): while the overlay is hidden and keeps no shortcuts, Ctrl+Alt+N goes back to the other apps too.
+        CaptureService capture = _capture;
+        SessionOverlayService overlay = _sessionOverlay!;
+        capture.SetHotkeyOn(!overlay.ReleasesShortcuts);
+        overlay.Changed += (_, _) => capture.SetHotkeyOn(!overlay.ReleasesShortcuts);
         // ADR 27: work hours on this computer (off unless turned on in Settings).
         _workHours = new WorkHoursGuard(_sessions, _configuration, documents, windowsEnforcer, () => _activityWatcher.CaptureCurrent(), presenter.ShowNotice);
         _workHours.LoadBlocking();
+        _armedEnds.Register(new StopForTodayArmedEndHandler(_workHours));
         // Hyperfocus guard: one quiet reminder after 90 minutes of unbroken focus.
         _hyperfocus = new HyperfocusGuard(_sessions, documents, (title, message) =>
-            presenter.ShowReminder(title, message, new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#2A9D8F"))));
+            presenter.ShowReminder(title, message, new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#2A9D8F"))))
+        {
+            Modes = modeSettings,
+        };
         _hyperfocus.LoadBlocking();
         // Steer toward starting: Today with the task box ready when the user arrives in a work part, then the card.
         _startNudge = new StartNudgeService(_sessions, _configuration, new Win32UserIdleDetector(), documents,
-            new StartNudgeCardLog(documents, new DpapiDataProtector()));
+            new StartNudgeCardLog(documents, new DpapiDataProtector()))
+        {
+            Modes = modeSettings,
+        };
         _startNudge.LoadBlocking();
         // After a session the nudge only flashes the taskbar button (never takes focus).
         _windowAttention = new WindowsWindowAttention();
@@ -537,6 +675,8 @@ public partial class App : Application
             () => _sessionCues?.Play(soundSettings.Current.BreakEndSound),
             new Win32UserIdleDetector());
         _lunch.LoadBlocking();
+        // "Discard it" on the lunch ✕ follows the active mode's "Allow discarding a lunch" (Settings › Tasks, ADR 88).
+        _lunch.FollowDiscardSetting(() => _taskSettings);
         // A fixed lunch period starts by itself; a session that would run into it asks first (Keep, Adjust, Flexible this time).
         _lunchRunInto = new LunchRunIntoService(_sessions!, _lunch) { EndEarlyAsync = () => _endFlow!.TryEndSessionAsync(null) };
         _lunchRunInto.CardChanged += (_, _) => Dispatcher.UIThread.Post(() => ShowLunchRunIntoCard(monitorLocator));
@@ -546,12 +686,22 @@ public partial class App : Application
         _motion = new Motion(documents);
         _motion.LoadBlocking();
         // The look (ADR 49): theme, light or dark (set times or sunset) and colour; the place for sunset is stored encrypted.
-        var appTheme = new AppTheme(documents, _themes!, time, new DpapiDataProtector(), new WindowsLocationProvider());
+        var appTheme = new AppTheme(documents, _themes!, time, new DpapiDataProtector(), new WindowsLocationProvider()) { Modes = modeSettings };
         appTheme.LoadBlocking();
+        // ADR 69: on a mode switch (or a compare-view change) every per-mode service reads the active mode's copy again.
+        modeSettings.Reload += (_, _) =>
+        {
+            overlaySettings.ReloadForMode();
+            soundSettings.ReloadForMode();
+            _headphones.ReloadForMode();
+            _hyperfocus.ReloadForMode();
+            _startNudge.ReloadForMode();
+            appTheme.ReloadForMode();
+        };
         _appearance = appTheme;
         _motion.Apply();
         // ADR 28: while it guards, a day plan change that frees some of today's work waits like a looser change.
-        _configuration.DayPlanHold = _workHours.DescribeCut;
+        _configuration.DayPlanHold = (before, after) => _workHours.DescribeCut(before, after) ?? _workHours.DescribeWeakening(before, after);
         _activityWatcher.ActivityChanged += (_, snapshot) => Dispatcher.UIThread.Post(() => _workHours.OnActivity(snapshot));
         // The gate: reaching for a dev tool once work starts, or after 3 idle minutes, asks what you were about to do (ADR 28).
         _workGate = new WorkGateService(_workHours, new Win32UserIdleDetector(), _comebacks, _sessions);
@@ -588,6 +738,11 @@ public partial class App : Application
         _preWork.LoadBlocking();
         _preWork.Changed += (_, _) => ShowPreWork(monitorLocator);
         _preWork.DayOffTaken += (_, _) => _ = _workHours.TakeDayOffAsync();
+        // ADR 66: the day-off wait confirmed early; the planned lines travel sealed as the armed end's reason.
+        _armedEnds.Register(new PreWorkDayOffArmedEndHandler(_preWork, _sessions, text => _comebacks!.AddAsync(text)));
+        _preWork.DayOffArmed = () => _armedEnds.Find(ArmedEndKind.PreWorkDayOff) is not null;
+        _preWork.ArmDayOffHandler = (askedAt, plans) =>
+            _armedEnds.Arm(ArmedEndKind.PreWorkDayOff, askedAt, PreWorkService.DayOffWait, plans) is not null;
         // Nothing steers on a day off or during lunch.
         _startNudge!.IsDayOff = () => _preWork.IsDayOff || _lunch!.IsOnLunch;
         _startNudge.IsWorkOver = () => _shutdown?.IsWorkOver ?? false;
@@ -595,7 +750,8 @@ public partial class App : Application
         // The review card after each session: what it used with no rule, as rules.
         _sessionReview = new SessionReviewService(activityLog, _configuration, documents, _sessions, () => exemptionDefaults.PreTicked)
         {
-            NotesBetween = _sessionNotes.Between,
+            // ADR 94: what the session jotted is To sort tasks now (made from its notes; a note still kept while the task list can't be used).
+            NotesBetween = noteConversion.JottedBetween,
             OverLimitCount = sessionTasks.OverLimitCount,
             PhoneCounting = () => _phonePickups?.IsCounting == true,
         };
@@ -642,23 +798,37 @@ public partial class App : Application
         syncSettings.LoadBlocking();
         var receivedDevices = new AccountabiliBuddy.App.Services.Sync.ReceivedDevicesService(documents, time);
         receivedDevices.LoadBlocking();
+        // ADR 85, R1 to R3: a session live on another device of the group (a PC's or a phone's file) holds every real Start back here.
+        var sessionsElsewhere = new AccountabiliBuddy.App.Services.Sync.SessionsElsewhere(receivedDevices, time);
+        _sessions.LiveElsewhere = () => sessionsElsewhere.Live;
+        _quickSession.LiveElsewhere = () => sessionsElsewhere.Live;
+        _startNudge!.SessionLiveElsewhere = () => sessionsElsewhere.Live is not null;
         // The daily steps a paired phone read from Health Connect, from its sync file: this PC never reads Health Connect.
         var dailySteps = new AccountabiliBuddy.App.Services.DailyStepsService(documents, time);
         dailySteps.LoadBlocking();
+        // ADR 90: "the phone" is the main phone when one is set, else every Android device with no role (the roles APPLIED here, so a list that is
+        // still waiting changes nothing). Set once the roles service exists (just after the sync coordinator); until then every phone, as before roles.
+        AccountabiliBuddy.App.Services.Sync.DeviceRolesService? deviceRoles = null;
+        IReadOnlyList<AccountabiliBuddy.App.Services.Sync.ReceivedDevice> ThePhones() => deviceRoles?.ThePhones(receivedDevices.Active) ?? receivedDevices.Active;
         // A paired phone's next alarm (ADR 23): the newest phone file's, while it's still ahead.
         void FollowPhoneAlarm()
         {
-            dailySteps.Follow(receivedDevices.Active);
-            sleepSettings.SetPhoneAlarm(AccountabiliBuddy.App.Services.Sync.PhoneAlarm.Of(receivedDevices.Active, time));
+            IReadOnlyList<AccountabiliBuddy.App.Services.Sync.ReceivedDevice> phones = ThePhones();
+            dailySteps.Follow(phones);
+            sleepSettings.SetPhoneAlarm(AccountabiliBuddy.App.Services.Sync.PhoneAlarm.Of(phones, time));
             // ADR 34: the phone's smart bedtime, from the same files.
-            sleepSettings.SetPhoneBedtime(AccountabiliBuddy.App.Services.Sync.PhoneBedtime.Of(receivedDevices.Active));
+            sleepSettings.SetPhoneBedtime(AccountabiliBuddy.App.Services.Sync.PhoneBedtime.Of(phones));
             // ADR 40: the phone's estimated wake per kind of morning, for mornings with no alarm known.
-            sleepSettings.SetPhoneWake(AccountabiliBuddy.App.Services.Sync.PhoneWake.Of(receivedDevices.Active));
+            sleepSettings.SetPhoneWake(AccountabiliBuddy.App.Services.Sync.PhoneWake.Of(phones));
         }
 
         receivedDevices.Changed += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(FollowPhoneAlarm);
         FollowPhoneAlarm();
         var syncIdentity = new AccountabiliBuddy.App.Services.Sync.SyncIdentityService(documents, dataProtector, receivedDevices);
+        _inSyncGroup = () => syncIdentity.Key is not null;
+        // NG1, ADR 90: a device that counts steps (the main phone, or one with no role) is in the group.
+        _groupHasPhone = () => syncIdentity.Key is not null
+            && ThePhones().Any(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone);
         // The phone's pickups during this PC's sessions (ADR 26), from its sync file.
         _phonePickups = new AccountabiliBuddy.App.Services.Sync.PhonePickups(receivedDevices, syncIdentity, time);
         syncIdentity.LoadBlocking();
@@ -673,7 +843,7 @@ public partial class App : Application
         syncCoordinator.Gaps = sessionGaps;
         // Guided sessions (ADR 24): the checklist goes to other devices in this PC's sync file, each task
         // with its category's name and colour.
-        syncCoordinator.TasksOf = start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist) : null;
+        syncCoordinator.TasksOf = start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist).Select(task => task.ForSyncFile()).ToList() : null;
         sessionTasks.Changed += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -682,6 +852,8 @@ public partial class App : Application
         syncCoordinator.Comebacks = () => _comebacks!.Open.Select(comeback => new AccountabiliBuddy.Core.Sync.SyncComeback(comeback.Id, comeback.Text, comeback.CreatedAt)).ToList();
         // Shared lists (ADR 48): the next session's tasks and the come-backs go in this PC's sync file with their tombstones, and
         // another device's lists merge in item by item (the stores' own change events write the file again when they changed).
+        // ADR 71: per PC, on by default; off, this PC's lists stay here and the others' don't come in.
+        syncCoordinator.ShareTaskLists = () => syncSettings.Current.ShareTaskLists;
         syncCoordinator.NextTasks = sessionTasks.NextTasksForSync;
         syncCoordinator.Parked = _comebacks.ForSync;
         syncCoordinator.MergeNextTasks = sessionTasks.MergeNextTasksAsync;
@@ -689,8 +861,8 @@ public partial class App : Application
         // ADR 50: the Later list goes the same way.
         syncCoordinator.Later = _later.ForSync;
         syncCoordinator.MergeLater = _later.MergeAsync;
-        // A fixed lunch doesn't start by itself while another PC runs a session (its file says so).
-        _lunch!.OtherPcSessionRunning = () => AccountabiliBuddy.App.Services.Sync.OtherPcSessions.IsRunning(receivedDevices.Active, time.GetUtcNow());
+        // A fixed lunch doesn't start by itself while another device (a PC or a phone) runs a session (its file says so).
+        _lunch!.OtherDeviceSessionRunning = () => sessionsElsewhere.Live is not null;
         // Beeminder (ADR 43): only the derived summary goes in this PC's sync file; removing the token removes it.
         syncCoordinator.Beeminder = _beeminder.SyncSummary;
         IReadOnlyList<AccountabiliBuddy.Core.Sync.SyncBeeminderGoal>? lastBeeminder = _beeminder.SyncSummary();
@@ -718,6 +890,16 @@ public partial class App : Application
         // ADR 36, 42: the noise player in this PC's file for the phone and watch; a change goes out with the next write, and
         // playing or a phone's command speeds the Drive poll up.
         syncCoordinator.Noise = remoteNoise.StateAsync;
+        // ADR 92: the volume popover's "Other devices" rows play or pause another device's noise through this PC's file.
+        _noiseSender = new AccountabiliBuddy.App.Services.Remote.NoiseCommandSender(receivedDevices, syncIdentity, time);
+        syncCoordinator.Actions = () => _noiseSender.Pending;
+        noisePlayer.UseOtherDevices(_noiseSender);
+        _noiseSender.PendingChanged += (_, _) =>
+        {
+            syncCoordinator.NotifyHistoryChanged();
+            _syncDrive?.UpdatePollInterval();
+            _syncRelay?.UpdatePollInterval();
+        };
         remoteNoise.StateChanged += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
@@ -763,6 +945,9 @@ public partial class App : Application
         _lunch.Changed += (_, _) =>
         {
             syncCoordinator.NotifyHistoryChanged();
+            _syncDrive?.UpdatePollInterval();
+            _syncRelay?.UpdatePollInterval();
+            _syncFolder?.UpdateInterval();
             AccountabiliBuddy.Core.Sync.SyncLunch? taken = _lunch.Taken;
             if (taken != lastLunch)
             {
@@ -773,10 +958,18 @@ public partial class App : Application
         receivedDevices.Changed += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
             bool taken = false;
-            foreach (AccountabiliBuddy.Core.Sync.SyncLunch lunch in receivedDevices.Active.Select(device => device.File.Lunch).OfType<AccountabiliBuddy.Core.Sync.SyncLunch>())
+            foreach (AccountabiliBuddy.App.Services.Sync.ReceivedDevice device in receivedDevices.Active)
             {
-                taken |= _lunch.Receive(lunch);
+                if (device.File.Lunch is AccountabiliBuddy.Core.Sync.SyncLunch lunch)
+                {
+                    taken |= _lunch.Receive(device.File.Device.DeviceId, lunch);
+                }
             }
+
+            // A lunch running in a received file (taken here or not) speeds the polls up now, not at the next tick.
+            _syncDrive?.UpdatePollInterval();
+            _syncRelay?.UpdatePollInterval();
+            _syncFolder?.UpdateInterval();
 
             // The day bar redrew when the file arrived, before the lunch was taken: once more now, not at its next 30-second redraw.
             if (taken)
@@ -813,15 +1006,34 @@ public partial class App : Application
         timelineDay.Lunch = () => _lunch.Taken;
         _comebacks!.Changed += (_, _) =>
         {
-            syncCoordinator.NotifyHistoryChanged();
+            // ADR 94: session notes turned into To sort tasks ask for no write by themselves (they leave with the next normal one).
+            if (!_comebacks.ChangeWritesNothing)
+            {
+                syncCoordinator.NotifyHistoryChanged();
+            }
         };
+        // ADR 87: a note the user added, edited or deleted here goes out at once; a merge of another device's notes never does.
+        _sessionNotes!.LocalChanged += (_, _) => syncCoordinator.NotifyHistoryChanged();
         syncCoordinator.LoadBlocking();
+        // Sync troubleshooting (SYNC1b, ADR 86): what arrived by which method and what each part came to, this PC's own puts, the files that aren't
+        // taken in, and the rolling sync log (counts and times only). All device-local ("sync." documents, sync.log), in no backup.
+        var syncReceiptsStore = new AccountabiliBuddy.App.Services.Sync.SyncReceiptsStore(documents);
+        syncReceiptsStore.LoadBlocking();
+        var syncSendLog = new AccountabiliBuddy.App.Services.Sync.SyncSendLog(documents);
+        syncSendLog.LoadBlocking();
+        syncCoordinator.Receipts = syncReceiptsStore;
+        syncCoordinator.SendLog = syncSendLog;
+        syncCoordinator.Unreadable = new AccountabiliBuddy.App.Services.Sync.SyncUnreadableFiles(time);
+        syncCoordinator.SyncLogger = new AccountabiliBuddy.App.Services.Sync.SyncLog(Path.Combine(dataDirectory, "sync.log"), time);
         // The running log (ADR 22): the other devices' sessions on both day bars (History gets them below).
         _dayBar.UseReceived(receivedDevices);
         _dayBar.UseTasks(sessionTasks);
         timelineDay.UseTasks(sessionTasks);
         timelineDay.UseReceived(receivedDevices);
         _syncFolder = new AccountabiliBuddy.App.Services.Sync.SyncFolderService(syncCoordinator, syncSettings, syncIdentity, receivedDevices, _sessions);
+        // LU1-fix: every sync method listens fast while a lunch runs (here or in a received file) or is due.
+        var lunchListening = new AccountabiliBuddy.App.Services.Sync.LunchListeningSource(_lunch!, receivedDevices, () => _configuration!.Current.DayPlan, time);
+        _syncFolder.LunchBusy = lunchListening.IsListening;
         // Google Drive (ADR 26): signed in with the user's own Google client, drive.file only, through CalendarNetwork.
         GoogleEndpoints googleEndpoints = GoogleEndpointsFromEnvironment();
         var driveAccount = new AccountabiliBuddy.App.Services.Sync.DriveAccountService(
@@ -832,13 +1044,15 @@ public partial class App : Application
             syncCoordinator, syncSettings, syncIdentity, receivedDevices, _sessions, driveFiles)
         {
             IsSignedIn = () => driveAccount.IsSignedIn,
-            NoiseBusy = () => remoteNoise.WantsFastPoll,
+            NoiseBusy = () => remoteNoise.WantsFastPoll || _noiseSender?.WantsFastPoll == true,
+            LunchBusy = lunchListening.IsListening,
             // Every 10 seconds during work parts too, for pickups across PCs (design K).
             InWorkHours = () =>
             {
                 DateTime now = time.GetLocalNow().DateTime;
                 return DayWorkWindows.WorkWindows(
-                        effectivePlan.Current, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, _workHours?.FocusedOn, _workHours?.NightFallback)
+                        effectivePlan.Current, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, _workHours?.FocusedOn, _workHours?.NightFallback,
+                        _workEnded?.Windows)
                     .Any(focus => focus.Window.Start <= now && now < focus.Window.End);
             },
         };
@@ -849,6 +1063,7 @@ public partial class App : Application
         {
             NoiseBusy = _syncDrive.NoiseBusy,
             InWorkHours = _syncDrive.InWorkHours,
+            LunchBusy = lunchListening.IsListening,
         };
         // Removing devices from the group and learning of a removal (ADR 54): the rekey file travels by every method in use.
         _syncRemoval = new AccountabiliBuddy.App.Services.Sync.SyncRemovalService(documents, syncIdentity, receivedDevices, _sessions)
@@ -857,6 +1072,40 @@ public partial class App : Application
         };
         _syncRemoval.LoadBlocking();
         syncCoordinator.Removal = _syncRemoval;
+        // Android device roles (ADR 90): the merged list travels in the sync file; a change waits for this PC's own upload to Google Drive (or the
+        // methods it has), and a change of "the phone" also for the looser-change delay (AccountabiliBuddy mode), never during a session.
+        var roles = new AccountabiliBuddy.App.Services.Sync.DeviceRolesService(documents)
+        {
+            Now = () => _sessions!.Now,
+            SelfId = () => syncIdentity.DeviceId,
+            Active = () => receivedDevices.Active,
+            InGroup = () => syncIdentity.Key is not null,
+            RemovedIds = () => _syncRemoval!.Removed.Select(removed => removed.DeviceId).ToHashSet(),
+            EditLockedReason = () => _sessions!.IsEnforcing || sessionsElsewhere.Live is not null ? AccountabiliBuddy.App.Services.Sync.DeviceRolesService.LockedReason : null,
+            SessionActive = () => _sessions!.State.IsActive || sessionsElsewhere.Live is not null,
+            IsCompanion = () => guidance.IsCompanion,
+            LooserWait = () => _configuration!.Current.Locks.LooseningDelay,
+            NewestPuts = syncSendLog.NewestPutByMethod,
+            Methods = syncCoordinator.OwnMethods,
+            Zone = () => time.LocalTimeZone,
+        };
+        roles.LoadBlocking();
+        deviceRoles = roles;
+        syncCoordinator.DeviceRoles = roles;
+        roles.Changed += (_, _) => Dispatcher.UIThread.Post(FollowPhoneAlarm);
+        receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(() => _ = roles.TickAsync());
+        _syncRemoval.Changed += (_, _) => Dispatcher.UIThread.Post(() => _ = roles.TickAsync());
+        _sessions.Ticked += (_, _) => _ = roles.TickAsync();
+        _sessions.StateChanged += (_, _) => _ = roles.TickAsync();
+        // The roles are the old group's once this PC has left it.
+        syncIdentity.Changed += (_, _) =>
+        {
+            if (syncIdentity.Key is null)
+            {
+                _ = roles.ForgetAsync();
+            }
+        };
+        FollowPhoneAlarm();
         // Backups of a removed device and restoring them (ADR 55); History, Stats and the day bar label removed devices.
         var deviceBackups = new AccountabiliBuddy.App.Services.Sync.DeviceBackupService(driveFiles, syncIdentity, syncSettings, () => driveAccount.IsSignedIn);
         // The group's past keys (ADR 56): kept on every key switch, shared in the sealed sync files, used only to open backups.
@@ -878,11 +1127,16 @@ public partial class App : Application
         _syncRemoval.Changed += (_, _) => Dispatcher.UIThread.Post(FollowPhoneAlarm);
         // Task categories from every device: this PC lists its own in its sync file, and the "Add a task" pickers group the other
         // devices' by name (a removed device's are gone: Active). The pickers look again when a device's list or the group changes.
-        syncCoordinator.Categories = () => sessionTasks.Categories.Select(category => new AccountabiliBuddy.Core.Sync.SyncCategory(category.Name, category.Color)).ToList();
+        syncCoordinator.Categories = () => sessionTasks.AllCategories.Select(category => new AccountabiliBuddy.Core.Sync.SyncCategory(category.Name, category.Color, category.ColorEditedAt)).ToList();
         sessionTasks.OtherDeviceCategories = () => receivedDevices.Active
-            .Where(device => device.File.Categories is { Count: > 0 })
+            .Where(device => syncSettings.Current.ShareTaskLists && device.File.Categories is { Count: > 0 })
             .OrderBy(device => device.File.Device.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(device => new DeviceCategories(device.File.Device.DeviceId, device.File.Device.Name, device.File.Categories!))
+            .Select(device => new DeviceCategories(device.File.Device.DeviceId, device.File.Device.Name, device.File.Categories!
+                // ADR 89: another device's old category list also names its device-only labels; a name that is already a label here
+                // (shown or hidden) is the label's, never offered again under the device.
+                .Where(category => taskStore.Lists.Labels.All(item => !item.Label.IsLive || !AccountabiliBuddy.Core.Domain.TaskLabel.SameName(item.Label.Name, category.Name)))
+                .ToList()))
+            .Where(device => device.Categories.Count > 0)
             .ToList();
         receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(sessionTasks.NotifyOtherCategoriesChanged);
         _syncRemoval.Changed += (_, _) => Dispatcher.UIThread.Post(sessionTasks.NotifyOtherCategoriesChanged);
@@ -901,7 +1155,11 @@ public partial class App : Application
             new PrivacySetupViewModel(privacy, _recorder, ocrReader.IsAvailable),
             _sessions,
             _watchedBrowsers,
-            _privateAccess);
+            _privateAccess)
+        {
+            IsCompanion = guidance.IsCompanion,
+        };
+        modeSettings.Reload += (_, _) => setupViewModel.IsCompanion = guidance.IsCompanion;
         _setupAssistant = new SetupAssistantService(documents, time);
         _setupAssistant.LoadBlocking();
         _ = learnMode.BeginIfFirstRunAsync(_setupAssistant.HasBeenShown);
@@ -910,7 +1168,28 @@ public partial class App : Application
         var blockerLocator = new WindowsBlockerSourceLocator();
         ConfigurationService configuration = _configuration;
         SessionController sessions = _sessions;
-        var backups = new BackupService(_configuration, documents, activityLog, new DpapiDataProtector(), time, dataDirectory);
+        var backups = new BackupService(_configuration, documents, activityLog, new DpapiDataProtector(), time, dataDirectory)
+        {
+            // ADR 71: synced settings and task lists back up and restore through their own services.
+            Synced = AccountabiliBuddy.App.Services.Backup.BackupAccess.Synced(sleepSettings, dayBarSettings, goal, guidance, minutes => SetDailyGoalAsync(goal, minutes)),
+            Tasks = AccountabiliBuddy.App.Services.Backup.BackupAccess.Tasks(sessionTasks, _comebacks!, _later!, time, taskStore, taskAccount, _sessionNotes, noteConversion.ConvertAsync),
+            ShareTaskLists = () => syncSettings.Current.ShareTaskLists,
+        };
+        // ADR 71: auto-backup of the synced settings, this PC's settings and (unshared) task lists, local and sealed on Drive.
+        _autoBackup = new AccountabiliBuddy.App.Services.Backup.AutoBackupService(
+            backups, documents, driveFiles, syncIdentity, syncSettings, () => driveAccount.IsSignedIn, time);
+        _autoBackup.LoadBlocking();
+#if DEBUG
+        // ADR 71: every stored document must belong to a backup list or the state list; name any that don't.
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<string> unclassified = await backups.UnclassifiedKeysAsync();
+            if (unclassified.Count > 0)
+            {
+                System.Diagnostics.Debug.WriteLine("Backup registry: unclassified documents: " + string.Join(", ", unclassified));
+            }
+        });
+#endif
         // The computer types (ADR 22): the assistant applies one; Settings shows it and can apply one again.
         var computerTypes = new AccountabiliBuddy.App.Services.Setup.ComputerTypeService(documents, privacy, enforcementLimit, syncSettings, _updates);
         _computerTypes = computerTypes;
@@ -931,15 +1210,32 @@ public partial class App : Application
             HasSyncMethod = () => syncSettings.Current is { } sync
                 && ((sync.FolderOn && !string.IsNullOrWhiteSpace(sync.FolderPath)) || sync.DriveOn || sync.RelayOn),
             Goal = goal,
+            SetDailyGoal = minutes => SetDailyGoalAsync(goal, minutes),
             StartNudge = _startNudge,
             Appearance = new AppearanceViewModel(appTheme),
             WorkHours = _workHours,
             Keys = _coldTurkeyKeys,
             QuitGuard = _quitGuardViewModel,
+            Guidance = _guidanceViewModel,
             ColdTurkey = _coldTurkey,
             OtherBlockers = new WindowsOtherBlockerDetector(),
             OpenDpAssistant = () => _showDpAssistant?.Invoke(),
             OpenCalendarRules = () => _showCalendarRules?.Invoke(),
+            // ADR 76, 78 (Phase 8): the Tasks redesign's pages, only with the task list in use. A new chooser per assistant (its picked file).
+            TaskViewChooser = _taskAccount is not null && taskStore.IsActive
+                ? new TaskViewChooserViewModel(_taskAccount, _taskViews, backups.Read, time)
+                : null,
+            TaskRingDevices = taskStore.IsActive ? _taskReminderAlerts : null,
+            TaskExport = taskStore.IsActive && _taskCalendarExport is not null && _taskReminderSettings is not null
+                ? new TaskExportSetupViewModel(_taskCalendarExport, _taskReminderSettings) { OpenBrowser = OpenInBrowser }
+                : null,
+            SkipFeature = id => _setupFeatures?.SkipAsync(id) ?? Task.CompletedTask,
+            Goals = _goals is { Store.IsReady: true } ? _goals : null,
+            TodayLayout = _todayLayout,
+            DeviceRoles = deviceRoles,
+            StepsMoved = _stepsMovedCard,
+            // ADR 93: the label categories page, only with the task list in use.
+            LabelCategories = taskStore.IsActive ? new AccountabiliBuddy.App.Services.Tasks.LabelGroupSetupService(taskStore, sessionTasks) : null,
         };
         setupViewModel.OpenAssistant = () => ShowSetupAssistant(quick: false);
 
@@ -988,8 +1284,13 @@ public partial class App : Application
         // The sync light's setting and which batteries show where (both this PC only, documents "syncLight" and "batteryVisibility").
         var syncLightSetting = new SyncLightSettingService(documents);
         syncLightSetting.LoadBlocking();
+        // Sync receipts (developer switch, off by default): a notice when another device's file shows it has this PC's newer file.
+        var syncReceipts = new AccountabiliBuddy.App.Services.Sync.SyncReceiptsService(receivedDevices, syncIdentity, documents, time, presenter.ShowNotice);
+        syncReceipts.LoadBlocking();
+        receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(() => syncReceipts.Check());
         var devices = new DevicesViewModel(syncIdentity, syncSettings, receivedDevices, syncCoordinator, _sessions, time)
         {
+            DeviceRoles = roles,
             SyncLightSetting = syncLightSetting,
             Batteries = batteryVisibility,
             Removal = _syncRemoval,
@@ -1006,13 +1307,14 @@ public partial class App : Application
         {
             TimerToggle = new TimerToggleViewModel(_sessionOverlay),
             OverlayStatus = new OverlayStatusViewModel(overlaySettings, _sessionOverlay),
+            RunningWaits = new RunningWaitsViewModel(_runningWaits!, _sessions),
             Day = timelineDay,
             ColdTurkey = new ColdTurkeyStatusViewModel(_coldTurkey, _sessions),
         };
+        sessionViewModel.StaleElsewhere = () => sessionsElsewhere.Stale;
         // Focus mode: the Today page while a session runs (the main window's day bar is the one it reads).
         sessionViewModel.Comebacks = new ComebacksViewModel(_comebacks!, sessionTasks);
         sessionViewModel.Timers = new TimersViewModel(_timers!, _sessions);
-        sessionViewModel.Steps = new StepsCardViewModel(dailySteps, time);
         sessionViewModel.Lunch = new LunchCardViewModel(_lunch!, _sessions)
         {
             // The lunch card's "On all your devices" line: the other PCs' and phones' latest files (a watch writes none; removed devices are not in Active).
@@ -1034,7 +1336,7 @@ public partial class App : Application
                 DateTimeOffset now = time.GetUtcNow();
                 return sessionGaps.Apply(SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(now.AddDays(-2), now.AddDays(1))));
             },
-            () => AccountabiliBuddy.App.Services.Sync.ReceivedSessions.Closed(receivedDevices.Devices),
+            () => AccountabiliBuddy.App.Services.Sync.ReceivedSessions.Closed(receivedDevices.Devices, time.GetUtcNow()),
             omittedSessions.IsOmitted);
         // Read again once the log has the session's start or end (not on the state change, which comes first).
         _recorder!.LogChanged += (_, _) => Dispatcher.UIThread.Post(() => _deepWork?.NotifyLogChanged());
@@ -1048,7 +1350,7 @@ public partial class App : Application
         {
             DateTime now = time.GetLocalNow().DateTime;
             DateOnly today = DateOnly.FromDateTime(now);
-            return DayWorkWindows.Pace(effectivePlan.Current, today, _deepWork?.FocusedOn(today) ?? TimeSpan.Zero, now, _workHours?.NightFallback);
+            return DayWorkWindows.Pace(effectivePlan.Current, today, _deepWork?.FocusedOn(today) ?? TimeSpan.Zero, now, _workHours?.NightFallback, _workEnded?.Windows);
         };
         Func<string> goalOverlayText = () => budgetPace() is BudgetPace pace
             ? $"Goal · {_deepWork.Progress.Text} · {BudgetPaceText.Describe(pace)}"
@@ -1096,12 +1398,431 @@ public partial class App : Application
         var autoSaved = new AutoSavedTaskStore(documents, new DpapiDataProtector(), time);
         autoSaved.LoadBlocking();
         sessionTasks.AutoSaved = autoSaved;
+        // ADR 72: every task list syncs. The history of past sessions, the shared record of what was done with their open tasks,
+        // Auto-saved, and local items handed to the one device that keeps them; other PCs' history kept sealed here.
+        Func<Guid?> selfId = () => syncIdentity.DeviceId == Guid.Empty ? null : syncIdentity.DeviceId;
+        sessionTasks.SelfId = selfId;
+        _later!.SelfId = selfId;
+        _comebacks!.SelfId = selfId;
+        autoSaved.SelfId = selfId;
+        var pastSettled = new PastSettledStore(documents, time);
+        pastSettled.LoadBlocking();
+        sessionTasks.PastSettled = pastSettled;
+        _ = pastSettled.ImportMovedAsync(sessionTasks.LegacyMovedEntries());
+        var receivedHistory = new ReceivedTaskHistoryStore(documents, new DpapiDataProtector(), time);
+        receivedHistory.LoadBlocking();
+        var handovers = new HandoverOutbox(documents, new DpapiDataProtector(), time);
+        handovers.LoadBlocking();
+        var keptPast = new KeptPastStore(documents, new DpapiDataProtector(), time);
+        keptPast.LoadBlocking();
+        _taskListSync = new AccountabiliBuddy.App.Services.Sync.TaskListSync(
+            sessionTasks, pastSettled, autoSaved, receivedHistory, handovers, keptPast, _later, _comebacks, selfId, () => syncIdentity.DeviceName, time, _sessionNotes);
+        _sessionNotes!.Self = selfId;
+        _receivedHistory = receivedHistory;
+        _keptPast = keptPast;
+        _pastSettled = pastSettled;
+        sessionTasks.Kept = keptPast;
+        sessionTasks.ForeignTaskOf = id => keptPast.Find(id)?.Task ?? receivedHistory.Find(id)?.Task;
+        sessionTasks.OtherPastUnfinished = () =>
+        {
+            DateTimeOffset since = time.GetUtcNow() - TimeSpan.FromDays(14);
+            return receivedHistory.Unfinished(since, pastSettled.Hides)
+                .Select(item => new PastTask(item.Task, item.SessionStart!.Value, item.DeviceName))
+                .Concat(keptPast.Items.Where(item => !item.Task.IsDone && item.SessionStart is not null).Select(item => new PastTask(item.Task, item.SessionStart!.Value, item.SourceName)))
+                .ToList();
+        };
+        receivedHistory.Changed += (_, _) => sessionTasks.NotifyListsChanged();
+        keptPast.Changed += (_, _) => sessionTasks.NotifyListsChanged();
+        pastSettled.Changed += (_, _) => sessionTasks.NotifyListsChanged();
+        syncCoordinator.DecorateTaskLists = _taskListSync.Decorate;
+        syncCoordinator.ReceiveTaskLists = _taskListSync.ReceiveAsync;
+        // ADR 76: one task list for everything. Once (backup first, marker last) the old lists move into it; from then on the next
+        // session's list, Later, come-backs, Auto-saved and categories are views of it, and sync reads and writes it (with the old
+        // fields rebuilt from it for older apps). A failed or unbalanced migration leaves everything on the old lists.
+        taskStore.SelfId = selfId;
+        // ADR 89 / 54: a removed device's device-only labels and tags count as shared (display only); the views read again when one is removed.
+        taskStore.DeviceName = deviceId => deviceId == syncIdentity.DeviceId
+            ? syncIdentity.DeviceName
+            : receivedDevices.Active.FirstOrDefault(device => device.File.Device.DeviceId == deviceId) is { } known ? receivedDevices.LabelOf(known.File.Device) : null;
+        taskStore.RemovedDevices = () => _syncRemoval is { Removed.Count: > 0 } removal ? removal.Removed.Select(device => device.DeviceId).ToHashSet() : null;
+        if (_syncRemoval is not null)
+        {
+            _syncRemoval.Changed += (_, _) => Dispatcher.UIThread.Post(taskStore.NotifyScopesChanged);
+        }
+        taskStore.OtherDevices = () => receivedDevices.Active.Select(device => (device.File.Device.DeviceId, device.File.Device.Kind)).ToList();
+        _filterPresets = new AccountabiliBuddy.App.Services.TaskFilterPresetStore(documents, new DpapiDataProtector());
+        var earlierTasksNotice = new AccountabiliBuddy.App.Services.Tasks.EarlierTasksNoticeStore(documents);
+        AccountabiliBuddy.App.Services.Tasks.TaskModelState taskModel = AccountabiliBuddy.App.Services.Tasks.TaskModelMigration.RunBlocking(
+            database, taskStore, sessionTasks, _later!, _comebacks!, autoSaved,
+            _filterPresets, new TaskViewStore(documents), time, dataDirectory, earlierTasksNotice);
+        earlierTasksNotice.LoadBlocking();
+        syncCoordinator.TasksReady = () => taskModel != AccountabiliBuddy.App.Services.Tasks.TaskModelState.Unreadable;
+        if (taskModel == AccountabiliBuddy.App.Services.Tasks.TaskModelState.Unreadable)
+        {
+            // The migration ran but its task list can't be read: the old documents stopped at the migration, so they are never the
+            // source (deleted tasks would come back on every device and later edits be lost). The lists show empty views of the
+            // closed task list (nothing is saved), aren't shared or taken in, and stay out of backups until the user rebuilds them.
+            sessionTasks.UseTaskStore(taskStore);
+            _later!.UseTaskStore(taskStore);
+            _comebacks!.UseTaskStore(taskStore);
+            autoSaved.UseTaskStore(taskStore);
+            syncCoordinator.ShareTaskLists = () => false;
+            backups.Tasks = null;
+            // Text typed into them now (Ctrl+Alt+N, the work gate's come-back, the shutdown card) can't be kept: said, never dropped unseen.
+            void ShowNotKept(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() => presenter.ShowNotice(
+                "That wasn't saved",
+                "Your task lists couldn't be opened, so new tasks can't be kept on this PC for now. Rebuild them first."));
+            _comebacks!.AddRefused += ShowNotKept;
+            autoSaved.AddRefused += ShowNotKept;
+            _later!.AddRefused += ShowNotKept;
+            Dispatcher.UIThread.Post(() => presenter.ShowChoice(
+                "Your task lists couldn't be opened",
+                "Tasks aren't shown, saved or synced on this PC for now. Rebuild them from the lists as they were when this version first "
+                    + "started (a copy of everything is kept first; tasks changed since then on this PC aren't in it).",
+                "Rebuild",
+                () => _ = RebuildTaskListsAsync(database, documents, time, dataDirectory),
+                () => { }));
+        }
+
+        if (taskModel == AccountabiliBuddy.App.Services.Tasks.TaskModelState.OldLists)
+        {
+            // The migration failed or didn't balance (details in tasks-model.log, counts only): the old lists stay the source.
+            Dispatcher.UIThread.Post(() => presenter.ShowNotice(
+                "Your task lists stayed as they were",
+                "Moving them to the new task list didn't work, so nothing was changed. A copy of everything was kept first."));
+        }
+
+        // A ring that was cut off by a crash left the output raised: put the user's level back on every start, whatever the task model.
+        var volumeGuard = new AccountabiliBuddy.App.Services.Tasks.MasterVolumeGuard(new AccountabiliBuddy.Platform.Windows.Audio.WindowsMasterVolume(), documents);
+        volumeGuard.RestoreLeftoverBlocking();
+        if (taskModel == AccountabiliBuddy.App.Services.Tasks.TaskModelState.TaskList)
+        {
+            sessionTasks.UseTaskStore(taskStore);
+            _later!.UseTaskStore(taskStore);
+            _comebacks!.UseTaskStore(taskStore);
+            autoSaved.UseTaskStore(taskStore);
+            _taskListSync.UsesTaskStore = () => true;
+            // "End and mark the rest unfinished": the same end (wait and reason, armed or not); when it happens the open tasks go back to Queued.
+            _endFlow!.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
+            sessionArmedEnd.MarkRestUnfinished = sessionTasks.MarkRestUnfinishedAtEndAsync;
+            syncCoordinator.TaskModelParts = taskStore.WithParts;
+            syncCoordinator.MergeTaskModel = taskStore.MergeFileAsync;
+            // ADR 94: session notes turned into To sort tasks ask for no write by themselves (they leave with the next normal one).
+            taskStore.Changed += (_, e) =>
+            {
+                if (!e.WritesNothing)
+                {
+                    syncCoordinator.NotifyHistoryChanged();
+                }
+            };
+            _taskListSync.ConvertNotes = noteConversion.ConvertAsync;
+            // ADR 94: the notes held (this PC's and the other devices') become To sort tasks; the first time after a database backup, behind a marker.
+            noteConversion.RunAtStartBlocking(database);
+            // ADR 76: the task actions (undo, History, bulk), the Shelf's views and the weekly tidy-up: data only, the screens come later.
+            _taskActions = new AccountabiliBuddy.App.Services.Tasks.TaskActionsService(taskStore, sessionTasks, time);
+            _taskViews = new AccountabiliBuddy.App.Services.Tasks.TaskViewService(taskStore, taskSettings, taskAccount, time);
+            _taskTidyUp = new AccountabiliBuddy.App.Services.Tasks.TaskTidyUpService(taskStore, _taskActions, taskSettings, _sessions, documents, time);
+            _taskTidyUp.LoadBlocking();
+            // ADR 76: task reminders (due times, snooze, Can't miss, ringing); the volume guard first puts back what a crashed ring left raised.
+            // "During a focus session": Remind quietly is the looser direction (waits, refused in a session); the rest applies at once.
+            var reminderSettings = new AccountabiliBuddy.App.Services.Tasks.TaskReminderSettingsService(
+                documents, time, () => _sessions!.State.IsActive, () => _configuration!.Current.Locks.LooseningDelay);
+            reminderSettings.LoadBlocking();
+            _sessions!.Ticked += (_, _) => reminderSettings.ApplyPendingIfReady();
+            _taskReminderSettings = reminderSettings;
+            _taskReminders = new AccountabiliBuddy.App.Services.Tasks.TaskReminderService(taskStore, reminderSettings, documents, time) { Actions = _taskActions };
+            _taskReminders.LoadBlocking();
+            _taskReminderRinger = new AccountabiliBuddy.App.Services.Tasks.TaskReminderRinger(
+                _taskReminders, reminderSettings, _sessionCues!, volumeGuard, () => _sessions!.State.IsActive, () => _sessionOverlay.Glow())
+            {
+                // "Start session" on a reminder card: the task waits in This session and the usual start controls open (no session starts by itself).
+                OpenStart = () => _quickSession?.Show(),
+            };
+            _taskReminders.SessionRunning = () => _sessions!.State.IsActive;
+            // A session starting holds normal reminders and its end queues the held ones (setting: During a focus session).
+            _sessions!.StateChanged += (_, _) => _taskReminders.Refresh();
+            _taskReminders.Start();
+            // ADR 78: the tasks that ask for it go to the app's own Google calendar (title and times only), once the account allowed it.
+            _taskCalendarExport = new AccountabiliBuddy.App.Services.Tasks.TaskCalendarExportService(
+                taskStore, reminderSettings, calendars, new GoogleCalendarClient(_calendarNetwork, googleEndpoints, time),
+                new GoogleCalendarWriter(_calendarNetwork, googleEndpoints), dataProtector, documents, time,
+                Path.Combine(dataDirectory, AccountabiliBuddy.App.Services.Tasks.TaskCalendarExportService.LogFileName), taskAccount);
+            _taskCalendarExport.LoadBlocking();
+            _taskCalendarExport.SharesTaskLists = () => syncSettings.Current.ShareTaskLists;
+            syncSettings.Changed += (_, _) => Dispatcher.UIThread.Post(() => _ = _taskCalendarExport.SyncNowAsync());
+            _calendarSync.SkipCalendar = _taskCalendarExport.IsAppCalendar;
+            // The default view and the picked calendar became the account's: this PC's own values are taken over once (where the account
+            // has none), in memory before the export and the views start.
+            _ = AdoptLegacyTaskSettingsAsync(taskAccount, taskSettings, reminderSettings);
+            _taskCalendarExport.Start();
+            _ = StartTaskViewsAsync();
+        }
+
+        // Round 2 R4 (brief §5.3): this PC's goals (synced with the other devices under ADR 79, below). Once (database backup first, marker last) the default
+        // area "Work" and the built-in Deep work goal are made; Deep work's daily target stays the "goal" document (ADR 29), its weekly
+        // target and "Track time only" live in "goals.deepWork". A failed first run leaves no marker and changes nothing else; goals that
+        // can't be read stay closed (never rebuilt on a guess). Lowering Deep work follows the looser-change rule (GoalsService); guards
+        // never read goal counts. No screen yet (R5).
+        var goalStore = new AccountabiliBuddy.App.Services.Goals.GoalStore(documents, new DpapiDataProtector(), time);
+        AccountabiliBuddy.App.Services.Goals.GoalsMigration.RunBlocking(database, goalStore, time, dataDirectory);
+        _goals = new AccountabiliBuddy.App.Services.Goals.GoalsService(
+            goalStore, goal, _sessions!, time, () => guidance.IsCompanion, goalLowerWaits, () => _configuration!.Current.Locks.LooseningDelay);
+        guidance.Changed += (_, _) => Dispatcher.UIThread.Post(() => _ = _goals.ModeChangedAsync());
+        // ADR 79 (GS3a): goals travel in the sealed sync files while this PC shares its task lists: every goal part changed here is stamped
+        // with this PC's id, a received file's goals merge part by part, Deep work's received lower weekly target waits this PC's own
+        // looser-change delay (never during a session outside PB), and a change here writes this PC's file again.
+        goalStore.SelfId = () => selfId() ?? Guid.Empty;
+        _goals.Self = goalStore.SelfId;
+        var goalListSync = new AccountabiliBuddy.App.Services.Sync.GoalListSync(_goals, selfId, time);
+        syncCoordinator.GoalParts = goalListSync.Decorate;
+        syncCoordinator.MergeGoals = goalListSync.ReceiveAsync;
+        goalStore.Changed += (_, _) => syncCoordinator.NotifyHistoryChanged();
+        // ADR 84: a goal with a Beeminder source in direction Read counts that goal's datapoints day by day, read after each goals read
+        // (the 30-minute schedule, Today and Goals opening) while a token is set; the entries travel like every goal entry (ADR 79) and only
+        // a PC with a token changes or removes them.
+        _beeminderDatapoints = new AccountabiliBuddy.App.Services.Beeminder.BeeminderDatapointsService(_calendarNetwork, goalStore, _beeminder!, time);
+        _ = _beeminderDatapoints.ReconcileAsync();
+        // ADR 71: the goals go in backups with the task lists, readable inside the file (notes and reasons only with a password).
+        backups.Goals = AccountabiliBuddy.App.Services.Backup.BackupAccess.Goals(goalStore, _goals, () => _sessions!.IsEnforcing);
+        // Round 2 R5: what the Goals page and Today's goals count from: this PC's counted sessions with their checklists (the day bar's
+        // records and omitted-session rule), each other device's synced sessions, and the goals' own entries. The log is read again when
+        // it is written; a received file, a goal change, the daily goal or a minute of focus only recompute. Never read by a guard.
+        var goalData = new AccountabiliBuddy.App.Services.Goals.GoalSourceDataService(
+            async (from, to) => sessionGaps.Apply(SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(from, to))),
+            () => receivedDevices.Devices.Select(device => AccountabiliBuddy.App.Services.Sync.ReceivedSessions.Closed([device], time.GetUtcNow())),
+            start => sessionTasks.ForSession(start) is { HasTasks: true } checklist ? sessionTasks.LabelledForSync(checklist) : null,
+            omittedSessions.IsOmitted,
+            () => _sessions!.State.IsRealSession,
+            goalStore,
+            time);
+        // Milestone review S2 (keep CPU low): the log is written often while the PC is used; goal data is read again once things settle
+        // (one read at most every 3 s, coalescing a burst of writes, as History does), not on every write.
+        var goalLogSettled = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        goalLogSettled.Tick += (_, _) =>
+        {
+            goalLogSettled.Stop();
+            _ = goalData.ReloadAsync();
+        };
+        _recorder!.LogChanged += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (!goalLogSettled.IsEnabled)
+            {
+                goalLogSettled.Start();
+            }
+        });
+        receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(goalData.Recompute);
+        // ADR 79 (GS1b/GS3a): this PC's id (its own #tag and calendar extras aren't counted twice) and the phone's daily steps (a steps
+        // goal counts the highest of them and a synced Health Connect value, never both).
+        goalData.DeviceId = selfId;
+        goalData.Steps = () => dailySteps.Current;
+        // GS5 (ADR 76 amended): the tasks that carry a goal, read off the task list; goals recount only when a link, a title or a finish changed.
+        goalData.TaskLinks = () => taskStore.IsActive ? AccountabiliBuddy.Core.Goals.GoalTaskLinks.From(taskStore.Lists) : null;
+        taskStore.Changed += (_, _) => Dispatcher.UIThread.Post(goalData.TaskLinksMaybeChanged);
+        // ST2: this PC's own screen time for goals, counted from its activity history (names stay here; only whole minutes per day travel, as derived
+        // entries). Deleted History time counts nowhere and is read again after a change; a rename only changes how names match.
+        var goalScreenTime = new AccountabiliBuddy.App.Services.Goals.GoalScreenTimeSource(
+            activityLog, () => deletedUsage.Parts.ToList(), displayNames.NameFor, time, hiddenUsage.IsHidden);
+        goalData.ScreenTime = goalScreenTime;
+        Action screenTimeChanged = () => Dispatcher.UIThread.Post(() =>
+        {
+            goalScreenTime.Invalidate();
+            _ = goalData.ReloadAsync();
+        });
+        deletedUsage.Changed += (_, _) => screenTimeChanged();
+        activityLog.AllDeleted += (_, _) => screenTimeChanged();
+        displayNames.Changed += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            goalScreenTime.NamesChanged();
+            goalData.Recompute();
+        });
+        // ADR 90: an Android device's icon follows its role (a phone, a tablet, another device), as in the Devices list.
+        Material.Icons.MaterialIconKind PhoneIcon(Guid id) => deviceRoles?.KindOf(id) switch
+        {
+            AccountabiliBuddy.Core.Sync.SyncDeviceRoleKind.Tablet => Material.Icons.MaterialIconKind.Tablet,
+            AccountabiliBuddy.Core.Sync.SyncDeviceRoleKind.Other => Material.Icons.MaterialIconKind.Devices,
+            _ => Material.Icons.MaterialIconKind.Cellphone,
+        };
+        string ConflictKindOf(AccountabiliBuddy.Core.Sync.SyncDeviceCard card) => card.Kind != AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone
+            ? card.Kind
+            : deviceRoles?.KindOf(card.DeviceId) switch
+            {
+                AccountabiliBuddy.Core.Sync.SyncDeviceRoleKind.Tablet => ConflictDialogViewModel.KindTablet,
+                AccountabiliBuddy.Core.Sync.SyncDeviceRoleKind.Other => ConflictDialogViewModel.KindOtherDevice,
+                _ => card.Kind,
+            };
+        _goalSelfDevice = () => (selfId() ?? Guid.Empty, syncIdentity.DeviceName);
+        _goalOtherDevices = () => receivedDevices.Active
+            .Where(device => device.File.Device.Kind != AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindWatch)
+            .Select(device => new GoalChoice(
+                device.File.Device.DeviceId.ToString(), receivedDevices.LabelOf(device.File.Device),
+                device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone ? PhoneIcon(device.File.Device.DeviceId) : Material.Icons.MaterialIconKind.Laptop,
+                IsPc: device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPc))
+            .ToList();
+        _goalsSyncOn = () => syncIdentity.Key is not null && syncSettings.Current.ShareTaskLists;
+        _goalHasAndroidDevice = () => syncIdentity.Key is not null && receivedDevices.Active.Count(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone) > 0; // not "any phone" (dr1p1 scan): every Android device, whatever its role
+        // SR1-P2 (ADR 90): the steps row names the main phone when one is set (the roles in use here).
+        _goalMainPhoneName = () => receivedDevices.Active
+            .Where(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone
+                && deviceRoles?.KindOf(device.File.Device.DeviceId) == AccountabiliBuddy.Core.Sync.SyncDeviceRoleKind.Main)
+            .Select(device => receivedDevices.LabelOf(device.File.Device))
+            .FirstOrDefault();
+        dailySteps.Changed += (_, _) => Dispatcher.UIThread.Post(goalData.Recompute);
+        // ADR 79 (GS3b): the derived day values this PC measures (#tag extras, calendar) go into its own goal entries, marked with its id,
+        // for the other devices; at most every five minutes, and only when a value changed.
+        var goalDerived = new AccountabiliBuddy.App.Services.Goals.GoalDerivedValuesService(goalStore, goalData, time) { InGroup = () => syncIdentity.Key is not null };
+        goalData.Changed += (_, _) => goalDerived.Request();
+        var goalDerivedTimer = new DispatcherTimer { Interval = AccountabiliBuddy.App.Services.Goals.GoalDerivedValuesService.MinGap };
+        goalDerivedTimer.Tick += (_, _) => _ = goalDerived.RunAsync();
+        goalDerivedTimer.Start();
+        // ADR 79 (GS3b): the shared goal history, month and year files on Drive and the relay (sealed like the sync files, never in a QR
+        // file); this PC's "merged year files" marker travels in its regular file. Counts only in goals-history.log.
+        var goalHistoryState = new AccountabiliBuddy.App.Services.Sync.GoalHistoryStateStore(documents, new DpapiDataProtector());
+        goalHistoryState.LoadBlocking();
+        string goalHistoryLog = Path.Combine(dataDirectory, "goals-history.log");
+        var goalHistory = new AccountabiliBuddy.App.Services.Sync.GoalHistorySync(
+            _goals, goalListSync.Held, goalHistoryState, time, selfId, () => syncIdentity.Key,
+            () => receivedDevices.Devices
+                .Select(device => new AccountabiliBuddy.App.Services.Sync.GoalHistoryDeviceInfo(
+                    device.File.Device.DeviceId, device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPc,
+                    receivedDevices.IsRemoved(device.File.Device.DeviceId), device.ReceivedAt, device.File.Device.Kind, device.File.Device.AppVersion))
+                .ToList(),
+            () => syncSettings.Current.ShareTaskLists,
+            line =>
+            {
+                try
+                {
+                    File.AppendAllText(goalHistoryLog, $"{time.GetUtcNow():yyyy-MM-ddTHH:mm:ssZ} {line}{Environment.NewLine}");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The log is a help, never a reason to stop.
+                }
+            });
+        goalListSync.YearsMerged = () => goalHistory.Marker;
+        goalListSync.Merged = goalHistory.NoteRegularFile;
+        goalHistory.MarkerChanged += (_, _) => syncCoordinator.NotifyHistoryChanged();
+        goalHistory.MonthMerged = syncReceiptsStore.RecordHistory;
+        syncCoordinator.GoalsReady = () => _goals?.Store.IsReady == true;
+        _syncDrive!.GoalHistory = goalHistory;
+        _syncRelay!.GoalHistory = goalHistory;
+        _syncFolder!.GoalHistory = goalHistory;
+        _deepWork.Changed += (_, _) => Dispatcher.UIThread.Post(goalData.Recompute);
+        goal.Changed += (_, _) => Dispatcher.UIThread.Post(goalData.Recompute);
+        _ = goalData.ReloadAsync();
+        // Round 2 R5.5 (brief §5.9): goal reminders ring through the task reminder engine (its queue, ringer, snooze, session rule and
+        // volume guard) without becoming tasks; their state stays on this PC in the goals store. Only where the task list (and so the
+        // engine) is in use. Never exported to Google Calendar (ADR 78 reads the task list only).
+        var goalReminders = new AccountabiliBuddy.App.Services.Goals.GoalReminderSource(_goals, goalData, time);
+        _goalReminders = goalReminders;
+        _taskReminders?.AddSource(goalReminders);
+        guidance.Changed += (_, _) => Dispatcher.UIThread.Post(goalReminders.NotifyModeChanged);
+        // Round 2 R5.4: the weekly goals review (its day and time from Settings › Goals; never during a session; the tidy-up after it).
+        var goalReview = new AccountabiliBuddy.App.Services.Goals.GoalReviewService(_goals, goalData, time, () => _sessions!.State.IsActive) { TidyUp = _taskTidyUp };
+        _goalReview = goalReview;
+        _sessions!.StateChanged += (_, _) => Dispatcher.UIThread.Post(goalReview.NotifyChanged);
+        guidance.Changed += (_, _) => Dispatcher.UIThread.Post(goalReview.NotifyChanged);
+        if (_taskTidyUp is { } reviewTidyUp)
+        {
+            reviewTidyUp.Changed += (_, _) => Dispatcher.UIThread.Post(goalReview.NotifyChanged);
+        }
+
+        goalReview.NotifyChanged();
+        // Today's goals on the Today sidebar: the goals with Show on Today (R5 replaces R2a's Deep-work-only hook); Deep work's card keeps
+        // the daily goal's edit and lines.
+        sessionViewModel.TodayGoals = new TodayGoalsViewModel(sessionViewModel.Goal, _goals, goalData);
+        // Q375: every older daily-goal screen (the goal card, the start-of-day card, the day plan and setup assistants) sets the goal through
+        // the goals' one rule: raising at once; lowering waits the looser-change delay and never starts during a session outside PB.
+        sessionViewModel.Goal.SetDailyGoal = minutes => SetDailyGoalAsync(goal, minutes);
+        startOfDay.SetDailyGoal = minutes => SetDailyGoalAsync(goal, minutes);
+        // R5.7 (plan §3b 7): Google Calendar goal sources count the time in events of a day plan category, as ADR 58 classifies them, from
+        // the events this PC already keeps. Goal counts only: never focus totals, Stats or a guard. Rebuilt only when the calendars, the
+        // classifications or the plan change.
+        IReadOnlyDictionary<Guid, IReadOnlyList<LocalWindow>>? goalCalendar = null;
+        void ForgetGoalCalendar()
+        {
+            goalCalendar = null;
+            Dispatcher.UIThread.Post(goalData.Recompute);
+        }
+
+        goalData.CalendarWindows = () => goalCalendar ??= AccountabiliBuddy.App.Services.Goals.GoalCalendarWindows.From(
+            calendars.AllEvents(), _configuration!.Current.DayPlan, calendarOverlay.Classifications, calendarOverlay.Rules.Active);
+        calendars.Changed += (_, _) => ForgetGoalCalendar();
+        calendarOverlay.Changed += (_, _) => ForgetGoalCalendar();
+        _configuration.Changed += (_, _) => ForgetGoalCalendar();
+        Func<Guid, string?> goalLabelName = labelId => sessionTasks.Categories.FirstOrDefault(category => category.Id == labelId)?.Name
+            ?? sessionTasks.Categories.FirstOrDefault(category => AccountabiliBuddy.Core.Domain.TaskLabel.IdFor(category.Name) == labelId)?.Name;
+        autoSaved.Changed += (_, _) => syncCoordinator.NotifyHistoryChanged();
+        pastSettled.Changed += (_, _) => syncCoordinator.NotifyHistoryChanged();
+        handovers.Changed += (_, _) => syncCoordinator.NotifyHistoryChanged();
         // "How did today go" (a feeling and a line): sealed on this PC, 90 days, shown over time in Stats.
         var shutdownReviews = new ShutdownReviewStore(documents, new DpapiDataProtector(), time);
         shutdownReviews.LoadBlocking();
         _shutdown = new ShutdownService(_sessions, _configuration, sessionTasks, _comebacks!, documents, autoSaved, shutdownReviews, calendars);
         _shutdown.LoadBlocking();
-        sessionViewModel.StartShutdownHandler = () => _shutdown.StartByHand();
+        // Work ended early (ADR 65): Start shutdown during a work part ends the block after the end-early wait and reason (StartShutdownFromUi).
+        _workEnded = new WorkEndedService(_sessions, documents, new DpapiDataProtector());
+        _armedEnds!.Register(new WorkEndArmedEndHandler(_workEnded, _sessions, () => _shutdown?.StartByHand() ?? false));
+        _workEnded.LoadBlocking();
+        sessionViewModel.StartShutdownHandler = () =>
+        {
+            StartShutdownFromUi();
+            return true;
+        };
+        sessionViewModel.BackToWorkHandler = _workEnded.BackToWorkAsync;
+        sessionViewModel.CanGoBackToWork = _workEnded.CanGoBack;
+        _sessions.Ticked += (_, _) => sessionViewModel.CanGoBackToWork = _workEnded.CanGoBack;
+        // Times only in this PC's sync file (never the reason); another PC's newer edit for today is taken, like lunch.
+        syncCoordinator.WorkEnded = _workEnded.ForSync;
+        // ADR 68: the chosen mode and its time; another device's newer choice is taken (ProductaBuddy after this PC's delay).
+        syncCoordinator.Guidance = guidance.ForSync;
+        guidance.Changed += (_, _) =>
+        {
+            // Round 2 review: the Today layout's lunch rule depends on the mode; the sidebar and Settings › Today read it again.
+            Dispatcher.UIThread.Post(() => _todayLayout?.ModeChanged());
+            _enforcement?.Refresh();
+            _startNudge?.CheckNow();
+            _preWork?.CheckNow();
+            _workHours?.OnModeChanged();
+            _runningWaits!.NotifyChanged();
+            UpdateTray();
+            syncCoordinator.NotifyHistoryChanged();
+            _syncFolder?.WriteSoon();
+        };
+        // ADR 66: armed ends go out times only; a cancel from the phone comes back as an action. A change writes the file soon.
+        syncCoordinator.ArmedEnds = () => _armedEnds!.Current.Select(end => new AccountabiliBuddy.Core.Sync.SyncArmedEnd(end.Id, SyncKindOf(end.Kind), end.ReadyAt)).ToList();
+        _armedEnds!.Changed += (_, _) =>
+        {
+            syncCoordinator.NotifyHistoryChanged();
+            _syncFolder?.WriteSoon();
+        };
+        receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var device in receivedDevices.Active.Where(device => device.File.Guidance is not null))
+            {
+                guidance.Receive(device.File.Guidance!);
+            }
+
+            foreach (var device in receivedDevices.Active.Where(device => device.File.WorkEnded is not null))
+            {
+                // ADR 67: a phone's finished work is a looser change from another device: it waits this PC's looser-change delay.
+                if (device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone)
+                {
+                    _workEnded.ReceiveFromPhone(device.File.WorkEnded!, _configuration.Current.Locks.LooseningDelay);
+                }
+                else
+                {
+                    _workEnded.Receive(device.File.WorkEnded!);
+                }
+            }
+        });
+        _workEnded.Changed += (_, _) =>
+        {
+            sessionViewModel.CanGoBackToWork = _workEnded.CanGoBack;
+            _dayBar?.Redraw();
+            timelineDay.Redraw();
+            syncCoordinator.NotifyHistoryChanged();
+            _syncFolder?.WriteSoon();
+        };
         _shutdown.IsDayOff = () => _preWork.IsDayOff;
         _shutdown.Changed += (_, _) =>
         {
@@ -1154,7 +1875,24 @@ public partial class App : Application
         _workHours.WithCalendarEvents = effectivePlan.Of;
         // The guards read the plan with the day's classified calendar events laid over it (ADR 58).
         Func<DayPlan> guardedPlan = () => effectivePlan.Current;
+        // Work ended early (ADR 65): one list, cut out of the work windows by DayWorkWindows for every guard.
+        Func<IReadOnlyList<LocalWindow>> workEnded = () => _workEnded.Windows;
+        _workHours.WorkEnded = workEnded;
+        _startNudge.WorkEnded = workEnded;
+        _shutdown.WorkEnded = workEnded;
+        _dayBar.WorkEnded = workEnded;
+        timelineDay.WorkEnded = workEnded;
+        _headphones!.WorkEnded = workEnded;
+        _workEnded.WorkIn = (range, now) => DayWorkWindows.WorkWindows(effectivePlan.Current, range, now, countedFocus, nightFallback, _workEnded.Windows)
+            .Select(focus => focus.Window)
+            .ToList();
         _workHours.GuardedPlan = guardedPlan;
+        // ADR 68: in ProductaBuddy these stay quiet (their Cold Turkey holds don't change).
+        Func<bool> isCompanion = () => guidance.IsCompanion;
+        _workHours.IsCompanion = isCompanion;
+        _startNudge.IsCompanion = isCompanion;
+        _preWork.IsCompanion = isCompanion;
+        _bedtimeReminder!.IsCompanion = isCompanion;
         _startNudge.GuardedPlan = guardedPlan;
         _shutdown.GuardedPlan = guardedPlan;
         _preWork.GuardedPlan = guardedPlan;
@@ -1162,6 +1900,7 @@ public partial class App : Application
         timelineDay.GuardedPlan = guardedPlan;
         _headphones!.NightFallback = nightFallback;
         _shutdown.NightFallback = nightFallback;
+        WatchPowerTransitions(monitorLocator);
         _dayBar.NightFallback = nightFallback;
         timelineDay.NightFallback = nightFallback;
         _ = _deepWork.ReloadAsync();
@@ -1203,8 +1942,14 @@ public partial class App : Application
             ShowLunchRunIntoCard(monitorLocator);
         };
         // Capture in Focus mode (redesign phase 5): notes for the session's review, come-backs with ⚑ or "!".
-        sessionViewModel.Focus.Capture = new CaptureBoxViewModel(_sessionNotes!, _comebacks!);
-        var notebook = new NotebookViewModel(_comebacks!, _sessionNotes!, sessionTasks, time);
+        sessionViewModel.Focus.Capture = new CaptureBoxViewModel(_sessionNotes!, _comebacks!, noteConversion);
+        // AR1b: the Archive's notes say which device wrote them (its last known name: a removed device whose data was kept still has one).
+        var notebook = new NotebookViewModel(_comebacks!, _sessionNotes!, sessionTasks, time, receivedHistory, keptPast, pastSettled, taskStore, () => _taskActions,
+            deviceNames: () => NotebookDeviceNames.Of(
+                receivedDevices.Devices.Select(device => (device.File.Device.DeviceId, device.File.Device.Name)),
+                receivedHistory.Devices.Select(device => (device.DeviceId, device.Name)),
+                (_syncRemoval?.Removed ?? []).Select(device => (device.DeviceId, device.Name))),
+            notesTravel: () => syncSettings.Current.ShareTaskLists);
         // The Plan page (design 5o): the editors (day plan, month view) are sheets over it; the helper remembers what "Leave it" dismissed.
         var calendarFeeds = new CalendarFeedsViewModel(calendars, _calendarSync, _sessions, _configuration, effectivePlan, OpenInBrowser);
         DayPlanViewModel dayPlanViewModel = WithSleepGoal(new DayPlanViewModel(_configuration, _sessions) { Today = () => DateOnly.FromDateTime(time.GetLocalNow().DateTime) }, sleepSettings);
@@ -1215,19 +1960,25 @@ public partial class App : Application
             _configuration, _sessions, calendars, dayPlanViewModel, exceptionsViewModel, planHelperDismissals,
             () => TimeSpan.FromMinutes(goal.Current.DailyMinutes), countedFocus, nightFallback, effectivePlan);
         _deepWork.Changed += (_, _) => Dispatcher.UIThread.Post(planViewModel.NotifyFocusChanged);
+        planViewModel.WorkEnded = workEnded;
+        _workEnded.Changed += (_, _) => planViewModel.NotifyWorkEndedChanged();
         var historyViewModel = new HistoryViewModel(activityLog, _recorder, _configuration, privacy, omittedSessions, displayNames, _icons, hiddenUsage, hiddenDistractions, deletedUsage, time,
             _programPaths, desktopShell, isSessionRunning: () => _sessions!.State.IsRealSession)
         {
             ReviewService = _sessionReview,
             Gaps = sessionGaps,
-            NotesBetween = _sessionNotes.Between,
+            NotesBetween = noteConversion.JottedBetween,
         };
         // The Stats page (design 5p, 19a to 19c): the same history, added up as views; History itself is its "Day details".
         var statsViewModel = new StatsViewModel(
             historyViewModel, activityLog, _recorder,
             async (from, to) => sessionGaps.Apply(SessionHistoryBuilder.Build(await activityLog.GetSessionEventsAsync(from, to))),
             receivedDevices, omittedSessions, deletedUsage, displayNames, goal, _configuration, sleepSettings, _phonePickups!, dailySteps, privacy, documents, time,
-            () => _sessions!.State.IsRealSession, shutdownReviews);
+            () => _sessions!.State.IsRealSession, shutdownReviews)
+        {
+            PhonesOf = devices => deviceRoles?.ThePhones(devices) ?? devices,
+        };
+        roles.Changed += (_, _) => Dispatcher.UIThread.Post(statsViewModel.RolesChanged);
         // The shutdown routine's review step: today's focus against the goal and the time off track (history on only), the same numbers as Stats.
         _shutdown.FocusFor = date =>
         {
@@ -1261,6 +2012,22 @@ public partial class App : Application
             IReadOnlyList<DriftStretch> visits = DriftMarks.Merge(await activityLog.GetDriftAsync(from, to, leftOut, deletedUsage.Parts), TimeSpan.FromMinutes(2));
             return visits.Aggregate(TimeSpan.Zero, (sum, visit) => sum + (visit.End - visit.Start));
         };
+        var sessionLayout = new AccountabiliBuddy.App.Services.Tasks.SessionLayoutService(_sessions!, time);
+        _sessionLayout = sessionLayout;
+        // How the Tasks page and Today's task sections are laid out on this PC (density, split, folds, pins).
+        var taskLayout = new AccountabiliBuddy.App.Services.Tasks.TaskLayoutStore(documents);
+        taskLayout.LoadBlocking();
+        // Tasks redesign: "Fade controls you're not using" sets the idleFade styles' resting opacity app-wide.
+        AccountabiliBuddy.App.Services.Tasks.IdleFade.Follow(taskLayout);
+        // "Number the tasks": the row templates show or hide each row's place in its list.
+        AccountabiliBuddy.App.Services.Tasks.TaskRowNumbers.Follow(taskLayout);
+        // Round 2: the Today page's layout (sidebar parts, Panel / Chip / Off, in and out of a session). Outside ProductaBuddy the lunch
+        // part can't be off.
+        var todayLayout = new AccountabiliBuddy.App.Services.Today.TodayLayoutService(documents, () => AppBrand.IsCompanion);
+        todayLayout.LoadBlocking();
+        _todayLayout = todayLayout;
+        // The app's name follows the mode (ADR 68): its change also redraws the Today layout (the lunch rule reads it).
+        AppBrand.Changed += (_, _) => Dispatcher.UIThread.Post(todayLayout.ModeChanged);
         var mainViewModel = new MainWindowViewModel(
             sessionViewModel,
             new ProfilesViewModel(_configuration, _sessions, pendingChanges, overlaySettings, _coldTurkey, receivedDevices, exemptionDefaults),
@@ -1275,7 +2042,7 @@ public partial class App : Application
             {
                 StepAway = _stepAway,
                 OpenStartOver = openStartOver,
-                WorkHours = new WorkHoursViewModel(_workHours!, _sessions),
+                WorkHours = new WorkHoursViewModel(_workHours!, _sessions, _armedEnds!),
                 Hyperfocus = new HyperfocusViewModel(_hyperfocus!, _configuration),
                 StartNudge = new StartNudgeViewModel(_startNudge!),
                 Lunch = new LunchSettingsViewModel(_lunch!),
@@ -1285,6 +2052,11 @@ public partial class App : Application
                 Headphones = new HeadphoneSettingsViewModel(_headphones!),
                 LightsOut = new LightsOutViewModel(_lightsOut!),
                 Backup = new BackupViewModel(backups, _sessions, RestartApp, showExport: true),
+                BackupCards = _autoBackup is null
+                    ? []
+                    : new[] { BackupKind.SyncedSettings, BackupKind.DeviceSettings, BackupKind.TaskLists }
+                        .Select(kind => new BackupKindCardViewModel(kind, backups, _autoBackup, driveFiles, syncIdentity, syncSettings, _sessions, RestartApp, time))
+                        .ToList(),
                 Updates = new UpdatesViewModel(_updates),
                 EnforcementLimit = enforcementLimit,
                 ComputerTypes = computerTypes,
@@ -1293,22 +2065,297 @@ public partial class App : Application
                 PcAlarmWarning = () => _pcAlarm!.WakeProblem(),
                 Reminders = new BedtimeRemindersViewModel(sleepSettings, () => _bedtimeReminder!.DeviceId()),
                 // ADR 35: only a linked phone measures sleep.
-                HasLinkedPhone = () => receivedDevices.Active.Any(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone),
+                HasLinkedPhone = () => ThePhones().Any(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone),
             },
             activityViewModel,
             Environment.GetEnvironmentVariable(DevToolsVariable) == "1",
             _configuration.LoadError)
         {
-            Tasks = new TasksViewModel(sessionTasks, _later!, _comebacks!, autoSaved, notebook, sessionViewModel, _configuration!, time, new TaskViewStore(documents)),
+            Tasks = new TasksViewModel(sessionTasks, _later!, _comebacks!, autoSaved, notebook, sessionViewModel, _configuration!, time, taskLayout)
+            {
+                // ADR 72: "Keep on…" offers this PC and the group's other PCs and phones (never the watch).
+                SelfId = selfId,
+                SetLocal = _taskListSync!.SetLocalAsync,
+                // GS5: "Link to goal" lists the live goals (never Deep work, which counts all focus).
+                LinkableGoals = () => goalStore.IsReady
+                    ? goalStore.Lists.LiveGoals.Where(goal => !goal.IsDeepWork).Select(goal => (goal.Id, goal.Name, AccountabiliBuddy.App.ViewModels.GoalIcons.Of(goal.Icon))).ToList()
+                    : [],
+                KeepOnDevices = () => receivedDevices.Active
+                    .Where(device => device.File.Device.Kind is AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPc or AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone)
+                    .Where(device => device.File.Device.DeviceId != syncIdentity.DeviceId)
+                    .Select(device => (device.File.Device.DeviceId, device.File.Device.Name))
+                    .ToList(),
+                // "Changed on both devices" names the device each version came from.
+                DeviceOf = deviceId => receivedDevices.Active.FirstOrDefault(device => device.File.Device.DeviceId == deviceId) is { } known
+                    ? (receivedDevices.LabelOf(known.File.Device), ConflictKindOf(known.File.Device))
+                    : null,
+            },
             Plan = planViewModel,
             Stats = statsViewModel,
             DayBar = _dayBar,
             Search = new SearchViewModel(SearchDataAsync),
             Devices = devices,
+            // The title bar's light/dark toggle and theme menu (round 2): through AppTheme, this PC's "theme" document only.
+            ThemeToggle = new ThemeToggleViewModel(appTheme),
+            // The title bar's session control: Start opens the usual start controls (the quick-session popup, as the global
+            // shortcut does); End is the end-early flow with its wait and reason.
+            SessionControl = new SessionControlViewModel(
+                _sessions!, _stepAway!, sessionLayout, () => _quickSession!.Show(), () => _endFlow!.TryEndSessionAsync(VisibleMainWindow()))
+            {
+                EndToQueued = taskModel == AccountabiliBuddy.App.Services.Tasks.TaskModelState.TaskList
+                    ? () => _endFlow!.TryEndSessionAsync(VisibleMainWindow(), unfinishedToQueued: true)
+                    : null,
+                OffersEndToQueued = () => sessionTasks.CanEndToQueued,
+                // ADR 85: another device's live session replaces Start with "Session on Pixel · 32 min left"; a quiet phone session brings it back.
+                LiveElsewhere = () => sessionsElsewhere.Live,
+                StaleElsewhere = () => sessionsElsewhere.Stale,
+            },
         };
+        // Round 2 R5: the Goals page (after Stats in the rail). Stats can't filter by goal yet, so its button opens Stats; the dialogs
+        // (New goal, Edit goal, areas, the weekly review) and Settings › Goals are R5b's (hooks).
+        var goalsPage = new GoalsViewModel(_goals, goalData, () => guidance.IsCompanion, goalLabelName)
+        {
+            OpenGoalsSettings = () => mainViewModel.OpenSettings(SettingsSection.Goals),
+            SessionPresets = () => _configuration!.Current.Profiles
+                .Select(profile => new GoalSessionPreset(profile.Id, profile.Name, profile.Id == _quickSession!.CountUpProfileId))
+                .ToList(),
+            // The usual start (QuickSessionService: the remembered length, the session rules); refused while one runs.
+            StartPreset = profileId => Task.FromResult<string?>(_sessions!.State.IsActive
+                ? "A session is already running."
+                : _sessions.StartBlockedBy is { } elsewhere ? AccountabiliBuddy.App.Services.Sync.SessionElsewhereText.Refusal(elsewhere)
+                : _quickSession!.StartQuick(profileId) ? null : "The session couldn't start (its profile or the session rules held it)."),
+            // ADR 85, R1: a session live on another device: the goal menu's Start says where it runs instead of offering the presets.
+            RunningElsewhereNote = () => _sessions!.StartBlockedBy is { } live
+                ? AccountabiliBuddy.App.Services.Sync.SessionElsewhereText.Running(live, _sessions.Now)
+                : null,
+            OpenStartControls = () => _quickSession!.Show(),
+            SessionRunning = () => _sessions!.State.IsActive,
+            // Opens Beeminder's site in the user's browser: the app itself makes no connection for it.
+            OpenInBrowser = address => OpenInBrowser(new Uri(address)),
+            // R8.2: the row / detail chip and the road as the pace line, from the goals list already kept (ADR 43); null without a token.
+            BeeminderLinkFor = key => _beeminder is { HasToken: true } beeminderService
+                ? AccountabiliBuddy.App.Services.Beeminder.BeeminderLinkTexts.For(key, beeminderService.Goals, goalData.Now, goalData.Zone)
+                : null,
+        };
+        if (_beeminder is not null)
+        {
+            // A new read (or a removed token) redraws the chips; the page redraws only when it is on screen.
+            _beeminder.Changed += (_, _) => goalsPage.MarkChanged();
+        }
+        // ADR 89: a goal source on a label or tag another device keeps to itself still counts; its page says where the label is from, never its name.
+        goalsPage.Detail.HiddenLabelNote = labelId => sessionTasks.ScopeSource is { IsActive: true } scoped
+            && scoped.Lists.Labels.Select(item => item.Label).FirstOrDefault(label => label.Id == labelId && label.IsLive && !scoped.LabelShown(label)) is { } hiddenLabel
+            ? "Uses a label from " + (scoped.OtherDevicesText(hiddenLabel.OnlyOn) ?? "another device")
+            : null;
+        goalsPage.Detail.HiddenTagNote = tag => sessionTasks.ScopeSource is { IsActive: true } scoped && !scoped.TagShown(tag)
+            ? "Uses a label from " + (scoped.OtherDevicesText(AccountabiliBuddy.Core.Tasks.TaskScopes.ScopeOf(tag, scoped.Lists.TagScopes)?.OnlyOn) ?? "another device")
+            : null;
+        // Stats for the goal shown: its year with paused stretches hatched over Stats' own views (R5.4); Stats alone without a goal.
+        // Month lines (HM1): Stats shows the goals store's one choice and saves through it; every open heatmap follows at once.
+        statsViewModel.MonthLines = _goals.Store.PageSettings.MonthLines;
+        statsViewModel.SetMonthLines = lines => _goals.SetPageSettingsAsync(_goals.Store.PageSettings with { MonthLines = lines }, statsViewModel);
+        _goals.Store.Changed += (_, _) => Dispatcher.UIThread.Post(() => statsViewModel.MonthLines = _goals.Store.PageSettings.MonthLines);
+        goalsPage.OpenStats = goalId =>
+        {
+            if (goalId is Guid shownId && goalsPage.Facts.FirstOrDefault(facts => facts.Goal.Id == shownId) is { } shownFacts)
+            {
+                string? areaName = _goals.Lists.Areas.FirstOrDefault(area => area.Id == shownFacts.Goal.AreaId && area.IsLive)?.Name;
+                statsViewModel.ShowGoal(new StatsGoalHistoryViewModel(shownFacts, goalData.Current, _goals.Store.PageSettings, areaName));
+            }
+
+            mainViewModel.SelectedTab = MainWindowViewModel.StatsTab;
+        };
+        goalsPage.NewGoalRequested += async (_, _) => await ShowGoalEditorAsync(goalData, null, GoalEditSection.Basics, false, sessionTasks, guidance);
+        goalsPage.EditGoalRequested += async (_, request) => await ShowGoalEditorAsync(goalData, request.GoalId, request.Section, request.FocusActive, sessionTasks, guidance);
+        goalsPage.EditAreaRequested += async (_, areaId) =>
+        {
+            if (_goals.Lists.Areas.FirstOrDefault(area => area.Id == areaId && area.IsLive) is { } editedArea)
+            {
+                await GoalAreaDialog.ShowAsync(VisibleMainWindow(), new GoalAreaEditorViewModel(_goals, editedArea));
+            }
+        };
+        goalsPage.AreasRequested += async (_, _) => await GoalAreasDialog.ShowAsync(VisibleMainWindow(), _goals);
+        // The This week card's review row: Start opens the weekly goals review (then the tidy-up when it follows), Snooze per mode.
+        goalsPage.Review = goalReview;
+        goalReview.Changed += (_, _) => goalsPage.MarkChanged();
+        goalsPage.ReviewRequested += async (_, _) => await ShowGoalReviewAsync(goalReview, goalData, sessionTasks, guidance, taskStore, time);
+        goalsPage.ReviewSnoozeRequested += async (_, _) => await goalReview.SnoozeAsync();
+        // A goal reminder's Log a value… / Add time… / Open goal: the Goals page with the goal shown (today's day panel on Edit to log).
+        goalReminders.OpenGoal = (goalId, log) =>
+        {
+            ShowMainWindow();
+            mainViewModel.SelectedTab = MainWindowViewModel.GoalsTab;
+            if (log)
+            {
+                goalsPage.LogToday(goalId);
+            }
+            else
+            {
+                goalsPage.Select(goalId);
+            }
+        };
+        mainViewModel.Goals = goalsPage;
+        // The page dates ("Sunday, Nov 29th") and today's lists turn over at midnight, not on the next task change (owner 2026-11-29);
+        // the header on screen greets the new date with a short glow (Controls/PageHeader).
+        _dayTurn = new AccountabiliBuddy.App.Services.DayTurnWatch(time);
+        _dayTurn.DayTurned += (_, _) =>
+        {
+            mainViewModel.Tasks?.OnDayTurned();
+            goalsPage.MarkChanged();
+        };
+        _dayTurn.Start();
+        // Today's goals on the sidebar (board B-PC-Idle): the tick circle and Log run the goal menu's own quick-log actions; "Goals ›" opens the page.
+        if (sessionViewModel.TodayGoals is { } todayGoals)
+        {
+            todayGoals.Tick = id => goalsPage.TickTodayAsync(id);
+            todayGoals.Log = id =>
+            {
+                mainViewModel.SelectedTab = MainWindowViewModel.GoalsTab;
+                goalsPage.LogToday(id);
+            };
+            todayGoals.OpenGoals = () => mainViewModel.SelectedTab = MainWindowViewModel.GoalsTab;
+        }
+        if (_goals.Store.IsReady)
+        {
+            mainViewModel.Settings.GoalsPage = new GoalsSettingsViewModel(_goals)
+            {
+                OpenAreas = () => _ = GoalAreasDialog.ShowAsync(VisibleMainWindow(), _goals),
+                OpenIntegrations = () => mainViewModel.OpenSettings(SettingsSection.Connections),
+            };
+        }
+
+        // Settings › Goals › "Run the tidy-up straight after": the tidy-up moves to the review's day and its own card stops showing.
+        if (_taskTidyUp is { } tidyUp)
+        {
+            tidyUp.FollowsReviewOn = () => _goals.Store.PageSettings is { ReviewSettings.TidyUpAfter: true } goalSettings ? goalSettings.ReviewDay : null;
+            _goals.Store.Changed += (_, _) => tidyUp.NotifyChanged();
+        }
+        guidance.Changed += (_, _) => Dispatcher.UIThread.Post(goalsPage.MarkChanged);
+        // "Ended · switches next time": opening Tasks again switches it back to planning; header clicks on its sections are forgotten.
+        mainViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.SelectedTab) && mainViewModel.SelectedTab == (int)MainTab.Tasks)
+            {
+                sessionLayout.TasksOpened();
+                mainViewModel.Tasks?.TasksOpened();
+            }
+            else if (args.PropertyName == nameof(MainWindowViewModel.SelectedTab))
+            {
+                // Round 2 R3: a Shelf shown during a session hides again once the user leaves Tasks.
+                mainViewModel.Tasks?.TasksLeft();
+            }
+        };
+        if (mainViewModel.Tasks is { } tasksPage)
+        {
+            // Today shows the same task sections; a row opened there opens the task editor popup on Today itself (Tasks redesign item 5);
+            // a task opened anywhere else (Ctrl+G on the Shelf, Back / Forward) shows the Tasks page.
+            sessionViewModel.TaskPage = tasksPage;
+            tasksPage.OpenRequested += (_, _) => mainViewModel.SelectedTab = (int)MainTab.Tasks;
+            // The Tasks page's Today strip (round 2 R3): Open Today shows the Today tab.
+            tasksPage.OpenTodayRequested += (_, _) => mainViewModel.SelectedTab = (int)MainTab.Today;
+            // The Tasks and Today headers' Options menus end with "Tasks settings" / "Today settings" (round 2, brief §3.3): Settings at
+            // that section, behind Settings' own session locks.
+            tasksPage.OpenSettings = mainViewModel.OpenSettings;
+            // Today's Options › Arrange cards… / Sidebar items and order…: Settings › Today scrolled to that part (round 2).
+            tasksPage.OpenSettingsArea = (section, area) =>
+            {
+                mainViewModel.OpenSettings(section);
+                mainViewModel.Settings.Select(section, area);
+            };
+            // Today's list follows Settings › Today (Show finished today).
+            tasksPage.UseTodayLayout(todayLayout);
+            // Rows say "untouched N wk" after the Tasks setting's weeks; the open task's sync line reads the title bar's sync light.
+            tasksPage.UntouchedWeeks = () => _taskSettings?.Current.UntouchedWeeks ?? AccountabiliBuddy.Core.Tasks.TaskUntouched.DefaultWeeks;
+            tasksPage.SyncLight = () => mainViewModel.SyncLight;
+            // The add box's title help reads the user's project markers and offers to learn new ones.
+            tasksPage.TaskSettings = _taskSettings;
+            // "Add new reminders to": a task's calendar switch when the Reminders & due date menu gives it its first reminder or due date.
+            tasksPage.ReminderSettings = _taskReminderSettings;
+            if (_taskActions is not null && _taskViews is not null && _taskTidyUp is not null && _taskReminders is not null)
+            {
+                tasksPage.UseTaskModel(taskStore, _taskActions, _taskViews, _taskTidyUp, _taskReminders);
+                // "Work on it now" with This session full: the same "This session is full" dialog (swap or Add anyway).
+                _taskReminders.SessionFull += (_, taskId) => Dispatcher.UIThread.Post(() => tasksPage.OfferSwapFor(taskId, _taskReminderRinger?.DialogOwner));
+            }
+
+            // The session layout (Compact, the Shelf hidden, faded Queued), the ended notice and Hold to reset (Tasks redesign 3.6).
+            tasksPage.UseSessionLayout(sessionLayout);
+
+            // Settings › Tasks: only while the task list is the source (its reminder settings, views and calendar export exist then).
+            if (_taskSettings is not null && _taskReminderSettings is not null)
+            {
+                // The Labels screen (Settings › Tasks › Labels) and Alerts › Task reminders' "ring on": the devices are the Devices & sync list's.
+                TaskSettingsViewModel? taskSettingsPage = null;
+                LabelsViewModel? labelsScreen = null;
+                AccountabiliBuddy.App.Services.Tasks.TaskLabelService? labelService = null;
+                IReadOnlyList<AccountabiliBuddy.App.Services.Tasks.TaskRingDevice> RingDevices() => TaskRingDeviceList.From(devices.Rows, syncIdentity.DeviceId);
+                if (taskStore.IsActive)
+                {
+                    labelService = new AccountabiliBuddy.App.Services.Tasks.TaskLabelService(taskStore, sessionTasks);
+                    labelsScreen = new LabelsViewModel(labelService, RingDevices)
+                    {
+                        Toasts = tasksPage.Toasts,
+                        Close = () => taskSettingsPage?.CloseLabels(),
+                    };
+                }
+
+                taskSettingsPage = new TaskSettingsViewModel(
+                    _taskSettings, _taskReminderSettings, _taskCalendarExport, _taskViews, _taskAccount, time, taskLayout)
+                {
+                    OpenSection = mainViewModel.OpenSettings,
+                    OpenSectionArea = (section, area) =>
+                    {
+                        mainViewModel.SelectedTab = MainWindowViewModel.SettingsTab;
+                        mainViewModel.Settings.Select(section, area);
+                    },
+                    OpenBrowser = OpenInBrowser,
+                    PomodoroFocusMinutes = () => (int)_configuration!.Current.PomodoroDefaults.FocusLength.TotalMinutes,
+                    StartSessionKeys = () => _quickSession?.Preferences.Hotkey ?? string.Empty,
+                    LooserWait = () => _configuration!.Current.Locks.LooseningDelay,
+                    LabelsScreen = labelsScreen,
+                    // "Start from another copy": a backup file from this PC, the account's copy or a fresh start (owner, 2026-11-11).
+                    ViewChooser = taskStore.IsActive && _taskAccount is not null ? new TaskViewChooserViewModel(_taskAccount, _taskViews, backups.Read, time) : null,
+                };
+                mainViewModel.Settings.TasksPage = taskSettingsPage;
+                if (labelsScreen is not null && labelService is not null && _taskReminders is not null && _taskAccount is not null)
+                {
+                    // Every "Manage labels" entry (the Shelf chips' +, the View menu's Labels ›, Settings › Tasks › Labels) opens the screen.
+                    void OpenLabelsScreen()
+                    {
+                        mainViewModel.OpenSettings(SettingsSection.Tasks);
+                        taskSettingsPage.OpenLabels();
+                    }
+
+                    tasksPage.Shelf.OpenLabels = OpenLabelsScreen;
+                    var reminderAlerts = new TaskReminderAlertsViewModel(_taskReminderSettings, _taskReminders, _taskAccount, labelService, RingDevices)
+                    {
+                        OpenLabels = OpenLabelsScreen,
+                        OpenDevices = () => mainViewModel.OpenSettings(SettingsSection.DevicesAndSync),
+                        Clock = time,
+                        LooserWait = () => _configuration!.Current.Locks.LooseningDelay,
+                    };
+                    mainViewModel.Settings.TaskReminderAlerts = reminderAlerts;
+                    _taskReminderAlerts = reminderAlerts;
+                    devices.RowsRefreshed += (_, _) =>
+                    {
+                        reminderAlerts.Load();
+                        labelsScreen.Refresh();
+                        // "Which devices should ring?" applies once a phone is in the list.
+                        _setupFeatures?.Refresh();
+                    };
+                }
+            }
+        }
         planViewModel.OpenDpAssistant = mainViewModel.OpenDpAssistantCommand;
-        planViewModel.WorkHoursGuardOn = () => _workHours?.Settings.On == true;
         planViewModel.ShowToday = () => mainViewModel.SelectedTab = MainWindowViewModel.TodayTab;
+        // The menu on a calendar event, wherever it shows, and the same changes asked from a phone (ADR 64).
+        var eventActions = new CalendarEventActions(effectivePlan, calendars, _later!);
+        var eventMenu = new CalendarEventMenu(effectivePlan, _configuration!, calendars, eventActions, time, message => presenter.ShowNotice("Calendar event", message));
+        planViewModel.EventMenu = eventMenu;
+        _dayBar.EventMenu = eventMenu;
+        timelineDay.EventMenu = eventMenu; // Today's timeline is this bar.
+        syncActions.EventActions = eventActions;
+        syncActions.CancelArmed = id => _armedEnds!.Cancel(id);
         exceptionsViewModel.PickEventCategory = planViewModel.OpenEventPicker;
         exceptionsViewModel.OpenConnections = () =>
         {
@@ -1318,7 +2365,7 @@ public partial class App : Application
         // Beeminder (ADR 43): every 30 minutes, and again when Today opens with an answer a few minutes old.
         mainViewModel.PropertyChanged += (_, args) =>
         {
-            if (args.PropertyName == nameof(MainWindowViewModel.SelectedTab) && mainViewModel.SelectedTab == (int)MainTab.Today)
+            if (args.PropertyName == nameof(MainWindowViewModel.SelectedTab) && mainViewModel.SelectedTab is (int)MainTab.Today or (int)MainTab.Goals)
             {
                 _beeminder!.RefreshIfStale();
             }
@@ -1403,6 +2450,7 @@ public partial class App : Application
         qrSync.LoadBlocking();
         qrSync.FocusedOn = _workHours!.FocusedOn;
         qrSync.NightFallback = _workHours.NightFallback;
+        qrSync.WorkEnded = _workHours.WorkEnded;
         // One end-of-day prompt at a time: the shutdown card goes first, the scan reminder follows once it is answered.
         qrSync.Deferred = () => _shutdown!.IsCardOpenOrDue();
         _qrSync = qrSync;
@@ -1432,7 +2480,12 @@ public partial class App : Application
         coldTurkeyKeys.LoadBlocking();
         coldTurkeyKeys.FocusedOn = _workHours!.FocusedOn;
         coldTurkeyKeys.NightFallback = _workHours.NightFallback;
+        coldTurkeyKeys.WorkEnded = _workHours.WorkEnded;
+        _workEnded!.Changed += (_, _) => coldTurkeyKeys.CheckSoon();
         _coldTurkeyKeys = coldTurkeyKeys;
+        _runningWaits!.AddSource(() => coldTurkeyKeys.NewKeyReadyAt is DateTimeOffset keyAt
+            ? [new RunningWait("spareKey", "New spare key", keyAt, coldTurkeyKeys.CancelNewKeyAsync)]
+            : []);
         coldTurkeyKeys.Notice += (_, notice) => presenter.ShowNotice(notice.Title, notice.Text);
         // A new key comes from a timer, a check or a session ending, never straight from a click: shown without taking focus.
         coldTurkeyKeys.SpareKeyNeeded += (_, _) => ShowColdTurkeyKey(ColdTurkeyKeyMode.SpareKey, quiet: true);
@@ -1454,8 +2507,121 @@ public partial class App : Application
                 }
             });
         quitGuard.LoadBlocking();
+        // ADR 71: restoring this PC's settings changes the quit guard and PC-off through their services, so an old backup can't
+        // loosen them at once (a looser part waits; leaving "All the time" needs the spare key).
+        // Round 2: Today's layout goes through its service, so the page redraws and the copy in memory isn't saved over it.
+        if (_todayLayout is { } restoredTodayLayout)
+        {
+            backups.DeviceRestorers[AccountabiliBuddy.App.Services.Today.TodayLayoutService.DocumentKey] = restoredTodayLayout.RestoreAsync;
+        }
+
+        backups.DeviceRestorers["quit.guard"] = async value =>
+        {
+            if (System.Text.Json.JsonSerializer.Deserialize<QuitGuardSettings>(value, AccountabiliBuddy.Core.Sync.SyncJson.Options) is not { } wanted)
+            {
+                return null;
+            }
+
+            return await quitGuard.ChangeAsync(wanted) switch
+            {
+                QuitGuardChange.Waiting => "The quit guard's looser parts take effect after the countdown.",
+                QuitGuardChange.NeedsSpareKey or QuitGuardChange.WrongKey => "The quit guard wasn't restored: leaving \"All the time\" needs your spare key. Change it in Settings.",
+                QuitGuardChange.NeedsSpareKeySetup => "The quit guard wasn't restored: \"All the time\" needs a spare key first. Set it up in Settings.",
+                QuitGuardChange.RefusedInFocus => "The quit guard wasn't restored during a focus session.",
+                _ => null,
+            };
+        };
+        // ADR 76: the Tasks settings go through their service too: more actions per session than now waits like any looser change
+        // (refused during a focus session), and a waiting change in the backup is never taken over.
+        foreach (GuidanceMode tasksMode in new[] { GuidanceMode.Guarding, GuidanceMode.Companion })
+        {
+            backups.DeviceRestorers[ModeSettings.KeyFor(AccountabiliBuddy.App.Services.Tasks.TaskSettingsService.DocumentKey, tasksMode)] = async value =>
+            {
+                if (_taskSettings is null
+                    || System.Text.Json.JsonSerializer.Deserialize<AccountabiliBuddy.App.Services.Tasks.TaskSettings>(value, AccountabiliBuddy.Core.Sync.SyncJson.Options) is not { } wanted)
+                {
+                    return null;
+                }
+
+                string? note = await _taskSettings.RestoreAsync(wanted, tasksMode);
+                // An older backup's default view: the account's now, restored like a newer backup's (it wins over the account's current choice).
+                if (wanted.DefaultViewId is Guid oldDefaultView && _taskAccount is not null)
+                {
+                    await _taskAccount.SetDefaultViewAsync(oldDefaultView);
+                }
+
+                return note;
+            };
+        }
+
+        // ADR 76, 78: the task reminder settings go through their service, so the ringer and the calendar export follow at once (a ring
+        // setting loosens nothing about a session); "During a focus session" follows its own rule (Remind quietly waits, refused in a
+        // session) and a waiting change in the backup is never taken over. An older backup's picked calendar is the account's now, taken
+        // over only where it has none.
+        backups.DeviceRestorers[AccountabiliBuddy.App.Services.Tasks.TaskReminderSettingsService.DocumentKey] = async value =>
+        {
+            if (_taskReminderSettings is null
+                || System.Text.Json.JsonSerializer.Deserialize<AccountabiliBuddy.App.Services.Tasks.TaskReminderSettings>(
+                    value, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) is not { } wanted)
+            {
+                return null;
+            }
+
+            if (wanted.PickedCalendarId is { } oldPicked && _taskAccount is not null)
+            {
+                await _taskAccount.AdoptLegacyAsync(null, oldPicked);
+                wanted = wanted with { PickedCalendarId = null };
+            }
+
+            await _taskReminderSettings.UpdateAsync(_ => wanted);
+            if (!await _taskReminderSettings.SetDuringSessionAsync(wanted.DuringSession))
+            {
+                return "Task reminders' \"During a focus session\" wasn't restored during a focus session.";
+            }
+
+            return _taskReminderSettings.Current.PendingDuringSession is not null && wanted.DuringSession != _taskReminderSettings.Current.DuringSession
+                ? "Task reminders' \"Remind quietly\" takes effect after the countdown."
+                : null;
+        };
+
+        // Round 2 R4: the goals page's settings go through their store (display preferences as they are) and Deep work's weekly target
+        // through its rules (a lower one, none or Track time only waits like a change made here). The sealed goal lists that the first
+        // goals build put in device backups are still taken in, through the store (opened with this PC's key, never written raw).
+        if (_goals is { } restoredGoals)
+        {
+            foreach (string goalsKey in AccountabiliBuddy.App.Services.Goals.GoalStore.SealedKeys)
+            {
+                backups.DeviceRestorers[goalsKey] = value => restoredGoals.Store.RestoreListAsync(goalsKey, value);
+            }
+
+            foreach (string goalsKey in new[] { AccountabiliBuddy.App.Services.Goals.GoalStore.UiKey, AccountabiliBuddy.App.Services.Goals.GoalStore.SettingsKey })
+            {
+                backups.DeviceRestorers[goalsKey] = value => restoredGoals.Store.RestoreDisplayAsync(goalsKey, value);
+            }
+
+            backups.DeviceRestorers[AccountabiliBuddy.App.Services.Goals.GoalStore.DeepWorkKey] = restoredGoals.RestoreDeepWorkAsync;
+        }
+
+        // ADR 76: the task store keeps these two in memory and saves them back, so a raw restore would be overwritten: it goes through the store.
+        foreach (string mapKey in new[] { AccountabiliBuddy.App.Services.Tasks.TaskStore.CategoryIdsKey, AccountabiliBuddy.App.Services.Tasks.TaskStore.ViewSearchesKey })
+        {
+            backups.DeviceRestorers[mapKey] = value => taskStore.RestoreDeviceMapAsync(mapKey, value);
+        }
+
+        backups.DeviceRestorers["session.pcOff"] = async value =>
+        {
+            if (System.Text.Json.JsonSerializer.Deserialize<PcOffSettings>(value, AccountabiliBuddy.Core.Sync.SyncJson.Options) is not { } wanted)
+            {
+                return null;
+            }
+
+            await pcOff.SetTellMeAsync(wanted.TellMe);
+            await pcOff.SetKeepOriginalEndAsync(wanted.KeepOriginalEnd);
+            return pcOff.KeepEndPendingAt is not null ? "Keeping the planned end when the PC goes off takes effect after the countdown." : null;
+        };
         quitGuard.FocusedOn = _workHours!.FocusedOn;
         quitGuard.NightFallback = _workHours.NightFallback;
+        quitGuard.WorkEnded = _workHours.WorkEnded;
         _quitGuard = quitGuard;
         setupViewModel.StartupLocked = () => quitGuard.Current.On;
         quitGuard.Changed += (_, _) => setupViewModel.RefreshStartupLock();
@@ -1463,11 +2629,33 @@ public partial class App : Application
         _configuration!.Changed += (_, _) => _quitGuardViewModel.Refresh();
         mainViewModel.QuitGuard = _quitGuardViewModel;
         mainViewModel.Settings.PcOffPage = new PcOffSettingsViewModel(_pcOff!, _sessions!);
+        var guidanceSwitch = new GuidanceSwitchFlow(
+            _guidance!, _sessions!, _armedEnds!, () => _configuration!.Current.Locks.LooseningDelay, () => _mainWindow);
+        _guidanceViewModel = new GuidanceModeViewModel(_guidance!, _sessions!) { SwitchToCompanion = guidanceSwitch.SwitchToCompanionAsync };
+        mainViewModel.Settings.GuidancePage = _guidanceViewModel;
+        // ADR 69: Settings shows the active mode's per-mode values, and hides AccountabiliBuddy-only rows in ProductaBuddy.
+        mainViewModel.Settings.IsCompanionNow = () => _guidance!.IsCompanion;
+        modeSettings.Reload += (_, _) => mainViewModel.Settings.ReloadForMode();
+        mainViewModel.Settings.ReloadForMode();
+        if (_modeSettings is not null)
+        {
+            _guidanceViewModel.Compare = new ModeCompareViewModel(_modeSettings, _guidance!);
+            _ = _guidanceViewModel.Compare.LoadAsync();
+        }
+        _guidanceViewModel.ArmedSwitchAt = () => _armedEnds?.Find(ArmedEndKind.Companion)?.ReadyAt;
+        _guidanceViewModel.CancelArmedSwitch = () =>
+        {
+            if (_armedEnds?.Find(ArmedEndKind.Companion) is ArmedEnd armed)
+            {
+                _armedEnds.Cancel(armed.Id);
+            }
+        };
         quitGuard.Start();
 
         // The migration assistant: features added since the last version that aren't set up yet.
         var setupFeatures = new AccountabiliBuddy.App.Services.Setup.SetupFeaturesService(
-            documents, () => AccountabiliBuddy.App.Services.Setup.SetupFeatures.All(coldTurkeyKeys, _coldTurkey!, syncSettings, _configuration, _startNudge!, dpAssistant, appTheme, sessionTasks, planHelperDismissals, overlaySettings, calendarOverlay, quitGuard, _shutdown!), BackupService.AppVersion);
+            documents, () => AccountabiliBuddy.App.Services.Setup.SetupFeatures.All(coldTurkeyKeys, _coldTurkey!, syncSettings, _configuration, _startNudge!, dpAssistant, appTheme, sessionTasks, planHelperDismissals, overlaySettings, calendarOverlay, quitGuard, _shutdown!, _guidance!,
+                taskStore, taskAccount, _taskCalendarExport, _taskReminderSettings, () => _taskReminderAlerts?.HasPhones == true, _goals, todayLayout, deviceRoles), BackupService.AppVersion);
         setupFeatures.LoadBlocking();
         _setupFeatures = setupFeatures;
         coldTurkeyKeys.Changed += (_, _) => setupFeatures.Refresh();
@@ -1475,14 +2663,61 @@ public partial class App : Application
         sessionTasks.Changed += (_, _) => setupFeatures.Refresh();
         syncSettings.Changed += (_, _) => setupFeatures.Refresh();
         quitGuard.Changed += (_, _) => setupFeatures.Refresh();
+        _guidance!.Changed += (_, _) => setupFeatures.Refresh();
         _coldTurkey!.Changed += (_, _) => setupFeatures.Refresh();
+        // SR1-P1: the roles entry follows the roles (a pick, a received list, a device joining or leaving).
+        deviceRoles!.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        deviceRoles.HeldChanged += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        receivedDevices.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        // TD1: the Today entry is set up once the one-time steps card is dealt with.
+        todayLayout.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        // Round 2 R5: the Goals entry is set up once the weekly review's day is chosen (Settings › Goals or the assistant).
+        if (_goals is { } featureGoals)
+        {
+            featureGoals.Store.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        }
+
+        // The Tasks redesign's features (Phase 8): a choice made on another device sets them up here too.
+        taskAccount.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        if (_taskCalendarExport is not null)
+        {
+            _taskCalendarExport.StatusChanged += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        }
+
+        if (_taskReminderSettings is not null)
+        {
+            _taskReminderSettings.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
+        }
+
         // The store raises this on any thread, inside a lock: only post.
         calendarOverlay.Changed += (_, _) => Dispatcher.UIThread.Post(setupFeatures.Refresh);
         sessionViewModel.WhatsNew = new WhatsNewCardViewModel(setupFeatures, ShowWhatsNew);
+        // ADR 94: the MIG1 "Sort them now" card for earlier-version tasks is gone (the setup assistant's "notes to sort" page explains To sort).
         sessionViewModel.NextUp = new NextUpViewModel(_configuration, time, sessionViewModel.Day, sessionTasks) { GuardedPlan = guardedPlan };
         sessionViewModel.CalendarToday = new CalendarTodayViewModel(_configuration, effectivePlan, calendars, time, sessionViewModel.Day);
         sessionViewModel.SeenWhilePlanning = new SeenWhilePlanningViewModel(_planFirst!, displayNames.NameFor);
-        sessionViewModel.MoreToday = new MoreTodayViewModel(sessionViewModel);
+        sessionViewModel.MoreToday = new MoreTodayViewModel(sessionViewModel, todayLayout);
+        // TD1: which of the session card and This session are drawn, and the one-time "Steps now live in Goals" card (never auto-creates).
+        sessionViewModel.MainColumn = new TodayMainColumnViewModel(sessionViewModel, () => sessionViewModel.IsSessionActive, todayLayout);
+        if (_goals is { } stepsGoals)
+        {
+            sessionViewModel.StepsMoved = _stepsMovedCard = new StepsMovedCardViewModel(todayLayout, dailySteps, stepsGoals);
+        }
+
+        // Round 2: the Today sidebar (Next up, Today's goals, Come back to, chips) over This session's list, and Settings › Today.
+        // Created once the cards it shows exist (Next up and the calendar lines are made just above).
+        sessionViewModel.Sidebar = new TodaySidebarViewModel(
+            sessionViewModel, todayLayout,
+            new AccountabiliBuddy.App.Services.Today.TodaySidebarState(todayLayout.Current.SidebarInSession, todayLayout.Current.SidebarOutside))
+        {
+            OpenSettings = () =>
+            {
+                mainViewModel.OpenSettings(SettingsSection.Today);
+                mainViewModel.Settings.Select(SettingsSection.Today, PageOptionsMenus.TodaySidebarArea);
+            },
+            OpenPlan = () => mainViewModel.SelectedTab = MainWindowViewModel.PlanTab,
+        };
+        mainViewModel.Settings.TodayPage = new TodaySettingsViewModel(todayLayout) { OpenSection = mainViewModel.OpenSettings };
         mainViewModel.Settings.Updates.OpenWhatsNew = ShowWhatsNew;
         mainViewModel.Settings.Updates.ShowEmergencyRelease = () => ShowColdTurkeyKey(ColdTurkeyKeyMode.Emergency);
         mainViewModel.Settings.Updates.ShowNewSpareKey = () => ShowColdTurkeyKey(ColdTurkeyKeyMode.NewKey);
@@ -1528,8 +2763,9 @@ public partial class App : Application
             {
                 Today = () => DateOnly.FromDateTime(time.GetLocalNow().DateTime),
                 GoalLowerWaits = goalLowerWaits,
+                SetDailyGoal = minutes => SetDailyGoalAsync(goal, minutes),
                 WorkHoursGuardOn = () => _workHours?.Settings.On == true,
-                HasLinkedPhone = () => receivedDevices.Active.Any(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone),
+                HasLinkedPhone = () => ThePhones().Any(device => device.File.Device.Kind == AccountabiliBuddy.Core.Sync.SyncDeviceCard.KindPhone),
                 RefreshProgress = () => _deepWork?.CheckNow(),
             };
             dpAssistantWindow = new DpAssistantWindow { DataContext = viewModel };
@@ -1553,6 +2789,20 @@ public partial class App : Application
         devices.Relay = _syncRelay;
         devices.RelayHost = new RelayHostViewModel(_relayHost!, syncSettings, new WindowsNetworkTrust());
         devices.OpenBrowser = OpenInBrowser;
+        // Troubleshoot sync (SYNC1b): the board, the unreadable files, re-read and re-send, the conflicts list, the report. Display and maintenance
+        // only (nothing locked in a session except answering the day plan question).
+        var troubleshootService = new AccountabiliBuddy.App.Services.Sync.SyncTroubleshootService(
+            syncCoordinator, syncIdentity, syncSettings, receivedDevices, _syncFolder!, _syncDrive!, _syncRelay!, time);
+        devices.Troubleshoot = new SyncTroubleshootViewModel(
+            troubleshootService, syncCoordinator, receivedDevices, _sessions, time,
+            new AccountabiliBuddy.App.Services.Sync.TaskConflictSource(
+                taskStore, () => _taskActions, deviceId => receivedDevices.Active.FirstOrDefault(device => device.File.Device.DeviceId == deviceId) is { } known
+                    ? (receivedDevices.LabelOf(known.File.Device), ConflictKindOf(known.File.Device))
+                    : null, selfId, time))
+        {
+            Receipts = new SyncReceiptsViewModel(syncReceipts),
+            AnswerClash = request => ShowDayPlanClashDialog(syncCoordinator, request, time),
+        };
         devices.SyncNow = async () =>
         {
             // Writes, then reads the other devices' files through the same accept path as a normal read; says which writes failed.
@@ -1656,10 +2906,15 @@ public partial class App : Application
             WriteSessionHeartbeat();
         };
         _sessions.StateChanged += (_, _) => _ = pcOff.ApplyPendingIfDueAsync();
+        // ADR 68: a switch to ProductaBuddy applies once its wait is over and no session runs.
+        _sessions.Ticked += (_, _) => _ = _guidance!.TickAsync();
+        _sessions.StateChanged += (_, _) => _ = _guidance!.TickAsync();
         _sessions.SessionGapHandled += (_, report) => ShowSessionGap(report, presenter);
 
         _recorder.Start();
         _sessions.Start(savedSession);
+        // After the saved session is back, so an armed end of it is kept rather than dropped as gone.
+        _armedEnds.LoadBlocking();
         // Until now the saved session wasn't put back, so the calendar overlay treated a session as running (nothing loosens).
         effectivePlan.MarkSessionStateKnown();
         // An erase the last run could not finish (a focus session was running) is done now, after a crashed session is resumed so
@@ -1673,6 +2928,10 @@ public partial class App : Application
         _browserSource.Start();
         _calendarSync.Start();
         _clockAnchors.Start();
+        // ADR 70: network time anchors the trusted clock (start, every 6 hours, on waking).
+        _networkTime = new NetworkTimeService(time, _calendarNetwork!);
+        _networkTime.Start();
+        _autoBackup?.Start(_appUpdated);
         _sessionCues.Start();
         // What the overlay and its Ctrl+Alt panel ask the app: the same commands and gates as the Today page.
         _sessions!.SessionCompleted += (_, finished) =>
@@ -1698,14 +2957,18 @@ public partial class App : Application
         overlayActions.ExtendFocus = () => _sessions!.ExtendFocus(TimeSpan.FromMinutes(10));
         overlayActions.ParkThought = () => _capture!.Show();
         overlayActions.ShowStart = () => _quickSession!.Show();
-        overlayActions.StartDefault = () => _quickSession!.StartWithDefaultAsync();
-        overlayActions.CanStartLunch = () => _lunch is { CanStart: true };
+        // ADR 85, R1: while another device's session is live nothing starts; the quick-session popup opens and says where it runs.
+        overlayActions.StartDefault = () => _quickSession!.StartFromOverlayAsync();
+        overlayActions.CanStartLunch = () => _lunch is { CanStart: true } or { CanStartTheRest: true };
         overlayActions.StartLunch = () => _lunch!.StartAsync();
         overlayActions.IsWorkDone = () => _deepWork is { Progress.Met: true };
         overlayActions.ComebackTitles = () => _comebacks?.Open.OrderByDescending(item => item.CreatedAt).Select(item => item.Text).Take(4).ToList() ?? [];
         overlayActions.NextUp = () => sessionViewModel.NextUp?.Rows.Take(3).Select(row => (row.TimeText, row.Title)).ToList() ?? [];
         overlayActions.OpenTrayOverflow = _taskbarGeometry!.InvokeTrayOverflow;
         overlayActions.OpenCalendarFlyout = _taskbarGeometry.InvokeClock;
+        overlayActions.LunchRunning = () => _lunch is { IsOnLunch: true };
+        overlayActions.LunchLine = () => sessionViewModel.Lunch?.ChipText ?? string.Empty;
+        overlayActions.LunchPrompt = () => sessionViewModel.Lunch?.OverlayPrompt;
         overlayActions.NextMeeting = () =>
         {
             DateTime local = TimeZoneInfo.ConvertTime(_sessions!.Now, _sessions.TimeProvider.LocalTimeZone).DateTime;
@@ -1722,6 +2985,15 @@ public partial class App : Application
             presenter.ShowReminder(reminder.Title, reminder.Message, new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#6366F1")));
         // ADR 38: a reminder that rings opens the alarm window; this PC's sync id says which reminders are its own.
         _ = new BedtimeAlarmRinger(_bedtimeReminder, _sessionCues, () => _sessionOverlay.Glow());
+        // ADR 68: when ProductaBuddy takes effect, bedtime reminders ringing or shown here stop (wake-up alarms and timers don't).
+        modeSettings.Reload += (_, _) =>
+        {
+            if (_guidance!.IsCompanion)
+            {
+                _bedtimeReminder.StopAllForCompanion();
+                presenter.CloseReminders();
+            }
+        };
         _bedtimeReminder.Start();
         _coldTurkey.ExpectedBlocksOff += (_, names) => presenter.ShowNotice("Cold Turkey block off", ColdTurkeyService.Describe(names));
         _coldTurkey.Start();
@@ -1910,7 +3182,7 @@ public partial class App : Application
     {
         var window = new Window
         {
-            Title = "AccountabiliBuddy",
+            Title = AppBrand.Name,
             Width = 560,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -1974,7 +3246,8 @@ public partial class App : Application
         var quickItem = new NativeMenuItem($"Quick session…  ({_quickSession!.Preferences.Hotkey})");
         quickItem.Click += (_, _) => _quickSession.Show();
 
-        var openItem = new NativeMenuItem("Open AccountabiliBuddy");
+        var openItem = new NativeMenuItem($"Open {AppBrand.Name}");
+        AppBrand.Changed += (_, _) => openItem.Header = $"Open {AppBrand.Name}";
         openItem.Click += (_, _) => ShowMainWindow();
 
         // Allowed during focus (Settings isn't): only redraws what would show anyway.
@@ -2013,7 +3286,7 @@ public partial class App : Application
         _trayIcon = new TrayIcon
         {
             Icon = new WindowIcon(AssetLoader.Open(IconUri)),
-            ToolTipText = "AccountabiliBuddy",
+            ToolTipText = AppBrand.Name,
             Menu = menu,
         };
         _trayIcon.Clicked += (_, _) => ShowMainWindow();
@@ -2060,6 +3333,38 @@ public partial class App : Application
         ShowReadyCard(monitors); // Pick comes first: an already-open "Ready?" card closes until it is answered.
         ShowLunchRunIntoCard(monitors); // And the run-into-lunch card.
         _frontCards.Show(window);
+    }
+
+    /// <summary>
+    /// Hides the front cards while the computer sleeps and, on waking, lets each service re-check against the current time and
+    /// plan before the cards still due are shown again: a card for a state that ended during the sleep is never seen.
+    /// </summary>
+    private void WatchPowerTransitions(IMonitorLocator monitors)
+    {
+        _power = new PowerTransitions(_sessions!);
+        _power.Suspending += (_, _) =>
+        {
+            _frontCards.Suspend();
+            _presenter?.CloseReminders(); // 20 s reminder toasts would be stale on waking.
+        };
+        _power.Resumed += (_, _) =>
+        {
+            _taskReminders?.Refresh(); // reminders that came due while asleep ring now
+            _ = _networkTime?.CheckAsync();
+            // The cards stay hidden and registered while the services re-check: one that closes its card removes it, one that
+            // opens a card only registers it. A full tick handles the session's sleep gap first, then every service checks again.
+            int suspendCount = _frontCards.SuspendCount;
+            try
+            {
+                _sessions!.TickNow();
+            }
+            finally
+            {
+                // Closes that the services posted (Pick's Dismiss, say) run before this: only then is what is left shown. If the
+                // computer goes to sleep again before it runs, it is stale and does nothing.
+                Dispatcher.UIThread.Post(() => _frontCards.Resume(monitors, suspendCount), DispatcherPriority.Background);
+            }
+        };
     }
 
     /// <summary>Shows or closes the Pre-Work window (ADR 31) as the service opens or closes it.</summary>
@@ -2353,8 +3658,13 @@ public partial class App : Application
 
         // Written only when the text changed: with no session it never does, and Windows is not asked to redraw a tooltip every second.
         string tip = state.IsActive
-            ? $"AccountabiliBuddy · {SessionStatusFormatter.Title(state, profileName)} · {SessionStatusFormatter.Detail(state, _sessions.Now)}"
-            : "AccountabiliBuddy · no session running";
+            ? $"{AppBrand.Name} · {SessionStatusFormatter.Title(state, profileName)} · {SessionStatusFormatter.Detail(state, _sessions.Now)}"
+            : $"{AppBrand.Name} · no session running";
+        if (_runningWaits?.Line() is string waitLine)
+        {
+            tip = $"{tip} · {waitLine}";
+        }
+
         if (_trayIcon.ToolTipText != tip)
         {
             _trayIcon.ToolTipText = tip;
@@ -2381,7 +3691,8 @@ public partial class App : Application
     /// <summary>Shows the "allow in private windows" reminder unless it is already open; closing it snoozes it.</summary>
     private void ShowPrivateWindowsNag(PrivateWindowAccessMonitor monitor, IBrowserSetup browserSetup)
     {
-        if (_privateWindowsNag is not null)
+        // ADR 68: ProductaBuddy watches no windows, private ones included.
+        if (_privateWindowsNag is not null || _guidance?.IsCompanion == true)
         {
             return;
         }
@@ -2511,6 +3822,66 @@ public partial class App : Application
         ShowOwnedDialog(_unlinkedDialog);
     }
 
+    // The account takes over this PC's own default view and picked calendar once (only where it has none yet); then they are cleared
+    // here. The take-over is in memory when the first await comes, so the export never runs without it. Logs what kind, never a value.
+    private static async Task AdoptLegacyTaskSettingsAsync(
+        AccountabiliBuddy.App.Services.Tasks.TaskAccountSettingsService account,
+        AccountabiliBuddy.App.Services.Tasks.TaskSettingsService settings,
+        AccountabiliBuddy.App.Services.Tasks.TaskReminderSettingsService reminders)
+    {
+        Guid? defaultView = settings.LegacyDefaultViewBlocking();
+        string? picked = reminders.Current.PickedCalendarId;
+        if (defaultView is null && picked is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await account.AdoptLegacyAsync(defaultView, picked);
+            if (defaultView is Guid adopted)
+            {
+                await settings.ClearLegacyDefaultViewAsync(adopted);
+            }
+
+            if (picked is not null)
+            {
+                await reminders.ClearLegacyPickedCalendarAsync();
+            }
+
+            System.Diagnostics.Trace.TraceInformation(
+                "Tasks settings now the account's: default view " + (defaultView is null ? "none" : "taken over") + ", picked calendar " + (picked is null ? "none" : "taken over"));
+        }
+        catch (Exception ex)
+        {
+            // Kind only. The old values stay, so the next start tries again.
+            System.Diagnostics.Trace.TraceError("Taking over the Tasks settings failed: " + ex.GetType().Name);
+        }
+    }
+
+    // The built-in views exist and the default one is open; the old filter screen's saved filters follow as views from then on.
+    private async Task StartTaskViewsAsync()
+    {
+        if (_taskViews is null || _filterPresets is null)
+        {
+            return;
+        }
+
+        await _taskViews.StartAsync();
+        _taskViews.FollowPresets(_filterPresets);
+    }
+
+    // ADR 76: the user chose to rebuild an unreadable task list: set it aside (after a database copy), then start again so the
+    // migration runs; during a focus session the app isn't restarted, the rebuild happens at the next start.
+    private async Task RebuildTaskListsAsync(LocalDatabase database, SqliteJsonDocumentStore documents, TimeProvider time, string dataDirectory)
+    {
+        await AccountabiliBuddy.App.Services.Tasks.TaskModelMigration.SetAsideForRebuildAsync(database, documents, time, dataDirectory);
+        if (_sessions?.State.IsActive == true || !TryRestartApp())
+        {
+            _presenter?.ShowNotice("Task lists rebuild at the next start", "They come back when the app starts again.");
+        }
+    }
+
     /// <summary>Starts a new copy (which waits for this one to exit) and quits, e.g. to load restored settings.</summary>
     private void RestartApp()
     {
@@ -2605,10 +3976,37 @@ public partial class App : Application
         }
     }
 
-    // "Start shutdown" from the tray or the reminder: the routine opens on Today. During a session it doesn't open; it says so.
-    private void StartShutdownFromUi()
+    // The sync file's name for an armed end's kind (ADR 66).
+    private static string SyncKindOf(ArmedEndKind kind) => kind switch
     {
-        if (_shutdown is null)
+        ArmedEndKind.EndSession => AccountabiliBuddy.Core.Sync.SyncArmedEnd.KindEndSession,
+        ArmedEndKind.EndWorkEarly => AccountabiliBuddy.Core.Sync.SyncArmedEnd.KindEndWorkEarly,
+        ArmedEndKind.StopForToday => AccountabiliBuddy.Core.Sync.SyncArmedEnd.KindStopForToday,
+        ArmedEndKind.Companion => AccountabiliBuddy.Core.Sync.SyncArmedEnd.KindCompanion,
+        _ => AccountabiliBuddy.Core.Sync.SyncArmedEnd.KindPreWorkDayOff,
+    };
+
+    private void StartShutdownFromUi() => _ = StartShutdownFromUiAsync();
+
+    // "Start shutdown" from Today, the tray or the reminder: the routine opens on Today. During a session it doesn't open; it says so.
+    // During a work part (ADR 65) it first asks to end work early, with the end-early wait and reason; cancelling changes nothing and
+    // opens nothing. Outside a work part, or with a card already open, it opens as before.
+    private async Task StartShutdownFromUiAsync()
+    {
+        if (_shutdown is null || _sessions is null)
+        {
+            return;
+        }
+
+        // Already confirmed and counting down (ADR 66): Today and the tile show it, with Cancel.
+        if (_armedEnds?.Find(ArmedEndKind.EndWorkEarly) is not null)
+        {
+            ShowMainWindow();
+            return;
+        }
+
+        if (!_sessions.State.IsActive && _shutdown.Current is null && _workEnded?.Propose() is WorkEndProposal proposal
+            && !await ConfirmEndWorkEarlyAsync(proposal))
         {
             return;
         }
@@ -2625,6 +4023,63 @@ public partial class App : Application
         }
 
         ShowMainWindow();
+    }
+
+    // "End work early?": the wait and reason of ending a session early (the same Bypass settings), and "Also end later work today" when
+    // more work comes later the same day. True once work was ended (or no work part runs any more); false when cancelled.
+    private async Task<bool> ConfirmEndWorkEarlyAsync(WorkEndProposal proposal)
+    {
+        if (_endWorkDialog is not null)
+        {
+            _endWorkDialog.Activate();
+            return false;
+        }
+
+        using var viewModel = new EndWorkEarlyDialogViewModel(proposal, _configuration!.Current.Bypass, _sessions!.TimeProvider);
+        var dialog = new EndWorkEarlyDialog { DataContext = viewModel };
+        _endWorkDialog = dialog;
+        bool confirmed;
+        try
+        {
+            confirmed = _mainWindow is { IsVisible: true } owner
+                ? await dialog.ShowDialog<bool>(owner)
+                : await ShowWithoutOwnerAsync(dialog);
+        }
+        finally
+        {
+            _endWorkDialog = null;
+        }
+
+        // Never during a session: one started while the dialog was up keeps the work block as it is.
+        if (!confirmed || _sessions.State.IsActive)
+        {
+            return false;
+        }
+
+        // Confirmed during the wait (ADR 66): work ends by itself when the wait is over, then the routine opens; nothing opens now.
+        if (viewModel.Armed && _armedEnds!.Arm(
+                ArmedEndKind.EndWorkEarly, viewModel.RequestedAt, viewModel.Wait, viewModel.Reason,
+                workEnd: new ArmedWorkEnd(proposal.PlanDate, proposal.Current, proposal.Later, viewModel.AlsoEndLater)) is not null)
+        {
+            return false;
+        }
+
+        // The block the dialog showed is the one ended; if it is over by now, nothing is ended.
+        if (!await _workEnded!.EndAsync(proposal, viewModel.AlsoEndLater, viewModel.Reason))
+        {
+            _presenter?.ShowNotice("Nothing ended", "That work block was already over, so nothing was ended.");
+        }
+
+        return true;
+    }
+
+    private static Task<bool> ShowWithoutOwnerAsync(EndWorkEarlyDialog dialog)
+    {
+        var completion = new TaskCompletionSource<bool>();
+        dialog.Closed += (_, _) => completion.TrySetResult(dialog.Confirmed);
+        dialog.Show();
+        dialog.Activate();
+        return completion.Task;
     }
 
     private void ShowMainWindow()
@@ -2648,7 +4103,7 @@ public partial class App : Application
 
         _mainWindow.Activate();
 
-        if (_mainWindow.DataContext is MainWindowViewModel { SelectedTab: (int)MainTab.Today })
+        if (_mainWindow.DataContext is MainWindowViewModel { SelectedTab: (int)MainTab.Today or (int)MainTab.Goals })
         {
             _beeminder?.RefreshIfStale();
         }
@@ -2701,6 +4156,130 @@ public partial class App : Application
             .FirstOrDefault(planned => planned.Part.Id == slot.PartId && DateOnly.FromDateTime(planned.Window.Start) == slot.Date);
         return part?.Window.Start ?? slot.StartsAt;
     }
+
+    // Q375: the older daily-goal screens set the goal through GoalsService's one rule and get back what to tell the user (null: applied).
+    private async Task<string?> SetDailyGoalAsync(GoalService daily, int minutes)
+    {
+        if (_goals is not { } goals)
+        {
+            // Only before the goals service exists (never once the window is up): the stricter half of the rule, raising only.
+            if (minutes > daily.Current.DailyMinutes)
+            {
+                await daily.SetAsync(minutes);
+                return null;
+            }
+
+            return minutes == daily.Current.DailyMinutes ? null : "Lowering the goal isn't possible right now. Raising it is fine.";
+        }
+
+        return goals.DailyGoalNote(await goals.SetDailyGoalAsync(minutes));
+    }
+
+    // New goal (goalId null) or Edit goal at a section, over the main window (round 2 R5.4), or over the weekly review (`owner`) with the
+    // review's suggested numbers pre-filled (`suggested`). Labels, day plan categories and Beeminder's cached goals are read as it opens;
+    // nothing is fetched.
+    private async Task ShowGoalEditorAsync(
+        AccountabiliBuddy.App.Services.Goals.GoalSourceDataService data, Guid? goalId, GoalEditSection section, bool focusActive,
+        SessionTasksService sessionTasks, GuidanceModeService guidance, AccountabiliBuddy.Core.Goals.GoalReviewAdjustment? suggested = null,
+        Visual? owner = null)
+    {
+        if (_goals is not { } goals || !goals.Store.IsReady)
+        {
+            return;
+        }
+
+        AccountabiliBuddy.Core.Goals.Goal? goal = goalId is Guid id ? goals.Lists.Goals.FirstOrDefault(item => item.Id == id && item.IsLive) : null;
+        if (goalId is not null && goal is null)
+        {
+            return;
+        }
+
+        var labels = sessionTasks.Categories
+            .Select(category => new GoalChoice(AccountabiliBuddy.Core.Domain.TaskLabel.IdFor(category.Name).ToString(), category.Name,
+                Brush: GoalIcons.Brush(category.Color)))
+            .ToList();
+        var categories = _configuration!.Current.DayPlan.Categories
+            .Select(category => new GoalChoice(category.Id.ToString(), category.Name, Brush: GoalIcons.Brush(category.Color)))
+            .ToList();
+        var beeminder = (_beeminder?.Goals ?? [])
+            .Select(item => new GoalChoice(item.Key, item.Title, Note: $"{(item.Needed.Length > 0 ? item.Needed + " · " : string.Empty)}{item.SafeDays} safe days"))
+            .ToList();
+        string? beeminderRead = _beeminderDatapoints is { LastReadAt: DateTimeOffset readAt }
+            ? $"Read {TimeZoneInfo.ConvertTime(readAt, data.Zone).ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture)}"
+            : null;
+        string? beeminderProblem = _beeminderDatapoints is { Failed: true } ? "Couldn't reach Beeminder · keeps the last values" : null;
+        var scopedStore = sessionTasks.ScopeSource;
+        Func<Guid, string?> hiddenLabelNote = labelId => scopedStore?.Lists.Labels.Select(item => item.Label)
+            .FirstOrDefault(label => label.Id == labelId && label.IsLive && !scopedStore.LabelShown(label)) is { } hidden
+            ? "Uses a label from " + (scopedStore.OtherDevicesText(hidden.OnlyOn) ?? "another device")
+            : null;
+        Func<string, string?> hiddenTagNote = tag => scopedStore is { } tagStore && !tagStore.TagShown(tag)
+            ? "Uses a label from " + (tagStore.OtherDevicesText(AccountabiliBuddy.Core.Tasks.TaskScopes.ScopeOf(tag, tagStore.Lists.TagScopes)?.OnlyOn) ?? "another device")
+            : null;
+        // ST2: what this PC saw in its own history in the last 30 days (the screen-time pick list; read here, held while the dialog is open, never stored).
+        // Read lazily, when a screen-time row opens (a dialog for another goal never queries the history).
+        AccountabiliBuddy.App.Services.Goals.GoalScreenTimeSeen? seen = null;
+        Func<AccountabiliBuddy.App.Services.Goals.GoalScreenTimeSeen> readSeen = () =>
+            seen ??= data.ScreenTime?.ReadSeen() ?? AccountabiliBuddy.App.Services.Goals.GoalScreenTimeSeen.Empty;
+        (Guid selfDeviceId, string selfDeviceName) = _goalSelfDevice();
+        // ST4: the screen-time entries already in the goals (they travel sealed already; nothing new is read or sent).
+        IReadOnlyList<AccountabiliBuddy.Core.Goals.GoalAppMatch> fromGoals = AccountabiliBuddy.App.Services.Goals.GoalScreenTimeSuggestions.EntriesOf(goals.Lists.LiveGoals);
+        // Tasks redesign 10.32 (ADR 93): the grouped label picker, keyed like the plain list (a label's name-based id).
+        var pickerSource = sessionTasks.LabelPickerSource();
+        var lookups = new GoalEditorLookups(labels, categories, _beeminder?.HasToken == true, beeminder, guidance.IsCompanion, beeminderRead, beeminderProblem, hiddenLabelNote, hiddenTagNote,
+            GroupHasPhone: _groupHasPhone(), InSyncGroup: _inSyncGroup(), ReadSeen: readSeen, SelfDeviceId: selfDeviceId, SelfDeviceName: selfDeviceName,
+            OtherDevices: _goalOtherDevices(), GoalsSyncOn: _goalsSyncOn(), MainPhoneName: _goalMainPhoneName(), FromGoals: fromGoals, HasAndroidDevice: _goalHasAndroidDevice(),
+            PickerLabels: pickerSource?.Labels.Select(label => label with { Id = AccountabiliBuddy.Core.Domain.TaskLabel.IdFor(label.Name) }).ToList(),
+            PickerGroups: pickerSource?.Groups);
+        var editor = new GoalEditorViewModel(goals, data, lookups, goal, section, data.Today, data.Zone, focusActive);
+        if (suggested is not null)
+        {
+            editor.Target.ApplySuggestion(suggested);
+        }
+
+        Guid? created = await GoalEditorDialog.ShowAsync(owner ?? VisibleMainWindow(), editor, goals);
+        if (created is Guid made && GoalsPageOfWindow() is { } page)
+        {
+            page.Select(made);
+        }
+    }
+
+    // The weekly goals review (round 2 R5.4) over the main window; never during a session (it closes if one starts, keeping its answers).
+    // "Adjust the target" opens Edit goal › Target over it with the suggested numbers. With Settings › Goals' "Run the tidy-up straight
+    // after" on, the tidy-up follows the last answer; with every goal already answered, Start goes straight to that tidy-up.
+    private async Task ShowGoalReviewAsync(
+        AccountabiliBuddy.App.Services.Goals.GoalReviewService review, AccountabiliBuddy.App.Services.Goals.GoalSourceDataService data,
+        SessionTasksService sessionTasks, GuidanceModeService guidance, AccountabiliBuddy.App.Services.Tasks.TaskStore taskStore, TimeProvider time)
+    {
+        if (review.SessionRunning || !review.Goals.Store.IsReady)
+        {
+            return;
+        }
+
+        DateOnly week = review.WeekOf(review.DueAt(review.Now));
+        bool thenTidyUp;
+        if (!AccountabiliBuddy.App.Services.Goals.GoalReviewService.IsComplete(review.RecordFor(week), review.GoalsToReview(data.Today)))
+        {
+            var viewModel = new GoalReviewViewModel(review);
+            var dialog = new GoalReviewDialog(viewModel);
+            viewModel.AdjustTarget = (goalId, suggested) => ShowGoalEditorAsync(data, goalId, GoalEditSection.Target, false, sessionTasks, guidance, suggested, dialog);
+            await dialog.ShowOverAsync(VisibleMainWindow());
+            thenTidyUp = viewModel.ThenTidyUp;
+        }
+        else
+        {
+            thenTidyUp = review.TidyUpDue;
+        }
+
+        if (thenTidyUp && !review.SessionRunning && _taskTidyUp is { } tidyUp && tidyUp.Start() is not null)
+        {
+            await TidyUpDialog.ShowAsync(VisibleMainWindow(), new TidyUpViewModel(tidyUp, taskStore, time));
+        }
+
+        review.NotifyChanged();
+    }
+
+    private GoalsViewModel? GoalsPageOfWindow() => (_mainWindow?.DataContext as MainWindowViewModel)?.Goals;
 
     private static bool OpenInBrowser(Uri uri)
     {
@@ -2778,7 +4357,7 @@ public partial class App : Application
 
         if (saved.BootId is not null && saved.BootId == new RegistryBootIdProvider().GetBootId())
         {
-            return " (AccountabiliBuddy was closed)";
+            return $" ({AppBrand.Name} was closed)";
         }
 
         Core.Domain.ShutdownCause cause = new AccountabiliBuddy.Platform.Windows.Power.EventLogShutdownCauseReader().Read(saved.LastAliveAt - TimeSpan.FromMinutes(1));
@@ -2861,6 +4440,13 @@ public partial class App : Application
             return;
         }
 
+        // A task ticked a moment ago is still in its strike-and-fold: store it now (before the session ends, so a session that ends at
+        // once archives its checklist with that tick in it), so the tick isn't lost.
+        if (_mainWindow?.DataContext is MainWindowViewModel { Tasks: { } tasksPage })
+        {
+            await tasksPage.FlushPendingFinishesAsync();
+        }
+
         // Quitting ends the running session, so it is not resumed at the next launch.
         // During focus that is the same as ending it early (friction); in a break it just ends.
         if (_sessions is { State.IsActive: true } && !await _endFlow!.TryEndSessionAsync(VisibleMainWindow()))
@@ -2896,6 +4482,11 @@ public partial class App : Application
         _sessionReview?.Dispose();
         _workHours?.Dispose();
         _capture?.Dispose();
+        _power?.Dispose();
+        _taskReminders?.Dispose();
+        _taskReminderRinger?.Dispose();
+        _goalReview?.Dispose();
+        _taskCalendarExport?.Dispose();
         _workGate?.Dispose();
         _hyperfocus?.Dispose();
         _deepWork?.Dispose();
@@ -2912,6 +4503,7 @@ public partial class App : Application
         _overlayHideHotkey?.Dispose();
         _panelKeys?.Dispose();
         _ctrlAltWatcher?.Dispose();
+        _cursorWatcher?.Dispose();
         _batteryReader?.Dispose();
         _taskbarGeometry?.Dispose();
         _noise?.Dispose();
@@ -2928,7 +4520,10 @@ public partial class App : Application
         _relayHost?.Dispose();
         _qrSync?.Dispose();
         _clockAnchors?.Dispose();
+        _networkTime?.Dispose();
+        _autoBackup?.Dispose();
         _unlocks?.Dispose();
+        _armedEnds?.Dispose();
         _calendarSync?.Dispose();
         _beeminder?.Dispose();
         _calendarNetwork?.Dispose();

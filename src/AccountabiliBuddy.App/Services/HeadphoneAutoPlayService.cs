@@ -40,16 +40,26 @@ public sealed class HeadphoneAutoPlayService : IDisposable
     /// <summary>The night before a date from the sleep settings. Set by the app.</summary>
     public Func<DateOnly, SleepTimes?>? NightFallback { get; set; }
 
+    /// <summary>Work ended early (ADR 65), never a plan window for auto-play. Set by the app.</summary>
+    public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
+
     /// <summary>The plan's categories, for the settings picker.</summary>
     public IReadOnlyList<DayCategory> PlanCategories => (PlanProvider?.Invoke() ?? DayPlan.Default).Categories;
 
     public HeadphoneSettings Current { get; private set; } = HeadphoneSettings.Default;
 
+    /// <summary>ADR 69: "play when headphones connect" is kept per mode. Set by the app before loading; null = one copy.</summary>
+    public ModeSettings? Modes { get; init; }
+
+    /// <summary>The mode switched or the compare view changed a value (ADR 69): reads the active mode's copy again.</summary>
+    public void ReloadForMode() => LoadBlocking();
+
     public void LoadBlocking()
     {
         try
         {
-            HeadphoneSettings? loaded = Task.Run(() => _store.LoadAsync<HeadphoneSettings>(DocumentKey)).GetAwaiter().GetResult();
+            string key = Modes?.ReadKeyBlocking(DocumentKey, HeadphoneSettings.Default) ?? DocumentKey;
+            HeadphoneSettings? loaded = Task.Run(() => _store.LoadAsync<HeadphoneSettings>(key)).GetAwaiter().GetResult();
             Current = loaded is null ? HeadphoneSettings.Default : loaded with { Devices = loaded.Devices ?? [] };
         }
         catch (Exception ex) when (ex is SqliteException or System.Text.Json.JsonException)
@@ -66,7 +76,7 @@ public sealed class HeadphoneAutoPlayService : IDisposable
         WatchIfOn();
         try
         {
-            await _store.SaveAsync(DocumentKey, settings);
+            await _store.SaveAsync(Modes?.Key(DocumentKey) ?? DocumentKey, settings);
         }
         catch (SqliteException)
         {
@@ -119,6 +129,6 @@ public sealed class HeadphoneAutoPlayService : IDisposable
         DayPlan plan = PlanProvider?.Invoke() ?? DayPlan.Default;
         // The app's time (trusted clock, its time zone), never the system's DateTime.Now.
         DateTime now = TimeZoneInfo.ConvertTime(_time.GetUtcNow(), _time.LocalTimeZone).DateTime;
-        return HeadphoneSchedule.AllowsNow(Current, plan, now, FocusedOn, NightFallback);
+        return HeadphoneSchedule.AllowsNow(Current, plan, now, FocusedOn, NightFallback, WorkEnded?.Invoke());
     }
 }

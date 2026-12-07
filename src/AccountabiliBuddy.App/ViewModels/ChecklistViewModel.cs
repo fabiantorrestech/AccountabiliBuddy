@@ -182,8 +182,8 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
 
     /// <summary>The prompt's title line: the held task.</summary>
     public string OverLimitText => _heldPull is { Kind: var kind }
-        ? $"Keep it to {SessionTasksService.MaxTasks}: add \"{_heldTitle}\" anyway? It stays in {ListName(kind)} until you do."
-        : $"Keep it to {SessionTasksService.MaxTasks}: park \"{_heldTitle}\" for later?";
+        ? $"Keep it to {_tasks.ActionCap}: add \"{_heldTitle}\" anyway? It stays in {ListName(kind)} until you do."
+        : $"Keep it to {_tasks.ActionCap}: park \"{_heldTitle}\" for later?";
 
     /// <summary>The reason box's placeholder.</summary>
     public string OverLimitReasonHint => _heldPull is null
@@ -260,7 +260,7 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
         }
 
         PullNotice = string.Empty;
-        if (_tasks.IsAtTaskLimit)
+        if (_tasks.IsAtActionLimit)
         {
             // A 4th task: hold it and ask (park it, or add it anyway with a reason).
             _heldTitle = title;
@@ -425,6 +425,31 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
         return _tasks.Current.Shown is { } shown ? _tasks.ToggleAsync(shown.Task.Id) : Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Round 2 (Today's session card, CN §3): the letter ("b") of the step the bar shows, else empty; Done then reads "Done · b".
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DoneButtonText))]
+    public partial string CurrentStepLetter { get; set; } = string.Empty;
+
+    /// <summary>The session card's Done: "Done · b" for a focused step, else "Done".</summary>
+    public string DoneButtonText => CurrentStepLetter.Length > 0 ? $"Done · {CurrentStepLetter}" : "Done";
+
+    /// <summary>
+    /// The session card's Done (CN §3: Done always finishes the current item; round 2 review, the phone's rule): the step the bar shows
+    /// when there is one, else the task in front. It never ticks a task's open steps along with it.
+    /// </summary>
+    [RelayCommand]
+    private Task DoneCurrentAsync()
+    {
+        if (_tasks.Current.Shown is not { } shown)
+        {
+            return Task.CompletedTask;
+        }
+
+        return _tasks.ToggleAsync(shown.Subtask?.Id ?? shown.Task.Id);
+    }
+
     /// <summary>The on-screen bar's box by the subtask: ticks the subtask it shows.</summary>
     [RelayCommand]
     private Task TickCurrentSubtaskAsync()
@@ -512,6 +537,9 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
         ProgressText = checklist.HasTasks ? $"{checklist.DoneCount}/{checklist.Tasks.Count}" : string.Empty;
         CurrentTaskText = checklist.Shown?.Task.Title ?? (checklist.AllDone ? "All tasks done" : string.Empty);
         CurrentSubtaskText = checklist.Shown?.Subtask?.Title ?? string.Empty;
+        CurrentStepLetter = checklist.Shown is { Subtask: { } shownStep } shownNow
+            ? AccountabiliBuddy.Core.Domain.TaskStepLetters.Of(shownNow.Task.Subtasks.ToList().FindIndex(step => step.Id == shownStep.Id))
+            : string.Empty;
         Heading = Mode == ChecklistMode.Draft
             ? "What are you doing first? (optional)"
             : checklist.HasTasks ? $"Tasks · {ProgressText}" : "Tasks";
@@ -522,7 +550,9 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
     // task is ticked meanwhile (on the phone, say).
     private void RefreshCategories(IReadOnlyList<TaskCategory> categories)
     {
-        if (ReferenceEquals(categories, _shownCategories))
+        // By content (the same categories in the same order, TaskCategory compares by value): a read that builds a new list of the same
+        // categories must not rebuild the rows and wipe a name being typed.
+        if (_shownCategories is not null && (ReferenceEquals(categories, _shownCategories) || categories.SequenceEqual(_shownCategories)))
         {
             return;
         }
@@ -599,6 +629,50 @@ public sealed partial class ChecklistViewModel : ObservableObject, IDisposable
         }
 
         return entries;
+    }
+
+    /// <summary>A task's label is picked with the grouped label picker (the task list is in use); else the old category choices show.</summary>
+    public bool UsesLabelPicker => _tasks.UsesTaskList;
+
+    public bool UsesCategoryChoices => !UsesLabelPicker;
+
+    /// <summary>
+    /// Tasks redesign 10.25 (ADR 93): the grouped label picker for a task row's dot (its label now tagged "Current"); a pick puts the task in
+    /// that label, "No label" takes it out. Null before the task list is in use: the row's old category menu shows then.
+    /// </summary>
+    public LabelPickerViewModel? RowLabelPicker(TaskRowViewModel row)
+    {
+        return _tasks.LabelPickerSource() is { } source ? new LabelPickerViewModel(source.Labels, source.Groups, [row.CategoryId]) : null;
+    }
+
+    /// <summary>A pick from <see cref="RowLabelPicker"/>: the task's label (a category id here), or none for "No label".</summary>
+    public Task ApplyRowLabelPickAsync(TaskRowViewModel row, LabelPick pick)
+    {
+        Guid? categoryId = pick.IsNoLabel ? null : pick.LabelId;
+        return pick.IsNothing || categoryId == row.CategoryId ? Task.CompletedTask : _tasks.SetCategoryAsync(row.Id, categoryId);
+    }
+
+    /// <summary>
+    /// The grouped label picker for the "Add a task" box's dot (which label new tasks get). Null before the task list is in use, or while
+    /// other devices list categories of their own (the old menu offers those).
+    /// </summary>
+    public LabelPickerViewModel? NewTaskLabelPicker()
+    {
+        if (_tasks.OtherCategories().Count > 0 || _tasks.LabelPickerSource() is not { } source)
+        {
+            return null;
+        }
+
+        return new LabelPickerViewModel(source.Labels, source.Groups, _newTaskCategoryId is Guid current ? [current] : []);
+    }
+
+    /// <summary>A pick from <see cref="NewTaskLabelPicker"/>: the label new tasks get ("No label": none).</summary>
+    public void ApplyNewTaskLabelPick(LabelPick pick)
+    {
+        if (!pick.IsNothing)
+        {
+            _ = PickNewTaskCategory(pick.IsNoLabel ? null : pick.LabelId);
+        }
     }
 
     // Another device's category: this PC takes it into its own list (the same name in any case is this PC's already, with its colour) and new tasks go in it.

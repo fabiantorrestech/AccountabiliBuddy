@@ -1,8 +1,10 @@
 using System.Text.Json;
+using AccountabiliBuddy.App.Services.Tasks;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Ports;
 using AccountabiliBuddy.Core.Storage;
 using AccountabiliBuddy.Core.Sync;
+using AccountabiliBuddy.Core.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace AccountabiliBuddy.App.Services;
@@ -14,6 +16,8 @@ namespace AccountabiliBuddy.App.Services;
 /// (ADR 22, 48): each item has an edit time and a deleted one stays as a tombstone for 30 days, so <see cref="MergeAsync"/>
 /// can take another device's list item by item. Titles, steps and notes are private text: only the sealed files carry them
 /// between devices, at rest they stay encrypted, and they are never logged. Use from the UI thread only.
+/// Since ADR 76 (<see cref="UseTaskStore"/>) the list is a view of the one task list (Next and Later, with History's finished ones
+/// ticked): every change goes there as an edit and the list is read back from it; "session.later" stays as it was, the way back.
 /// </summary>
 public sealed class LaterStore
 {
@@ -29,6 +33,13 @@ public sealed class LaterStore
 
     // Saves run one after another, so an older list never overwrites a newer one.
     private Task _saving = Task.CompletedTask;
+
+    // ADR 76: the task list this list is a view of (null before the migration), and the items as last read from it.
+    private TaskStore? _tasks;
+
+    /// <summary>An add was refused: the task list can't be opened, so nothing could be kept (the app says so; nothing is dropped unseen).</summary>
+    public event EventHandler? AddRefused;
+    private Dictionary<Guid, string> _shown = [];
 
     public LaterStore(SqliteJsonDocumentStore store, IDataProtector protector, TimeProvider time)
     {
@@ -65,23 +76,100 @@ public sealed class LaterStore
         }
     }
 
-    /// <summary>Adds an item at the end of the list; a blank title adds nothing. Returns it (null when nothing was added).</summary>
+    /// <summary>Every item kept (tombstones and local items included), for the task migration (ADR 76).</summary>
+    public IReadOnlyList<SyncLaterItem> StoredItems => _all.ToList();
+
+    /// <summary>
+    /// From now on the list is a view of <paramref name="tasks"/> (ADR 76): read from it, its changes sent to it, its other changes
+    /// (another device, another list) shown as they come.
+    /// </summary>
+    public void UseTaskStore(TaskStore tasks)
+    {
+        _tasks = tasks;
+        ReadFromTasks();
+        tasks.Changed += OnTasksChanged;
+    }
+
+    private void OnTasksChanged(object? sender, TaskStoreChangedEventArgs e)
+    {
+        if (e.Source == this)
+        {
+            return;
+        }
+
+        HashSet<Guid> doneBefore = DoneItems.Select(item => item.Id).ToHashSet();
+        string before = string.Join("\n", _shown.OrderBy(pair => pair.Key).Select(pair => pair.Value));
+        ReadFromTasks();
+        if (string.Join("\n", _shown.OrderBy(pair => pair.Key).Select(pair => pair.Value)) == before)
+        {
+            return;
+        }
+
+        Changed?.Invoke(this, EventArgs.Empty);
+        if (e.FromOtherDevice)
+        {
+            // Which items another device ticked off or opened again, found by comparing before and after (as a merge did).
+            List<SyncLaterItem> newlyDone = DoneItems.Where(item => !doneBefore.Contains(item.Id)).ToList();
+            List<Guid> reopened = Items.Where(item => doneBefore.Contains(item.Id)).Select(item => item.Id).ToList();
+            if (newlyDone.Count > 0 || reopened.Count > 0)
+            {
+                DoneChanged?.Invoke(this, new LaterDoneChange(newlyDone, reopened));
+            }
+        }
+    }
+
+    private void ReadFromTasks()
+    {
+        _all = TaskFacadeLists.Later(_tasks!.Lists, _time.GetUtcNow(), _tasks.LabelShown, _tasks.TagShown);
+        _shown = _all.ToDictionary(item => item.Id, item => item.TieBreak);
+    }
+
+    // The items this list changed since it last read the task list (tombstones for the ones it deleted), sent there as edits.
+    private Task SendToTasks()
+    {
+        List<SyncLaterItem> changed = _all.Where(item => !_shown.TryGetValue(item.Id, out string? shown) || shown != item.TieBreak).ToList();
+        Task saved = _tasks!.ApplyLocal(this, OldTaskFields.Empty with { Later = changed });
+        ReadFromTasks();
+        Changed?.Invoke(this, EventArgs.Empty);
+        return saved;
+    }
+
+    /// <summary>
+    /// Adds an item at the end of the list; a blank title adds nothing. Returns it (null when nothing was added). With
+    /// <paramref name="id"/> (a task moved here from another list of the task list, ADR 76) it keeps that id, so the move is a bin
+    /// change of the same task (its number, reminders and History stay).
+    /// </summary>
     public async Task<SyncLaterItem?> AddAsync(
         string title, IReadOnlyList<SessionSubtask>? steps, string? category, string? categoryColor, int? estimateMinutes, string? note,
-        DateOnly? dueOn, PlannedSlot? plannedFor = null)
+        DateOnly? dueOn, PlannedSlot? plannedFor = null, IReadOnlyList<string>? labels = null, Guid? id = null)
     {
-        string trimmed = title.Trim();
+        // ADR 72: "##word" in a typed title is a label.
+        (string typed, IReadOnlyList<string>? typedLabels) = TaskLabels.Parse(title.Trim());
+        string trimmed = typed.Trim();
+        labels = TaskLabels.With(labels, typedLabels ?? []);
         if (trimmed.Length == 0)
         {
             return null;
         }
 
+        if (_tasks is { IsActive: false })
+        {
+            // The task list can't be opened (nothing is saved): say so rather than drop it unseen, as Come back to does.
+            AddRefused?.Invoke(this, EventArgs.Empty);
+            return null;
+        }
+
         DateTimeOffset now = _time.GetUtcNow();
         double last = _all.Where(item => item.DeletedAt is null).Select(item => item.Position).DefaultIfEmpty(0).Max();
+        if (id is Guid kept)
+        {
+            _all.RemoveAll(other => other.Id == kept);
+        }
+
         var item = new SyncLaterItem(
-            Guid.NewGuid(), trimmed, steps is { Count: > 0 } ? steps : null, category, categoryColor,
+            id is Guid given && given != Guid.Empty ? given : Guid.NewGuid(), trimmed, steps is { Count: > 0 } ? steps : null, category, categoryColor,
             SessionChecklist.CleanEstimate(estimateMinutes), SessionChecklist.CleanNote(note), dueOn,
-            now, null, SharedListMerge.PositionBetween(last, null), plannedFor);
+            now, null, SharedListMerge.PositionBetween(last, null), plannedFor, Labels: labels);
         _all.Add(item);
         await SaveAsync();
         return item;
@@ -223,9 +311,76 @@ public sealed class LaterStore
     {
         DateTimeOffset from = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
         return _all
-            .Where(item => item.DeletedAt is not DateTimeOffset deletedAt || deletedAt > from)
+            .Where(item => item.DeletedAt is not DateTimeOffset deletedAt || deletedAt > from || item.LocalTo is not null)
             .OrderBy(item => item.Position)
+            .Select(item => item.LocalTo is not null && item.DeletedAt is null ? (SyncLaterItem)item.AsLocalStub() : item)
             .ToList();
+    }
+
+    /// <summary>This device's id in its sync group (ADR 72's keeper rule); null while it isn't in one. Set by the app.</summary>
+    public Func<Guid?> SelfId { get; set; } = () => null;
+
+    /// <summary>The list for a task-list backup (ADR 71): as <see cref="ForSync"/>, but the local items kept here keep their text (ADR 72).</summary>
+    public IReadOnlyList<SyncLaterItem> ForBackup()
+    {
+        DateTimeOffset from = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
+        return _all.Where(item => item.DeletedAt is not DateTimeOffset deletedAt || deletedAt > from || item.LocalTo is not null).OrderBy(item => item.Position).ToList();
+    }
+
+    /// <summary>The item <paramref name="id"/> while it is shown here; null otherwise.</summary>
+    public SyncLaterItem? Find(Guid id)
+    {
+        return _all.FirstOrDefault(item => item.Id == id && item.DeletedAt is null);
+    }
+
+    /// <summary>Renames (blank <paramref name="to"/>: deletes) label <paramref name="from"/> on every item that has it (ADR 72).</summary>
+    public Task RenameLabelAsync(string from, string to)
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        bool changed = false;
+        for (int index = 0; index < _all.Count; index++)
+        {
+            SyncLaterItem held = _all[index];
+            if (held.DeletedAt is null && TaskLabels.Has(held.Labels, from))
+            {
+                _all[index] = held with { Labels = TaskLabels.Renamed(held.Labels, from, to), EditedAt = SharedListMerge.NextStamp(now, held) };
+                changed = true;
+            }
+        }
+
+        return changed ? SaveAsync() : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Makes item <paramref name="id"/> local to <paramref name="keeper"/> (ADR 72), or synced again with null; kept on another
+    /// device, only its stub stays here (the caller hands the item over first).
+    /// </summary>
+    /// <returns>The item as it now is, for the handover; null when it isn't shown here.</returns>
+    public async Task<SyncLaterItem?> SetLocalAsync(Guid id, Guid? keeper)
+    {
+        int index = _all.FindIndex(item => item.Id == id && item.DeletedAt is null);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        SyncLaterItem changed = _all[index] with { LocalTo = keeper, EditedAt = SharedListMerge.NextStamp(_time.GetUtcNow(), _all[index]) };
+        _all[index] = keeper is Guid other && other != SelfId() ? (SyncLaterItem)changed.AsLocalStub() : changed;
+        await SaveAsync();
+        return changed;
+    }
+
+    /// <summary>Takes in an item handed over to this device to keep (ADR 72): it replaces any stub or older copy.</summary>
+    public Task AdoptAsync(SyncLaterItem item)
+    {
+        SyncLaterItem? held = _all.FirstOrDefault(candidate => candidate.Id == item.Id);
+        if (held is not null && held.DeletedAt is null && held.EditedAt > item.EditedAt)
+        {
+            return Task.CompletedTask;
+        }
+
+        _all = _all.Where(candidate => candidate.Id != item.Id).Append(item with { DeletedAt = null }).ToList();
+        return SaveAsync();
     }
 
     /// <summary>
@@ -236,8 +391,8 @@ public sealed class LaterStore
     public async Task<bool> MergeAsync(IReadOnlyList<SyncLaterItem> incoming)
     {
         DateTimeOffset now = _time.GetUtcNow();
-        List<SyncLaterItem> merged = SharedListMerge.Merge(_all, incoming, now);
-        List<SyncLaterItem> before = SharedListMerge.Merge(_all, [], now);
+        List<SyncLaterItem> merged = SharedListMerge.Merge(_all, incoming, now, SelfId());
+        List<SyncLaterItem> before = SharedListMerge.Merge(_all, [], now, SelfId());
         if (merged.SequenceEqual(before, new ItemComparer()))
         {
             return false;
@@ -259,12 +414,17 @@ public sealed class LaterStore
 
     private Task SaveAsync()
     {
+        if (_tasks is not null)
+        {
+            return SendToTasks();
+        }
+
         DateTimeOffset tombstonesFrom = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
         // A ticked item older than the records of done tasks goes the normal way: a tombstone with no text, then gone after 30 days.
         DateTimeOffset now = _time.GetUtcNow();
         _all = _all
             .Select(item => item.DeletedAt is null && item.DoneAt is DateTimeOffset doneAt && doneAt < now - DoneKept ? item.Deleted(SharedListMerge.NextStamp(now, item)) : item)
-            .Where(item => item.DeletedAt is not DateTimeOffset deletedAt || deletedAt > tombstonesFrom)
+            .Where(item => item.DeletedAt is not DateTimeOffset deletedAt || deletedAt > tombstonesFrom || item.LocalTo is not null)
             .ToList();
         Changed?.Invoke(this, EventArgs.Empty);
         string sealedList = Convert.ToBase64String(_protector.Protect(JsonSerializer.Serialize(_all, JsonOptions)));

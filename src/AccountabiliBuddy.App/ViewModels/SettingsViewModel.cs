@@ -64,6 +64,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>Export and import of backups (the Backup section).</summary>
     public BackupViewModel? Backup { get; init; }
 
+    /// <summary>ADR 71: synced settings, this PC's settings, task lists: each with export, import and auto-backup.</summary>
+    public IReadOnlyList<BackupKindCardViewModel> BackupCards { get; init; } = [];
+
     /// <summary>The Updates section.</summary>
     public UpdatesViewModel? Updates { get; init; }
 
@@ -124,6 +127,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         string databasePath,
         NoisePlayerService? noise = null)
     {
+        _autosave.Tick += (_, _) => _ = AutosaveAsync();
         _noise = noise;
         // The plan's Sleep parts change the times; the on/off switch stays as edited.
         sleep.Changed += (_, _) => ShowSleepTimes();
@@ -228,7 +232,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(WakeSource));
             OnPropertyChanged(nameof(PcAlarmNote));
         };
-        SelectedRowIndex = 0;
+        SelectedRowIndex = IndexOf(SettingsSection.YourDay);
         _ready = true;
         RefreshUnsaved();
     }
@@ -264,7 +268,42 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
 
         HasUnsavedChanges = unsaved;
+        // Settings save on change: an edit saves half a second later (a burst of edits, one save). A save's own reloads don't start
+        // another, so a section that can't be saved yet (a mistake, a session) waits for the next edit instead of retrying.
+        if (unsaved && !_autosaving)
+        {
+            _autosave.Stop();
+            _autosave.Start();
+        }
     }
+
+    private readonly Avalonia.Threading.DispatcherTimer _autosave = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _autosaving;
+
+    private async Task AutosaveAsync()
+    {
+        _autosave.Stop();
+        if (_autosaving)
+        {
+            return;
+        }
+
+        _autosaving = true;
+        try
+        {
+            await SaveAllAsync();
+        }
+        finally
+        {
+            _autosaving = false;
+        }
+    }
+
+    /// <summary>The last save left something it couldn't save (a mistake in a value): leaving Settings would drop it.</summary>
+    public bool HasUnsavableChanges => HasUnsavedChanges && SaveStatus?.StartsWith("Not saved", StringComparison.Ordinal) == true;
+
+    /// <summary>Saves what is still waiting for the half-second timer (leaving Settings, closing the window).</summary>
+    public Task FlushAsync() => HasUnsavedChanges ? AutosaveAsync() : Task.CompletedTask;
 
     /// <summary>Saves every changed section, after checking them all; nothing is saved when one has a mistake.</summary>
     /// <returns>True when nothing is left unsaved (except profile-wide settings held back by a focus session).</returns>
@@ -352,7 +391,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
 
         RefreshUnsaved();
-        SaveStatus = notes.Count == 0 ? "Saved." : string.Join(" ", notes.Prepend("Saved."));
+        // Saved on change: nothing to say when it simply saved; a note (a wait, a refused key) stays in view.
+        SaveStatus = notes.Count == 0 ? null : string.Join(" ", notes);
         // Profile-wide changes held back by a focus session don't keep you on the tab.
         return !(HotkeyChanged || CountUpChanged || DayBarChanged || SleepChanged || SoundsChanged || NoiseChanged || StepAwayChanged || TimerChanged || (ConfigChanged && !IsLocked));
     }
@@ -796,6 +836,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool HasWorkHours => WorkHours is not null;
 
+    /// <summary>The work-hours guard's settings: AccountabiliBuddy-only (ADR 69).</summary>
+    public bool ShowsWorkHours => HasWorkHours && !IsCompanion;
+
     /// <summary>The hyperfocus reminder card; null hides it.</summary>
     public HyperfocusViewModel? Hyperfocus { get; init; }
 
@@ -921,6 +964,29 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowNoiseFolder();
     }
 
+    /// <summary>The mode switched (ADR 69): every per-mode setting shown here reads the active mode's copy.</summary>
+    public void ReloadForMode()
+    {
+        LoadSoundSettings();
+        Hyperfocus?.ReloadForMode();
+        StartNudge?.ReloadForMode(IsCompanionNow());
+        Headphones?.ReloadForMode();
+        OnPropertyChanged(nameof(IsCompanion));
+        OnPropertyChanged(nameof(ShowsWorkHours));
+        // ADR 68: the rows that name the app follow the mode's name.
+        foreach (SettingsRowViewModel row in Rows.Where(row => row.Section == SettingsSection.Setup))
+        {
+            row.Summary = SetupSummary();
+        }
+    }
+
+    private static string SetupSummary() => $"Everything {AppBrand.Name} is allowed to do on this computer.";
+
+    /// <summary>ProductaBuddy is in effect: AccountabiliBuddy-only settings are hidden. Set by the app.</summary>
+    public Func<bool> IsCompanionNow { get; set; } = () => false;
+
+    public bool IsCompanion => IsCompanionNow();
+
     [MemberNotNull(nameof(SoundChoices))]
     private void LoadSoundSettings()
     {
@@ -952,40 +1018,180 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string? DayBarStatus { get; set; }
 
-    /// <summary>The Settings list's rows in <see cref="SettingsSection"/> order; the one at <see cref="SelectedRowIndex"/> shows on the right.</summary>
+    /// <summary>The Settings list's rows, top to bottom; the one at <see cref="SelectedRowIndex"/> shows on the right.</summary>
     public IReadOnlyList<SettingsRowViewModel> Rows { get; } = new[]
     {
+        // Round 2 design fix (board PC-Settings-Today): two groups. "Tabs" holds one page per tab (Today, Tasks, Your day for the Plan
+        // tab, Goals; each is there once the app sets its page); "Everywhere" holds the app-wide pages.
+        new SettingsRowViewModel(SettingsSection.Today, "Today", Material.Icons.MaterialIconKind.CalendarToday, "Today's layout: the sidebar, its parts and Finished today.")
+        {
+            IsAvailable = false,
+            GroupHead = "Tabs",
+        },
+        new SettingsRowViewModel(SettingsSection.Tasks, "Tasks", Material.Icons.MaterialIconKind.CheckboxMarkedOutline, "Defaults for new tasks, labels, title help and the weekly tidy-up.")
+        {
+            IsAvailable = false,
+        },
         new SettingsRowViewModel(SettingsSection.YourDay, "Your day", Material.Icons.MaterialIconKind.WeatherSunny, "How your day starts, lunch, the day bar and where your calendars come from."),
+        new SettingsRowViewModel(SettingsSection.Goals, "Goals", Material.Icons.MaterialIconKind.TrackChanges, "The weekly review, default reminders, charts and areas.")
+        {
+            IsAvailable = false,
+        },
+        new SettingsRowViewModel(SettingsSection.FocusSessions, "Focus sessions", Material.Icons.MaterialIconKind.TimerOutline, "Starting, stepping away, Pomodoro, escalation and ending early.")
+        {
+            GroupHead = "Everywhere",
+        },
         new SettingsRowViewModel(SettingsSection.Sleep, "Sleep", Material.Icons.MaterialIconKind.WeatherNight, "Bedtime, wake time and the reminders before bed."),
-        new SettingsRowViewModel(SettingsSection.FocusSessions, "Focus sessions", Material.Icons.MaterialIconKind.TimerOutline, "Starting, stepping away, Pomodoro, escalation and ending early."),
         new SettingsRowViewModel(SettingsSection.Guards, "Guards", Material.Icons.MaterialIconKind.ShieldOutline, "Profiles and what each one allows, unlocks and Cold Turkey."),
         new SettingsRowViewModel(SettingsSection.AlertsAndOnScreen, "Alerts & on-screen", Material.Icons.MaterialIconKind.BellOutline, "Sounds, the noise player, headphones and what shows on screen."),
         new SettingsRowViewModel(SettingsSection.DevicesAndSync, "Devices & sync", Material.Icons.MaterialIconKind.Devices, "Everything stays on your devices and your own Google Drive."),
         new SettingsRowViewModel(SettingsSection.Connections, "Connections", Material.Icons.MaterialIconKind.PuzzleOutline, "Calendars, Beeminder and the other blockers you use."),
         new SettingsRowViewModel(SettingsSection.Appearance, "Appearance", Material.Icons.MaterialIconKind.PaletteOutline, "Theme, light or dark, and how much colour."),
-        new SettingsRowViewModel(SettingsSection.AppAndData, "App & data", Material.Icons.MaterialIconKind.DatabaseOutline, "Computer type, backups and where your data lives.", gapBefore: true),
-        new SettingsRowViewModel(SettingsSection.Setup, "Setup", Material.Icons.MaterialIconKind.Wrench, "Everything AccountabiliBuddy is allowed to do on this computer."),
+        new SettingsRowViewModel(SettingsSection.AppAndData, "App & data", Material.Icons.MaterialIconKind.DatabaseOutline, "App mode, computer type, backups and where your data lives.", gapBefore: true),
+        new SettingsRowViewModel(SettingsSection.Setup, "Setup", Material.Icons.MaterialIconKind.Wrench, SetupSummary()),
         new SettingsRowViewModel(SettingsSection.About, "About", Material.Icons.MaterialIconKind.InformationOutline, "Version, updates and what this is for."),
     };
 
-    /// <summary>Which row shows; switching rows changes no setting.</summary>
+    /// <summary>Which row shows (its place in the list, for the list itself); switching rows changes no setting.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SelectedRow), nameof(UsesSettingsView), nameof(ShowsLockedBanner))]
+    [NotifyPropertyChangedFor(nameof(SelectedRow), nameof(SelectedSection), nameof(UsesSettingsView), nameof(ShowsLockedBanner))]
     public partial int SelectedRowIndex { get; set; } = -1;
+
+    /// <summary>The page showing, by identity (what the pages' <see cref="SettingsSectionIs"/> bindings read); null before the first.</summary>
+    public SettingsSection? SelectedSection => SelectedRow?.Section;
+
+    /// <summary>
+    /// Shows <paramref name="section"/>'s page (a link, search, the sync light); nothing changes when it isn't in the list or its row is
+    /// hidden (Tasks without the task list: its page would be blank).
+    /// </summary>
+    public void Select(SettingsSection section)
+    {
+        int index = IndexOf(section);
+        if (index >= 0 && Rows[index].IsAvailable)
+        {
+            SelectedRowIndex = index;
+        }
+    }
+
+    /// <summary>
+    /// Shows <paramref name="section"/>'s page scrolled to its group named <paramref name="area"/> (a link row, e.g. Settings › Tasks'
+    /// "Ringing, snooze and full screen" → Alerts &amp; on-screen › Task reminders). The page's view does the scrolling.
+    /// </summary>
+    public void Select(SettingsSection section, string area)
+    {
+        Select(section);
+        RevealRequested?.Invoke(this, area);
+    }
+
+    /// <summary>A group of the page showing should come into view: its search area name.</summary>
+    public event EventHandler<string>? RevealRequested;
+
+    private int IndexOf(SettingsSection section)
+    {
+        for (int i = 0; i < Rows.Count; i++)
+        {
+            if (Rows[i].Section == section)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private SettingsRowViewModel RowOf(SettingsSection section) => Rows[IndexOf(section)];
 
     /// <summary>
     /// The row's content is the cards of SettingsView (Your day, Sleep, Focus sessions, Alerts &amp; on-screen, Appearance,
-    /// App &amp; data); the other rows (Guards, Devices &amp; sync, Connections, Setup, About) are pages of their own.
+    /// App &amp; data); the other rows (Tasks, Guards, Devices &amp; sync, Connections, Setup, About) are pages of their own.
     /// </summary>
-    public bool UsesSettingsView => SelectedRowIndex is (int)SettingsSection.YourDay or (int)SettingsSection.Sleep
-        or (int)SettingsSection.FocusSessions or (int)SettingsSection.AlertsAndOnScreen or (int)SettingsSection.Appearance
-        or (int)SettingsSection.AppAndData;
+    public bool UsesSettingsView => SelectedSection is SettingsSection.YourDay or SettingsSection.Sleep
+        or SettingsSection.FocusSessions or SettingsSection.AlertsAndOnScreen or SettingsSection.Appearance
+        or SettingsSection.AppAndData;
 
     /// <summary>The row showing; its name heads the right-hand side.</summary>
     public SettingsRowViewModel? SelectedRow => SelectedRowIndex >= 0 && SelectedRowIndex < Rows.Count ? Rows[SelectedRowIndex] : null;
 
+    /// <summary>
+    /// Settings › Tasks (ADR 76): set by the app when the task list is the source; the Tasks row shows only then. Its "During a session"
+    /// rows rest during a session like the other locked cards.
+    /// </summary>
+    public TaskSettingsViewModel? TasksPage
+    {
+        get => _tasksPage;
+        set
+        {
+            _tasksPage = value;
+            RowOf(SettingsSection.Tasks).IsAvailable = value is not null;
+            value?.SetLocked(IsLocked);
+            value?.Load();
+            OnPropertyChanged();
+        }
+    }
+
+    private TaskSettingsViewModel? _tasksPage;
+
+    /// <summary>
+    /// Settings › Today (round 2): set by the app; the Today row shows only then. Not locked during a session: it only changes what
+    /// Today draws (the lunch chip still can't be turned off outside ProductaBuddy). A Today group asked for with
+    /// <see cref="Select(SettingsSection, string)"/> scrolls into view.
+    /// </summary>
+    public TodaySettingsViewModel? TodayPage
+    {
+        get => _todayPage;
+        set
+        {
+            _todayPage = value;
+            RowOf(SettingsSection.Today).IsAvailable = value is not null;
+            if (value is not null)
+            {
+                RevealRequested += (_, area) =>
+                {
+                    if (SelectedSection == SettingsSection.Today)
+                    {
+                        value.Reveal(area);
+                    }
+                };
+            }
+
+            OnPropertyChanged();
+        }
+    }
+
+    private TodaySettingsViewModel? _todayPage;
+
+    /// <summary>
+    /// Settings › Goals (round 2 R5.6): set by the app once the goals are set up; the Goals row shows only then. Not locked during a
+    /// session: it changes what the Goals page draws and when suggestions come, nothing a guard reads.
+    /// </summary>
+    public GoalsSettingsViewModel? GoalsPage
+    {
+        get => _goalsPage;
+        set
+        {
+            _goalsPage = value;
+            RowOf(SettingsSection.Goals).IsAvailable = value is not null;
+            OnPropertyChanged();
+        }
+    }
+
+    private GoalsSettingsViewModel? _goalsPage;
+
+    /// <summary>
+    /// Alerts &amp; on-screen › Task reminders and Task reminders ring on (Tasks redesign Phase 7): set by the app when the task list is the
+    /// source; the groups show only then. Its rows save at once (nothing for the Save bar).
+    /// </summary>
+    [ObservableProperty]
+    public partial TaskReminderAlertsViewModel? TaskReminderAlerts { get; set; }
+
     partial void OnSelectedRowIndexChanged(int value)
     {
+        // Another page: Settings › Tasks opens on its page next time, not on the Labels screen.
+        if (SelectedSection != SettingsSection.Tasks)
+        {
+            TasksPage?.CloseLabels();
+        }
+
         for (int i = 0; i < Rows.Count; i++)
         {
             Rows[i].IsSelected = i == value;
@@ -997,10 +1203,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial string ListFilter { get; set; } = string.Empty;
 
     /// <summary>
-    /// The rows (by index) whose content holds the words typed in the Search field, from the same index as the global
+    /// The rows (by section) whose content holds the words typed in the Search field, from the same index as the global
     /// search; set by the window that holds the pages.
     /// </summary>
-    public Func<string, IReadOnlySet<int>>? RowsMatching { get; set; }
+    public Func<string, IReadOnlySet<SettingsSection>>? RowsMatching { get; set; }
 
     private readonly DispatcherTimer _filterTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private bool _filterTimerWired;
@@ -1037,17 +1243,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     private void ApplyListFilter()
     {
         string query = ListFilter.Trim();
-        IReadOnlySet<int> inside = query.Length == 0 ? new HashSet<int>() : RowsMatching?.Invoke(query) ?? new HashSet<int>();
-        for (int i = 0; i < Rows.Count; i++)
+        IReadOnlySet<SettingsSection> inside = query.Length == 0 ? new HashSet<SettingsSection>() : RowsMatching?.Invoke(query) ?? new HashSet<SettingsSection>();
+        foreach (SettingsRowViewModel row in Rows)
         {
-            Rows[i].IsListed = query.Length == 0 || Rows[i].Name.Contains(query, StringComparison.OrdinalIgnoreCase) || inside.Contains(i);
+            row.IsListed = query.Length == 0 || row.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || inside.Contains(row.Section);
         }
     }
 
-    // The rows whose cards go view-only during a session (Calendars, the focus-session and guard settings, Computer type).
+    // The rows whose cards go view-only during a session (Calendars, the focus-session and guard settings, Tasks › During a session and
+    // its reset, Computer type).
     private static readonly SettingsSection[] LockedRows =
     [
-        SettingsSection.YourDay, SettingsSection.FocusSessions, SettingsSection.Guards, SettingsSection.AppAndData,
+        SettingsSection.YourDay, SettingsSection.FocusSessions, SettingsSection.Tasks, SettingsSection.Guards, SettingsSection.AppAndData,
     ];
 
     /// <summary>"Resting while you focus. Changes open again at 4:05 PM." plus the ways out (or when the session ends, for one with no set end); read by the resting banner.</summary>
@@ -1067,16 +1274,23 @@ public sealed partial class SettingsViewModel : ObservableObject
     // Devices & sync (its switches and Leave) and Setup (revoking and deleting) rest too, but keep no lock in the list.
     private static readonly SettingsSection[] BannerRows = [.. LockedRows, SettingsSection.DevicesAndSync, SettingsSection.Setup];
 
-    public bool ShowsLockedBanner => IsLocked && SelectedRowIndex >= 0 && Array.IndexOf(BannerRows, (SettingsSection)SelectedRowIndex) >= 0;
+    public bool ShowsLockedBanner => IsLocked && SelectedSection is SettingsSection shown && Array.IndexOf(BannerRows, shown) >= 0;
 
     partial void OnIsLockedChanged(bool value)
     {
         foreach (SettingsSection section in LockedRows)
         {
-            Rows[(int)section].IsResting = value;
+            RowOf(section).IsResting = value;
         }
 
+        TasksPage?.SetLocked(value);
+
         OnPropertyChanged(nameof(ShowsLockedBanner));
+        // A section that waited for the session to end saves now.
+        if (!value)
+        {
+            RefreshUnsaved();
+        }
     }
 
     /// <summary>The timeline's rows top to bottom, each shown or not.</summary>
@@ -1248,6 +1462,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>The "When this PC goes off" settings (ADR 60), on the Focus sessions page; set once they have loaded.</summary>
     [ObservableProperty]
     public partial PcOffSettingsViewModel? PcOffPage { get; set; }
+
+    /// <summary>"How AB helps" (ADR 68), first on the Focus sessions page. Set by the app.</summary>
+    [ObservableProperty]
+    public partial GuidanceModeViewModel? GuidancePage { get; set; }
 
     [ObservableProperty]
     public partial string EnforceSeconds { get; set; }

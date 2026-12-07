@@ -1,4 +1,5 @@
 using System.Globalization;
+using AccountabiliBuddy.App.Services.Sync;
 using AccountabiliBuddy.App.ViewModels;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Engine;
@@ -77,11 +78,20 @@ public sealed class StartNudgeService
     /// <summary>True once today's deep-work goal is met; then nothing steers. Set by the app.</summary>
     public Func<bool> IsGoalMet { get; set; } = () => false;
 
+    /// <summary>
+    /// True while a session is live on another device of the group (ADR 85, R2); then the user is working there, so nothing steers, like a
+    /// calendar event. Set by the app.
+    /// </summary>
+    public Func<bool> SessionLiveElsewhere { get; set; } = () => false;
+
     /// <summary>Counted focus on a date, for the day plan's Budget days (a met budget ends the day's work windows). Set by the app.</summary>
     public Func<DateOnly, TimeSpan>? FocusedOn { get; set; }
 
     /// <summary>The night before a date from the sleep settings, for a Budget day whose plan has no Sleep part. Set by the app.</summary>
     public Func<DateOnly, SleepTimes?>? NightFallback { get; set; }
+
+    /// <summary>Work ended early (ADR 65), cut out of the work windows: that time counts as not work. Set by the app; null = none.</summary>
+    public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
 
     /// <summary>The day plan the guards read: the stored plan with calendar events laid over it (ADR 58). Set by the app; null = the stored plan.</summary>
     public Func<DayPlan>? GuardedPlan { get; set; }
@@ -90,6 +100,9 @@ public sealed class StartNudgeService
 
     /// <summary>True while the work-hours gate shows; the card waits until it's closed. Set by the app.</summary>
     public Func<bool> IsGateOpen { get; set; } = () => false;
+
+    /// <summary>ProductaBuddy is in effect (ADR 68): no start nudge and no ordinary card; only the start-of-day assistant (ADR 69). Set by the app.</summary>
+    public Func<bool> IsCompanion { get; set; } = () => false;
 
     /// <summary>The start-of-day assistant (hours, first tasks, Start). Set by the app.</summary>
     public StartOfDayAssistant? Assistant { get; set; }
@@ -112,17 +125,31 @@ public sealed class StartNudgeService
     /// <summary>Raised when <see cref="Card"/> opens or closes (the app shows or closes the window).</summary>
     public event EventHandler? CardChanged;
 
+    /// <summary>
+    /// ADR 69: kept per mode. In ProductaBuddy only the start-of-day assistant's switch is used (off to begin with); the nudge and
+    /// its card are AccountabiliBuddy's. Set by the app before loading; null = one copy.
+    /// </summary>
+    public ModeSettings? Modes { get; init; }
+
+    /// <summary>The mode switched or the compare view changed a value (ADR 69): reads the active mode's copy again.</summary>
+    public void ReloadForMode()
+    {
+        LoadBlocking();
+        CheckNow();
+    }
+
     public void LoadBlocking()
     {
         try
         {
-            StartNudgeSettings? stored = Task.Run(() => _store.LoadAsync<StartNudgeSettings>(DocumentKey)).GetAwaiter().GetResult();
+            string key = Modes?.ReadKeyBlocking(DocumentKey, StartNudgeSettings.Default, settings => settings with { AssistantOn = false }) ?? DocumentKey;
+            StartNudgeSettings? stored = Task.Run(() => _store.LoadAsync<StartNudgeSettings>(key)).GetAwaiter().GetResult();
             Settings = stored ?? StartNudgeSettings.Default;
             if (stored is not null && stored.Version < StartNudgeSettings.CurrentVersion)
             {
                 // The repeat used to flash the taskbar; now it brings the card in front, so an older choice becomes 15 once.
                 Settings = stored with { RepeatMinutes = 15, Version = StartNudgeSettings.CurrentVersion };
-                Task.Run(() => _store.SaveAsync(DocumentKey, Settings)).GetAwaiter().GetResult();
+                Task.Run(() => _store.SaveAsync(key, Settings)).GetAwaiter().GetResult();
             }
         }
         catch (Exception ex) when (ex is SqliteException or System.Text.Json.JsonException)
@@ -136,7 +163,7 @@ public sealed class StartNudgeService
     public async Task SaveAsync(StartNudgeSettings settings)
     {
         Settings = settings;
-        await _store.SaveAsync(DocumentKey, settings);
+        await _store.SaveAsync(Modes?.Key(DocumentKey) ?? DocumentKey, settings);
     }
 
     /// <summary>The card's window was closed some other way (no Start, no reason): it opens again at the next check.</summary>
@@ -181,10 +208,10 @@ public sealed class StartNudgeService
             PruneLog(); // Old reasons go after 14 days even when no new one is added.
         }
 
-        // A calendar event, lunch (a day off counts it) or the goal holding the nudge back: when it lifts, work didn't
+        // A calendar event, lunch (a day off counts it), the goal or a session live on another device holding the nudge back: when it lifts, work didn't
         // just start, so the nudge after it is quiet.
         // "Work over for today" holds the nudge back too, but when it ends work does start: the normal nudge, not the quiet "Resumed" one.
-        bool holding = IsDayOff() || InCalendarEvent() || IsGoalMet();
+        bool holding = IsDayOff() || InCalendarEvent() || IsGoalMet() || SessionLiveElsewhere();
         bool suppressed = holding || IsWorkOver();
         bool suppressionJustLifted = _suppressedLastTick && !suppressed;
         _suppressedLastTick = holding;
@@ -192,15 +219,27 @@ public sealed class StartNudgeService
         {
             Assistant?.MarkDone(Today()); // A session the user started is the day's start; a test session is not.
         }
+        else if (!sessionRunning && SessionLiveElsewhere())
+        {
+            Assistant?.MarkDone(Today()); // ADR 85: a session live on another device is the day's start too (owner, Q1174).
+        }
 
         // Before the day's first window the assistant already waits for the user (the ordinary nudge does not).
-        LocalWindow? part = Settings.On && !sessionRunning && !suppressed
+        // ADR 68, 69: in ProductaBuddy only the start-of-day assistant runs, when its switch is on there.
+        bool on = IsCompanion() ? Settings.AssistantOn && Assistant is not null : Settings.On;
+        LocalWindow? part = on && !sessionRunning && !suppressed
             ? CurrentWorkPart() ?? UpcomingWindowForAssistant()
             : null;
         if (part is not LocalWindow workPart)
         {
             Reset();
             return;
+        }
+
+        // ADR 68: an ordinary card open when ProductaBuddy took effect closes; only the start-of-day assistant stays.
+        if (IsCompanion() && Card is not null)
+        {
+            CloseCard(scheduleNext: false);
         }
 
         Card?.Refresh(_sessions.Now);
@@ -271,7 +310,7 @@ public sealed class StartNudgeService
             {
                 OpenAssistantCard();
             }
-            else if (workPart.Start <= TimeZoneInfo.ConvertTime(_sessions.Now, _sessions.TimeProvider.LocalTimeZone).DateTime)
+            else if (!IsCompanion() && workPart.Start <= TimeZoneInfo.ConvertTime(_sessions.Now, _sessions.TimeProvider.LocalTimeZone).DateTime)
             {
                 OpenCard(workPart); // Not before the window starts: only the assistant comes early.
             }
@@ -297,6 +336,7 @@ public sealed class StartNudgeService
         _cardDueAt = null;
         Assistant!.MarkDone(Today());
         AssistantCard = Assistant.CreateCard(Settings.RepeatMinutes > 0, OnAssistantStartAsync, OnAssistantNotNow);
+        AssistantCard.StartRefusedText = () => _sessions.StartBlockedBy is { } live ? SessionElsewhereText.Refusal(live) : null;
         AssistantCard.Reason = _keptAssistantReason;
         _keptAssistantReason = string.Empty;
         AssistantCardChanged?.Invoke(this, EventArgs.Empty);
@@ -422,6 +462,11 @@ public sealed class StartNudgeService
 
     private void Nudge(StartNudgeReason reason)
     {
+        if (IsCompanion())
+        {
+            return; // ADR 68: no "open Today" nudge in ProductaBuddy; only the assistant may greet.
+        }
+
         if (_assistantFlow && reason is not (StartNudgeReason.SessionEnded or StartNudgeReason.Resumed))
         {
             return; // The assistant is the greeting: no Today window behind it.
@@ -442,7 +487,7 @@ public sealed class StartNudgeService
         }
 
         DateTime now = TimeZoneInfo.ConvertTime(_sessions.Now, _sessions.TimeProvider.LocalTimeZone).DateTime;
-        IReadOnlyList<PlannedFocus> today = DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date, now.Date.AddDays(1)), now, FocusedOn, NightFallback);
+        IReadOnlyList<PlannedFocus> today = DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date, now.Date.AddDays(1)), now, FocusedOn, NightFallback, WorkEnded?.Invoke());
         if (today.Count == 0)
         {
             return null;
@@ -479,7 +524,7 @@ public sealed class StartNudgeService
             : null;
 
         // Windows that begin today; the part of last night's window after midnight is not the day's start.
-        DateTime? firstStart = DayWorkWindows.WorkWindows(plan, new LocalWindow(now.Date, now.Date.AddDays(1)), now, FocusedOn, NightFallback)
+        DateTime? firstStart = DayWorkWindows.WorkWindows(plan, new LocalWindow(now.Date, now.Date.AddDays(1)), now, FocusedOn, NightFallback, WorkEnded?.Invoke())
             .Select(focus => focus.Window.Start)
             .Where(start => start > now.Date)
             .Cast<DateTime?>()
@@ -499,7 +544,7 @@ public sealed class StartNudgeService
     private LocalWindow? CurrentWorkPart()
     {
         DateTime now = TimeZoneInfo.ConvertTime(_sessions.Now, _sessions.TimeProvider.LocalTimeZone).DateTime;
-        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, FocusedOn, NightFallback)
+        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, FocusedOn, NightFallback, WorkEnded?.Invoke())
             .Where(focus => focus.Window.Start <= now && now < focus.Window.End)
             .Select(focus => (LocalWindow?)focus.Window)
             .FirstOrDefault();

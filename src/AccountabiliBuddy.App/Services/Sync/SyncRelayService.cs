@@ -102,13 +102,19 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
 
     /// <summary>
     /// The fallback tick: 5 minutes while the push stream is open (changes already travel by push), else, while it is down,
-    /// 10 seconds during a session, a work part or busy noise, and 5 minutes otherwise.
+    /// 10 seconds during a session, a work part, busy noise or while a lunch runs or is due (<see cref="LunchBusy"/>), and 5 minutes otherwise.
     /// </summary>
     public TimeSpan PollInterval =>
-        !IsConnected && (_sessions.State.IsActive || InWorkHours?.Invoke() == true || NoiseBusy?.Invoke() == true) ? BusyPoll : IdlePoll;
+        !IsConnected && (_sessions.State.IsActive || InWorkHours?.Invoke() == true || NoiseBusy?.Invoke() == true || LunchBusy?.Invoke() == true) ? BusyPoll : IdlePoll;
+
+    /// <summary>True while a lunch runs here or in a received file, or one is due soon (<see cref="Core.Sync.LunchListening"/>); set by the app.</summary>
+    public Func<bool>? LunchBusy { get; set; }
 
     /// <summary>True during the day plan's work parts (polled as often as in a session); set by the app.</summary>
     public Func<bool>? InWorkHours { get; set; }
+
+    /// <summary>ADR 79 shared history (GS3b): a pass over the goal history files on this relay, run after a read when due; set by the app.</summary>
+    public GoalHistorySync? GoalHistory { get; set; }
 
     /// <summary>True while the noise player plays and for 10 minutes after a phone's noise command (ADR 42); set by the app.</summary>
     public Func<bool>? NoiseBusy { get; set; }
@@ -178,6 +184,7 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
                 _lastPutEtag = await _network.PutRelayFileAsync(access, ownName, sealedBytes, token);
                 _lastWriteTick = Environment.TickCount64;
                 SetWriteProblem(null);
+                _coordinator.NoteSent(SyncDeviceCard.MethodRelay, file.Device.WrittenAt, 0);
                 return true;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -299,6 +306,9 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
             bool unreadable = false;
             string? downloadProblem = null;
             long passBytes = 0;
+            int read = 0;
+            int unreadableCount = 0;
+            long started = Environment.TickCount64;
             SyncKey? passKey = _identity.Key;
             foreach (RelayFileInfo info in files.Where(info => IsSyncFileName(info.Name)))
             {
@@ -318,10 +328,24 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
                     continue;
                 }
 
+                if (GoalHistory?.IsHistoryName(info.Name, SyncFolderService.Extension) == true)
+                {
+                    // A goal history file (ADR 79, GoalHistorySync) read by its own pass; the relay's names allow no other shape than a sync file's.
+                    _seen[info.Name] = info.ETag;
+                    continue;
+                }
+
                 if (info.Size > MaxFileBytes)
                 {
                     _seen[info.Name] = info.ETag;
                     unreadable = true;
+                    read++;
+                    unreadableCount++;
+                    if (passKey is not null)
+                    {
+                        _coordinator.Unreadable?.Report(SyncDeviceCard.MethodRelay, info.Name, "tooBig", _coordinator.DeviceOfName(passKey, info.Name), ownStale: false);
+                    }
+
                     continue;
                 }
 
@@ -334,7 +358,16 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
                     }
 
                     passBytes += download.Bytes.Length;
-                    string? reason = await _coordinator.AcceptSealedAsync(download.Bytes, SyncDeviceCard.MethodRelay);
+                    if (GoalHistoryNames.IsHistoryFile(download.Bytes))
+                    {
+                        // A goal history file (ADR 79, GoalHistorySync): the relay's names allow no other shape than a sync file's, so the header tells.
+                        _seen[info.Name] = download.ETag ?? info.ETag;
+                        continue;
+                    }
+
+                    string? reason = await _coordinator.AcceptSealedAsync(download.Bytes, SyncDeviceCard.MethodRelay, info.Name);
+                    read++;
+                    unreadableCount += reason == SyncCoordinator.CannotReadReason ? 1 : 0;
                     unreadable |= reason == SyncCoordinator.CannotReadReason;
                     if (reason is null || reason == SyncCoordinator.CannotReadReason || reason == SyncCoordinator.OwnFileReason
                         || reason == SyncCoordinator.RemovedDeviceReason || reason == SyncCoordinator.OtherGroupReason)
@@ -354,6 +387,9 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
             }
 
             SetReadProblem(downloadProblem ?? (unreadable ? "Can't read a file on the relay: it's from another device group, or it's damaged." : null));
+            _coordinator.NoteReadPass(SyncDeviceCard.MethodRelay, read, 0, unreadableCount, (int)(Environment.TickCount64 - started));
+            LastPass = (read, unreadableCount);
+            _coordinator.Unreadable?.Prune(SyncDeviceCard.MethodRelay, files.Select(info => info.Name).ToHashSet());
 
             // A lower goal that waited for work hours to end (also when no file changed).
             await _coordinator.RetryGoalAsync();
@@ -362,6 +398,130 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
         {
             _busy.Release();
         }
+    }
+
+    /// <summary>The files the last read pass looked at and how many of them could not be read (SYNC1b's result line).</summary>
+    public (int Files, int Problems) LastPass { get; private set; }
+
+    /// <summary>Forgets what was read (the etags), so the next read downloads every file again; <paramref name="name"/> limits it to one file (SYNC1b "Try again").</summary>
+    public void ForgetSeen(string? name = null)
+    {
+        if (name is null)
+        {
+            _seen.Clear();
+        }
+        else
+        {
+            _seen.Remove(name);
+        }
+    }
+
+    /// <summary>
+    /// "Re-read everything" on the relay (SYNC1b): one listing and one download per sync file, spread to at most
+    /// <see cref="RelayRequestPacer.PerMinute"/> requests a minute (a PC and a phone on one home network share the relay's 120 a minute, and a goal
+    /// history pass may take up to 40), each request taking the same gate as a goal history pass or another read (so never beside one, but the gate is free between paced requests), ended at once by a 429
+    /// answer, and at most <see cref="MaxPassBytes"/> of downloads. Goal history files are skipped (their own pass reads them). Merging is
+    /// idempotent: nothing changes that was already merged.
+    /// </summary>
+    /// <param name="pacer">Spaces the requests; a fake in checks.</param>
+    public async Task<SyncRereadResult> RereadAllAsync(RelayRequestPacer pacer, CancellationToken cancellationToken)
+    {
+        RelayAccess? access = _access;
+        if (_disposed || access is null || _key is null)
+        {
+            return SyncRereadResult.None(SyncDeviceCard.MethodRelay);
+        }
+
+        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+        CancellationToken token = linked.Token;
+        int files = 0;
+        int problems = 0;
+        bool stopped = false;
+        long started = Environment.TickCount64;
+
+        // The gate is held for one request at a time and released while the pacer waits, so this PC's own writes, heartbeats and a history pass
+        // are not blocked for the minutes a paced re-read takes (the pacer's 30 a minute plus a pass's 40 stay under the relay's 120).
+        IReadOnlyList<RelayFileInfo> listed;
+        try
+        {
+            await pacer.WaitAsync(token);
+            await _busy.WaitAsync(token);
+            try
+            {
+                listed = await _network.ListRelayFilesAsync(access, token);
+            }
+            finally
+            {
+                _busy.Release();
+            }
+        }
+        catch (Exception ex) when (IsRelayFailure(ex) || ex is SqliteException)
+        {
+            return new SyncRereadResult(SyncDeviceCard.MethodRelay, 0, 1, pacer.Started, ex is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests });
+        }
+
+        long passBytes = 0;
+        SyncKey? passKey = _identity.Key;
+        foreach (RelayFileInfo info in listed.Where(info => IsSyncFileName(info.Name) && info.Name != _ownName && GoalHistory?.IsHistoryName(info.Name, SyncFolderService.Extension) != true))
+        {
+            if (_disposed || _identity.Key?.SameGroupAs(passKey) != true || passBytes >= MaxPassBytes)
+            {
+                break;
+            }
+
+            if (info.Size > MaxFileBytes)
+            {
+                problems++;
+                continue;
+            }
+
+            try
+            {
+                await pacer.WaitAsync(token);
+                await _busy.WaitAsync(token);
+                try
+                {
+                    RelayDownload? download = await _network.GetRelayFileAsync(access, info.Name, token);
+                    if (download is null)
+                    {
+                        continue;
+                    }
+
+                    passBytes += download.Bytes.Length;
+                    if (GoalHistoryNames.IsHistoryFile(download.Bytes))
+                    {
+                        continue;
+                    }
+
+                    string? reason = await _coordinator.AcceptSealedAsync(download.Bytes, SyncDeviceCard.MethodRelay, info.Name);
+                    files++;
+                    problems += reason == SyncCoordinator.CannotReadReason ? 1 : 0;
+                    _seen[info.Name] = download.ETag ?? info.ETag;
+                }
+                finally
+                {
+                    _busy.Release();
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                stopped = true;
+                break;
+            }
+            catch (Exception ex) when (IsRelayFailure(ex) || ex is SqliteException)
+            {
+                problems++;
+                if (ex is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
+                {
+                    // The relay's answer to too many requests: this run ends here (no retry); the next one is five minutes away.
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+
+        _coordinator.NoteReadPass(SyncDeviceCard.MethodRelay, files, 0, problems, (int)(Environment.TickCount64 - started));
+        return new SyncRereadResult(SyncDeviceCard.MethodRelay, files, problems, pacer.Started, stopped);
     }
 
     /// <summary>
@@ -458,6 +618,7 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
         _pendingWrite?.Cancel();
         _pendingRead?.Cancel();
         _seen.Clear();
+        _coordinator.Unreadable?.ClearAll(SyncDeviceCard.MethodRelay);
         _lastPutEtag = null;
         _ownDirty = true;
         IsConnected = false;
@@ -468,7 +629,9 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
         // Left the group, or joined or made another: the old group's file leaves the relay.
         if (previous is not null && !(previousKey?.SameGroupAs(_identity.Key) ?? _identity.Key is null))
         {
-            _ = ForgetFileAsync(previous, previousName);
+            // The goal history files this PC put there (ADR 79) leave with it: the relay deletes only when a device leaves.
+            IReadOnlyList<string> historyNames = GoalHistory?.OwnNames("relay") ?? [];
+            _ = ForgetFileAsync(previous, previousName, historyNames);
         }
 
         _key = _identity.Key;
@@ -505,6 +668,37 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
     {
         await WriteNowAsync();
         await ReadNowAsync();
+        await HistoryAsync();
+    }
+
+    /// <summary>
+    /// A pass over the goal history files on the relay when one is due (<see cref="GoalHistorySync.RunEvery"/>); at once with
+    /// <paramref name="force"/>. Waits for any write or read in flight; a relay failure is not shown (the files are tried again later).
+    /// </summary>
+    public async Task HistoryAsync(bool force = false)
+    {
+        RelayAccess? access = _access;
+        GoalHistorySync? history = GoalHistory;
+        if (_disposed || access is null || history is null || _key is null)
+        {
+            return;
+        }
+
+        CancellationToken token = _lifetime.Token;
+        await _busy.WaitAsync();
+        try
+        {
+            var store = new RelayGoalHistoryStore(_network, access);
+            await (force ? history.RunAsync(store, token) : history.RunIfDueAsync(store, token));
+        }
+        catch (Exception ex) when (IsRelayFailure(ex) || ex is SqliteException)
+        {
+            // Tried again at the next pass.
+        }
+        finally
+        {
+            _busy.Release();
+        }
     }
 
     // The fallback tick always reads (in case the push stream missed something). It writes only when this PC's data
@@ -518,6 +712,7 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
         }
 
         await ReadNowAsync();
+        await HistoryAsync();
     }
 
     // Keeps the push stream open, waiting longer after each failure (1 s up to 60 s) and starting over once connected.
@@ -633,12 +828,16 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
     // Best effort: a relay that can't be reached keeps the file until its 30-day cleanup.
     // It waits for the write that may be in flight (it was cancelled by the restart, and any write waiting behind it sees
     // the cancelled token and does nothing), so the old file can't land on the relay after the delete.
-    private async Task ForgetFileAsync(RelayAccess access, string ownName)
+    private async Task ForgetFileAsync(RelayAccess access, string ownName, IReadOnlyList<string> historyNames)
     {
         await _busy.WaitAsync();
         try
         {
             await _network.DeleteRelayFileAsync(access, ownName, CancellationToken.None);
+            foreach (string name in historyNames)
+            {
+                await _network.DeleteRelayFileAsync(access, name, CancellationToken.None);
+            }
         }
         catch (Exception ex) when (IsRelayFailure(ex))
         {
@@ -707,6 +906,7 @@ public sealed class SyncRelayService : IDisposable, IRekeyPublisher
             .Concat(_received.Devices.Select(device => device.File.Device.DeviceId))
             .Distinct()
             .Select(id => SyncFolderService.FileNameFor(e.OldKey.GroupId, id))
+            .Concat(GoalHistory?.OwnNames("relay") ?? [])
             .ToList();
         _ = DeleteOldFilesAsync(access, names);
     }

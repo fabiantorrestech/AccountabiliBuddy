@@ -127,6 +127,46 @@ public sealed class SyncCoordinator
     /// <summary>The group's past keys (ADR 56), written into this PC's sealed file and merged from the others'; set by the app.</summary>
     public PastKeysService? PastKeys { get; set; }
 
+    /// <summary>
+    /// The receiver-local record behind this PC's receipts (ADR 86, SYNC1b): what arrived by which method, why a read failed, what each part came
+    /// to. Recording never raises <see cref="OwnDataChanged"/> (receiving a file never triggers a write). Set by the app.
+    /// </summary>
+    public SyncReceiptsStore? Receipts { get; set; }
+
+    /// <summary>
+    /// The Android device roles (ADR 90): this PC's merged list goes in its file and a received file's list is taken in; a change applies by the
+    /// service's rules. Set by the app. A change of the merged list writes this PC's file again.
+    /// </summary>
+    public DeviceRolesService? DeviceRoles
+    {
+        get => _deviceRoles;
+        set
+        {
+            _deviceRoles = value;
+            if (value is not null)
+            {
+                value.HeldChanged += (_, _) => RaiseOwnDataChanged();
+            }
+        }
+    }
+
+    private DeviceRolesService? _deviceRoles;
+
+    /// <summary>This PC's own puts per method, times only (SYNC1b); set by the app.</summary>
+    public SyncSendLog? SendLog { get; set; }
+
+    /// <summary>The files the methods hold but this PC does not take in (SYNC1b); set by the app.</summary>
+    public SyncUnreadableFiles? Unreadable { get; set; }
+
+    /// <summary>The rolling sync log (counts and times only, SYNC1b); set by the app.</summary>
+    public SyncLog? SyncLogger { get; set; }
+
+    /// <summary>Whether this PC's task store can take parts in (open and readable); null counts as ready. Set by the app.</summary>
+    public Func<bool>? TasksReady { get; set; }
+
+    /// <summary>Whether this PC's goal store can take parts in (migrated and readable); null counts as ready. Set by the app.</summary>
+    public Func<bool>? GoalsReady { get; set; }
+
     /// <summary>The day plan was changed here and on another device before they synced: ask which to keep.</summary>
     public event EventHandler<DayPlanClashRequest>? ClashRaised;
 
@@ -189,25 +229,35 @@ public sealed class SyncCoordinator
     /// <exception cref="SqliteException">The history can't be read right now.</exception>
     public Task<SyncFile> BuildOwnFileAsync()
     {
-        return Dispatcher.UIThread.InvokeAsync(BuildOwnFileOnUiThreadAsync);
+        return RunInline ? BuildOwnFileOnUiThreadAsync() : Dispatcher.UIThread.InvokeAsync(BuildOwnFileOnUiThreadAsync);
     }
 
+    /// <summary>
+    /// Runs the public calls on the caller's thread instead of moving them to the UI thread. For check programs only, which have no UI
+    /// thread; the app never sets it.
+    /// </summary>
+    public bool RunInline { get; set; }
+
     /// <summary>Takes in a file another device sealed, carried by <paramref name="method"/> (see <see cref="SyncDeviceCard"/>).</summary>
+    /// <param name="fileName">
+    /// The file's name on a folder, Drive or the relay (null for a QR code or an imported file): it tells whose file it is when it can't be
+    /// read (the names are <see cref="SyncFolderService.FileNameFor"/> of a device) and keys the troubleshooting list. Never logged or shown.
+    /// </param>
     /// <returns>Null when accepted (or already held); otherwise why not, e.g. <see cref="CannotReadReason"/>.</returns>
-    public Task<string?> AcceptSealedAsync(byte[] sealedBytes, string method)
+    public Task<string?> AcceptSealedAsync(byte[] sealedBytes, string method, string? fileName = null)
     {
-        return Dispatcher.UIThread.InvokeAsync(() => AcceptGuardedAsync(sealedBytes, method));
+        return RunInline ? AcceptGuardedAsync(sealedBytes, method, fileName) : Dispatcher.UIThread.InvokeAsync(() => AcceptGuardedAsync(sealedBytes, method, fileName));
     }
 
     // Every way a file arrives (folder, Drive, relay, file, QR) comes through here. A file that opens but is malformed in a
     // way no check foresaw is skipped as unreadable (the same bytes would fail the same way, so the callers don't retry it);
     // it never throws out of a sync loop. A storage failure (SqliteException) still goes to the caller, who reads it again
     // later. Nothing of the file's content is logged or put in the reason.
-    private async Task<string?> AcceptGuardedAsync(byte[] sealedBytes, string method)
+    private async Task<string?> AcceptGuardedAsync(byte[] sealedBytes, string method, string? fileName)
     {
         try
         {
-            return await AcceptOnUiThreadAsync(sealedBytes, method);
+            return await AcceptOnUiThreadAsync(sealedBytes, method, fileName);
         }
         catch (Exception exception) when (exception is not SqliteException and not OperationCanceledException)
         {
@@ -227,6 +277,7 @@ public sealed class SyncCoordinator
 
     private async Task<SyncFile> BuildOwnFileOnUiThreadAsync()
     {
+        using IDisposable timing = AccountabiliBuddy.App.Services.TickDiag.Measure("sync file build");
         TimeZoneInfo zone = _sessions.TimeProvider.LocalTimeZone;
         DateTimeOffset now = _sessions.Now;
         bool historyOff = !_privacy.Current.ActivityLogEnabled;
@@ -256,9 +307,9 @@ public sealed class SyncCoordinator
 
         IReadOnlyList<FocusProfile> profiles = _configuration.Current.Profiles;
         SyncNoise? noise = Noise is null ? null : await Noise();
-        return SyncFileBuilder.Build(card, records, drift, _omitted.IsOmitted, id => ProfileOptions.NameOf(profiles, id),
+        SyncFile built = SyncFileBuilder.Build(card, records, drift, _omitted.IsOmitted, id => ProfileOptions.NameOf(profiles, id),
             _sessions.State.IsRealSession, OwnPlan(), SharedDocuments(), now, zone, oldestSessionStart, TasksOf,
-            _sessions.State.IsPlanning ? _sessions.State.PhaseEndsAt : null) with { Comebacks = Comebacks?.Invoke(), Lunch = Lunch?.Invoke(), Acks = Acks?.Invoke() is { Count: > 0 } acks ? acks : null, Running = RunningNow(profiles), Events = Events?.Invoke(),
+            _sessions.State.IsPlanning ? _sessions.State.PhaseEndsAt : null) with { Comebacks = ShareTaskLists() ? Comebacks?.Invoke() : null, Lunch = Lunch?.Invoke(), Acks = Acks?.Invoke() is { Count: > 0 } acks ? acks : null, Running = RunningNow(profiles, records), Events = Events?.Invoke(),
                 Pickups = PcPickups?.PickupsForOtherPcs(), InputRuns = PcPickups?.InputRunsToday(),
                 ReminderActions = ReminderActions?.Invoke() is { Count: > 0 } actions ? actions : null,
                 Blockers = Blockers?.Invoke(), Beeminder = Beeminder?.Invoke(),
@@ -267,13 +318,74 @@ public sealed class SyncCoordinator
                 // ADR 42: always, read-only, for the phone's start picker (the profiles document travels only once edited).
                 ProfileOptions = profiles.Select(profile => new SyncProfileOption(profile.Id, profile.Name)).ToList(),
                 DefaultProfileId = CountUpProfileId?.Invoke(), Noise = noise,
+                // ADR 92: play or pause another device's noise, until that device acks it.
+                Actions = Actions?.Invoke() is { Count: > 0 } ownActions ? ownActions : null,
                 // ADR 48, 50: the shared lists, each with its tombstones; sealed like everything in the file.
-                NextTasks = NextTasks?.Invoke(), Parked = Parked?.Invoke(), Later = Later?.Invoke(),
+                // ADR 71: a PC that doesn't share its task lists sends none (read by the others as "keeps no shared lists").
+                NextTasks = ShareTaskLists() ? NextTasks?.Invoke() : null,
+                Parked = ShareTaskLists() ? Parked?.Invoke() : null,
+                Later = ShareTaskLists() ? Later?.Invoke() : null,
                 // ADR 56: the past keys, for opening backups; sealed with the current key like everything else.
                 PastKeys = PastKeys?.ForFile(),
                 // This PC's task categories, always listed (empty when it has none), sealed like everything else.
-                Categories = Categories?.Invoke() };
+                Categories = ShareTaskLists() ? Categories?.Invoke() : null,
+                // ADR 65: today's work ended early, times only (never the reason).
+                WorkEnded = WorkEnded?.Invoke(),
+                // ADR 66: the waits running in the background here, times only (never the reason), for the phone's countdown and Cancel.
+                ArmedEnds = ArmedEnds?.Invoke() is { Count: > 0 } armed ? armed : null,
+                // ADR 68: the guidance mode this PC chose, mode and time only; null for a default nobody chose.
+                Guidance = Guidance?.Invoke(),
+                // ADR 86: what this PC holds and applied of the other devices' files; none while it is alone in its group (works alone).
+                Receipts = Receipts?.ForFile(_identity.DeviceId, _received.Active.Select(device => device.File.Device.DeviceId).ToHashSet()),
+                // ADR 90: the merged Android device roles (ids, role words, times), with a change this PC asked for that it has not applied yet.
+                DeviceRoles = DeviceRoles?.ForSync() };
+        // ADR 72: the task history, settle records, Auto-saved list and handovers, while task lists are shared (ADR 71).
+        SyncFile decorated = ShareTaskLists() && DecorateTaskLists is { } decorate ? decorate(built) : built;
+        // ADR 76: the one task list's parts, and the old fields rebuilt from it for older apps (they replace the lists' own).
+        SyncFile withTasks = ShareTaskLists() && TaskModelParts is { } parts ? parts(decorated) : decorated;
+        // ADR 79: the goal lists follow the same switch (none while the goals aren't ready).
+        return ShareTaskLists() && GoalParts is { } goalParts ? goalParts(withTasks) : withTasks;
     }
+
+    /// <summary>ADR 79 (GS3a): adds the five goal parts to this PC's file (<see cref="GoalListSync.Decorate"/>). Set by the app.</summary>
+    public Func<SyncFile, SyncFile>? GoalParts { get; set; }
+
+    /// <summary>ADR 79 (GS3a): takes another device's goal parts in (<see cref="GoalListSync.ReceiveAsync"/>). Set by the app.</summary>
+    public Func<SyncFile, Task<bool>>? MergeGoals { get; set; }
+
+    /// <summary>
+    /// The copy of a received file this PC keeps (<see cref="ReceivedDevicesService"/>, stored in the clear): without what is merged into
+    /// this PC's own sealed stores (the shared lists, ADR 48; the past keys, ADR 56; ADR 76's task parts and the account's Tasks settings; ADR 93's label groups;
+    /// ADR 79's goal parts and the goal history marker), so their text is never kept a second time in the clear. <paramref name="steps"/>
+    /// is the step count to keep (a QR file's, which carries none, keeps the stored one).
+    /// </summary>
+    public static SyncFile KeptCopy(SyncFile file, SyncSteps? steps)
+    {
+        return file with
+        {
+            NextTasks = null, Parked = null, Later = null, PastKeys = null, Steps = steps, Tasks = null, Labels = null, Views = null, TaskLog = null,
+            TaskAccountSettings = null, Goals = null, GoalAreas = null, GoalEntries = null, GoalReminders = null, GoalReviews = null, GoalYearsMerged = null,
+            SessionNotes = null, TagScopes = null, LabelGroups = null,
+        };
+    }
+
+    /// <summary>
+    /// ADR 76: adds the task list's parts (tasks, labels, views, History) and the old task fields rebuilt from it to this PC's file.
+    /// Set by the app once the task list is the source; null before.
+    /// </summary>
+    public Func<SyncFile, SyncFile>? TaskModelParts { get; set; }
+
+    /// <summary>
+    /// ADR 76: reads another device's file into the task list (its task parts, or its old fields), in place of the old lists'
+    /// merges. Set by the app once the task list is the source; null before.
+    /// </summary>
+    public Func<SyncFile, Task<bool>>? MergeTaskModel { get; set; }
+
+    /// <summary>ADR 72: adds the task history, settle records, Auto-saved list and handovers to this PC's file. Set by the app.</summary>
+    public Func<SyncFile, SyncFile>? DecorateTaskLists { get; set; }
+
+    /// <summary>ADR 72: takes those parts in from another device's file (only while task lists are shared). Set by the app.</summary>
+    public Func<SyncFile, Task>? ReceiveTaskLists { get; set; }
 
     /// <summary>Distracted stretches marked in History, folded into the records; read again when they change. Set by the app.</summary>
     public SessionGapsService? Gaps
@@ -321,7 +433,7 @@ public sealed class SyncCoordinator
     public Func<IReadOnlyList<SyncLaterItem>, Task<bool>>? MergeLater { get; set; }
 
     // The running session for the phone's countdown (ADR 26); old scheduled blocks don't count.
-    private SyncRunning? RunningNow(IReadOnlyList<FocusProfile> profiles)
+    private SyncRunning? RunningNow(IReadOnlyList<FocusProfile> profiles, IReadOnlyList<SessionRecord> records)
     {
         SessionState state = _sessions.State;
         // A test session is never sent.
@@ -335,8 +447,10 @@ public sealed class SyncCoordinator
         DateTimeOffset? planningStartedAt = state.IsPlanning ? started : null;
         DateTimeOffset? planningEndsAt = state.IsPlanning ? state.PhaseEndsAt : null;
         return new SyncRunning(ProfileOptions.NameOf(profiles, state.ProfileId), state.FocusStartsAt(_sessions.Now) ?? started, state.FocusEndsAt(_sessions.Now),
-            state.Phase is SessionPhase.ShortBreak or SessionPhase.LongBreak, state.AwaySince,
-            CurrentTask?.Invoke(), state.ProfileId, CountUpProfileId?.Invoke(), planningStartedAt, planningEndsAt, GoingOffAt);
+            // ADR 77: a step away with the timer running goes out as no away, so an older phone keeps counting down to the real end.
+            state.Phase is SessionPhase.ShortBreak or SessionPhase.LongBreak, state.AwayTimerRuns ? null : state.AwaySince,
+            CurrentTask?.Invoke(), state.ProfileId, CountUpProfileId?.Invoke(), planningStartedAt, planningEndsAt, GoingOffAt,
+            SyncFileBuilder.RunningSessionStart(records));
     }
 
     /// <summary>ADR 60: Windows said it is shutting down, with a session running; goes in this PC's last file. Null otherwise.</summary>
@@ -356,6 +470,9 @@ public sealed class SyncCoordinator
 
     /// <summary>ADR 36, 42: the noise player's state, null when it has no sound files; set by the app.</summary>
     public Func<Task<SyncNoise?>>? Noise { get; set; }
+
+    /// <summary>ADR 92: this PC's own actions for other devices (play or pause their noise) still waiting; set by the app.</summary>
+    public Func<IReadOnlyList<SyncAction>>? Actions { get; set; }
 
     /// <summary>ADR 29, 42: the daily focus goal in minutes; set by the app.</summary>
     public Func<int?>? GoalMinutes { get; set; }
@@ -384,7 +501,22 @@ public sealed class SyncCoordinator
     /// <summary>Today's flexible lunch once started on this PC or taken from another device (schema v8); set by the app.</summary>
     public Func<SyncLunch?>? Lunch { get; set; }
 
-    private async Task<string?> AcceptOnUiThreadAsync(byte[] sealedBytes, string method)
+    /// <summary>Today's work ended early (ADR 65), ended here or taken from another PC; times only. Set by the app.</summary>
+    public Func<SyncWorkEnded?>? WorkEnded { get; set; }
+
+    /// <summary>
+    /// ADR 71: this PC shares its task lists (tasks, Later, come-backs, task categories) with the other devices; set by the app. Off,
+    /// none are sent or taken.
+    /// </summary>
+    public Func<bool> ShareTaskLists { get; set; } = () => true;
+
+    /// <summary>The guidance mode chosen here or taken from another device (ADR 68), mode and time only; set by the app.</summary>
+    public Func<SyncGuidance?>? Guidance { get; set; }
+
+    /// <summary>The armed ends running here (ADR 66), times only; set by the app.</summary>
+    public Func<IReadOnlyList<SyncArmedEnd>>? ArmedEnds { get; set; }
+
+    private async Task<string?> AcceptOnUiThreadAsync(byte[] sealedBytes, string method, string? fileName = null)
     {
         if (_identity.Key is not SyncKey key)
         {
@@ -399,11 +531,14 @@ public sealed class SyncCoordinator
 
         if (SyncFileCodec.IsOtherGroups(sealedBytes, key))
         {
+            NoteUnreadable(key, method, fileName, SyncUnreadableFile.OtherGroup);
             return OtherGroupReason;
         }
 
-        if (SyncFileCodec.Open(sealedBytes, key) is not SyncFile file)
+        SyncFileOpenResult opened = SyncFileCodec.TryOpen(sealedBytes, key);
+        if (opened.File is not SyncFile file)
         {
+            NoteUnreadable(key, method, fileName, opened.Code ?? SyncFileOpenFailure.Damaged.ToString().ToLowerInvariant());
             return CannotReadReason;
         }
 
@@ -425,8 +560,19 @@ public sealed class SyncCoordinator
             await Removal.ClearRemovedAsync(sender.DeviceId);
         }
 
+        // ADR 86: the method this file arrived by is recorded before any "already has newer data" decision, so a copy that came late (the
+        // relay delivered first, Drive after) still proves the method works. It reads fine now: it leaves the troubleshooting list.
+        if (fileName is not null)
+        {
+            Unreadable?.Clear(method, fileName);
+        }
+
+        Receipts?.RecordArrival(sender.DeviceId, method, sender.WrittenAt);
+
         ReceivedDevice? stored = _received.Devices.FirstOrDefault(device => device.File.Device.DeviceId == sender.DeviceId);
-        if (stored is not null && sender.WrittenAt < stored.File.Device.WrittenAt)
+        // A phone's stamp is held to when its file arrived (GroupSessions.HeardAt), so a file stamped far ahead can't make its later, honest
+        // files "older" than what is stored (PS1a review, B2).
+        if (stored is not null && sender.WrittenAt < GroupSessions.HeardAt(stored.File.Device, stored.ReceivedAt))
         {
             return $"This PC already has newer data from {sender.Name}.";
         }
@@ -434,22 +580,156 @@ public sealed class SyncCoordinator
         // The shared lists (ADR 48) are merged into this PC's own, encrypted stores below; the copy kept of the sender's file
         // doesn't hold them, so their text isn't kept a second time, in the clear (the sealed bytes it passes on are sealed).
         // The past keys (ADR 56) are merged into their own encrypted store and left out of the copy kept here too.
+        // So are ADR 76's task parts and the account's Tasks settings (the picked calendar id can be the account's address), and ADR 79's
+        // goal parts (KeptCopy).
         // A QR file never carries steps, which reads the same as "switched off": it keeps the stored counts rather than wiping them.
         SyncSteps? steps = method == SyncDeviceCard.MethodQr ? file.Steps ?? stored?.File.Steps : file.Steps;
-        await _received.AcceptAsync(file with { NextTasks = null, Parked = null, Later = null, PastKeys = null, Steps = steps }, method, sealedBytes);
+        await _received.AcceptAsync(KeptCopy(file, steps), method, sealedBytes);
         if (PastKeys is not null)
         {
             await PastKeys.MergeAsync(file.PastKeys);
         }
 
-        if (file.DayPlan is SyncDayPlan plan)
+        // ADR 86: what each part of this file came to here (taken, held back, off, not in the file, refused): kept in the receiver-local record
+        // and sent back in this PC's next file. A part that threw is refused, never lost to the caller.
+        var outcome = new Dictionary<string, string>
         {
-            await ConsiderPlanAsync(plan, sender.DeviceId, sender.Name);
+            ["sessions"] = sender.HistoryOff ? SyncReceiptParts.Absent : SyncReceiptParts.Taken,
+            ["steps"] = file.Steps is null ? SyncReceiptParts.Absent : SyncReceiptParts.Taken,
+            ["lunch"] = file.Lunch is null ? SyncReceiptParts.Absent : SyncReceiptParts.Taken,
+            ["actions"] = file.Actions is null ? SyncReceiptParts.Absent : SyncReceiptParts.Taken,
+        };
+        outcome["dayPlan"] = file.DayPlan is SyncDayPlan plan ? await Guarded(() => ConsiderPlanAsync(plan, sender.DeviceId, sender.Name, sender.WrittenAt)) : SyncReceiptParts.Absent;
+        // ADR 90: the device roles count with the settings part. They merge at once and apply by their own rules (DeviceRolesService), so
+        // a list that waits is still "taken".
+        outcome["settings"] = file.Documents.Count == 0 && file.DeviceRoles is null
+            ? SyncReceiptParts.Absent
+            : await Guarded(async () =>
+            {
+                DeviceRoles?.Receive(file.DeviceRoles);
+                return file.Documents.Count > 0 && await ReceiveDocumentsAsync(file.Documents) ? SyncReceiptParts.Held : SyncReceiptParts.Taken;
+            });
+        foreach ((string code, string state) in await ReceiveSharedListsAsync(file))
+        {
+            outcome[code] = state;
         }
 
-        await ReceiveDocumentsAsync(file.Documents);
-        await ReceiveSharedListsAsync(file);
+        Receipts?.RecordParts(sender.DeviceId, sender.WrittenAt, outcome);
+        CountParts(method, outcome);
+        if (file.Lunch is SyncLunch lunch)
+        {
+            SyncLogger?.Lunch(method, SyncLogDirection.Read, sender.DeviceId, lunch);
+        }
+
         return null;
+    }
+
+    // What the parts of the accepted files came to, per method, until the method's pass is logged (TakePartCounts).
+    private readonly Dictionary<string, (int Taken, int Held, int Refused)> _partCounts = [];
+
+    private void CountParts(string method, IReadOnlyDictionary<string, string> outcome)
+    {
+        (int taken, int held, int refused) = _partCounts.GetValueOrDefault(method);
+        _partCounts[method] = (
+            taken + outcome.Values.Count(state => state == SyncReceiptParts.Taken),
+            held + outcome.Values.Count(state => state == SyncReceiptParts.Held),
+            refused + outcome.Values.Count(state => state == SyncReceiptParts.Refused));
+    }
+
+    /// <summary>The parts taken, held back and refused by the files accepted by <paramref name="method"/> since the last call; the count starts again.</summary>
+    public (int Taken, int Held, int Refused) TakePartCounts(string method)
+    {
+        (int, int, int) counts = _partCounts.GetValueOrDefault(method);
+        _partCounts.Remove(method);
+        return counts;
+    }
+
+    /// <summary>This PC's file reached <paramref name="method"/> (SYNC1b): the send log and the sync log, times and counts only.</summary>
+    public void NoteSent(string method, DateTimeOffset writtenAt, int milliseconds)
+    {
+        SendLog?.Record(method, writtenAt, _sessions.Now);
+        SyncLogger?.Pass(method, SyncLogDirection.Send, files: 1, merged: 0, held: 0, skipped: 0, unreadable: 0, milliseconds);
+        if (Lunch?.Invoke() is SyncLunch lunch)
+        {
+            SyncLogger?.Lunch(method, SyncLogDirection.Send, _identity.DeviceId, lunch);
+        }
+    }
+
+    /// <summary>A read pass over <paramref name="method"/> ended (SYNC1b): one line of counts in the sync log.</summary>
+    public void NoteReadPass(string method, int files, int skipped, int unreadable, int milliseconds)
+    {
+        (int taken, int held, int refused) = TakePartCounts(method);
+        SyncLogger?.Pass(method, SyncLogDirection.Read, files, taken, held, skipped, unreadable, milliseconds, refused);
+    }
+
+    private static async Task<string> Guarded(Func<Task<string>> part)
+    {
+        try
+        {
+            return await part();
+        }
+        catch (Exception ex) when (ex is not SqliteException and not OperationCanceledException)
+        {
+            return SyncReceiptParts.Refused;
+        }
+    }
+
+    /// <summary>
+    /// A file the method holds did not open (or is an old group's leftover): the troubleshooting list gets a line, and when the file's name says
+    /// whose it is, that device's row of the receiver-local record gets the reason (ADR 86 "failed"). Nothing is logged here; the name is only
+    /// matched against <see cref="SyncFolderService.FileNameFor"/> of the devices this PC knows.
+    /// </summary>
+    private void NoteUnreadable(SyncKey key, string method, string? fileName, string reason)
+    {
+        if (fileName is null)
+        {
+            return;
+        }
+
+        Guid? device = DeviceOfName(key, fileName);
+        Unreadable?.Report(method, fileName, reason, device, IsOwnStale(fileName));
+        if (device is Guid owner && reason != SyncUnreadableFile.OtherGroup)
+        {
+            Receipts?.RecordFailure(owner, method, reason, _sessions.Now);
+        }
+    }
+
+    /// <summary>The device a file name is <see cref="SyncFolderService.FileNameFor"/> of (in the current group), among those this PC knows; null when none.</summary>
+    public Guid? DeviceOfName(SyncKey key, string fileName)
+    {
+        foreach (Guid id in KnownDeviceIds())
+        {
+            if (string.Equals(SyncFolderService.FileNameFor(key.GroupId, id), fileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
+
+    private IEnumerable<Guid> KnownDeviceIds()
+    {
+        return _received.Devices.Select(device => device.File.Device.DeviceId)
+            .Concat(Removal?.Removed.Select(removed => removed.DeviceId) ?? [])
+            .Distinct();
+    }
+
+    /// <summary>
+    /// A name that is this PC's own file of an old group (<see cref="PastKeys"/> knows the group ids it left behind): stale, and this PC's to
+    /// remove. A current-group name is never stale here.
+    /// </summary>
+    public bool IsOwnStale(string fileName)
+    {
+        if (PastKeys?.ForFile() is not { } past)
+        {
+            return false;
+        }
+
+        // The current group's own name is never stale, even if the past keys list holds the current group's id (a device linked back in).
+        string? current = _identity.Key?.GroupId;
+        return past.Any(old => old.GroupId != current
+            && string.Equals(SyncFolderService.FileNameFor(old.GroupId, _identity.DeviceId), fileName, StringComparison.OrdinalIgnoreCase));
     }
 
     private static readonly TimeSpan FutureWrittenAtLimit = TimeSpan.FromSeconds(60);
@@ -458,28 +738,101 @@ public sealed class SyncCoordinator
     // A file without them (a QR file, an older app) leaves this PC's lists alone.
     // A file written more than a minute ahead of this PC's clock (the sender's clock runs fast) is not taken for its lists; a
     // later file from it, once the clocks agree, is. Item times past 2 minutes ahead are clamped by the merge itself.
-    private async Task ReceiveSharedListsAsync(SyncFile file)
+    // Returns what each shared part came to for the receipt (ADR 86): off (the switch), refused (a clock too far ahead, a store that is closed,
+    // a part that threw), absent (not in the file), taken.
+    private async Task<IReadOnlyDictionary<string, string>> ReceiveSharedListsAsync(SyncFile file)
     {
-        if (file.Device.WrittenAt > _sessions.Now + FutureWrittenAtLimit)
+        bool hasTasks = file.Tasks is not null || file.Labels is not null || file.Views is not null || file.TaskLog is not null || file.TaskAccountSettings is not null || file.SessionNotes is not null || file.TagScopes is not null || file.LabelGroups is not null;
+        bool hasOld = file.NextTasks is not null || file.Parked is not null || file.Later is not null;
+        bool hasGoals = file.Goals is not null || file.GoalAreas is not null || file.GoalEntries is not null || file.GoalReminders is not null || file.GoalReviews is not null;
+        var states = new Dictionary<string, string>();
+
+        // ADR 71: a PC that doesn't share its task lists doesn't take the others' either.
+        if (!ShareTaskLists())
         {
-            return;
+            states["tasks"] = hasTasks ? SyncReceiptParts.Off : SyncReceiptParts.Absent;
+            states["oldLists"] = hasOld ? SyncReceiptParts.Off : SyncReceiptParts.Absent;
+            states["goals"] = hasGoals ? SyncReceiptParts.Off : SyncReceiptParts.Absent;
+            states["goalHistory"] = hasGoals ? SyncReceiptParts.Off : SyncReceiptParts.Absent;
+            return states;
         }
 
-        if (file.NextTasks is { } nextTasks && MergeNextTasks is not null)
+        if (file.Device.WrittenAt > _sessions.Now + FutureWrittenAtLimit)
+        {
+            states["tasks"] = hasTasks ? SyncReceiptParts.Refused : SyncReceiptParts.Absent;
+            states["oldLists"] = hasOld ? SyncReceiptParts.Refused : SyncReceiptParts.Absent;
+            states["goals"] = hasGoals ? SyncReceiptParts.Refused : SyncReceiptParts.Absent;
+            states["goalHistory"] = hasGoals ? SyncReceiptParts.Refused : SyncReceiptParts.Absent;
+            return states;
+        }
+
+        bool tasksOpen = TasksReady?.Invoke() ?? true;
+        bool goalsOpen = GoalsReady?.Invoke() ?? true;
+        string tasksState = SyncReceiptParts.Taken;
+        try
+        {
+            await MergeSharedTaskPartsAsync(file);
+        }
+        catch (Exception ex) when (ex is not SqliteException and not OperationCanceledException)
+        {
+            tasksState = SyncReceiptParts.Refused;
+        }
+
+        string goalsState = SyncReceiptParts.Taken;
+        try
+        {
+            // ADR 79: the goal lists, under the same switch; a file without them (an older app, a QR file) leaves the goals alone.
+            if (MergeGoals is { } mergeGoals)
+            {
+                await mergeGoals(file);
+            }
+        }
+        catch (Exception ex) when (ex is not SqliteException and not OperationCanceledException)
+        {
+            goalsState = SyncReceiptParts.Refused;
+        }
+
+        // Session notes (ADR 87) merge in ReceiveTaskLists whether or not the task model is wired, so a file whose only task part is notes is not "refused".
+        bool hasModelParts = file.Tasks is not null || file.Labels is not null || file.Views is not null || file.TaskLog is not null || file.TaskAccountSettings is not null || file.TagScopes is not null || file.LabelGroups is not null;
+        states["tasks"] = !hasTasks ? SyncReceiptParts.Absent : tasksOpen && (MergeTaskModel is not null || !hasModelParts) ? tasksState : SyncReceiptParts.Refused;
+        states["oldLists"] = !hasOld ? SyncReceiptParts.Absent : tasksOpen ? tasksState : SyncReceiptParts.Refused;
+        states["goals"] = !hasGoals ? SyncReceiptParts.Absent : goalsOpen && MergeGoals is not null ? goalsState : SyncReceiptParts.Refused;
+        states["goalHistory"] = states["goals"];
+        return states;
+    }
+
+    private async Task MergeSharedTaskPartsAsync(SyncFile file)
+    {
+        if (MergeTaskModel is { } mergeModel)
+        {
+            // ADR 76: one file at a time into the task list (an older app's moves pair within one file).
+            await mergeModel(file with
+            {
+                NextTasks = file.NextTasks is { } next ? CleanNextTasks(next) : null,
+                Parked = file.Parked is { } parkedItems ? CleanParked(parkedItems) : null,
+                Later = file.Later is { } laterItems ? CleanLater(laterItems) : null,
+            });
+        }
+        else if (file.NextTasks is { } nextTasks && MergeNextTasks is not null)
         {
             // A file with a "later" list (even an empty one) comes from a writer that knows ADR 50's fields; one without comes
             // from an older app, whose tasks inherit what this PC holds for them.
             await MergeNextTasks(CleanNextTasks(nextTasks), file.Later is not null);
         }
 
-        if (file.Parked is { } parked && MergeParked is not null)
+        if (MergeTaskModel is null && file.Parked is { } parked && MergeParked is not null)
         {
             await MergeParked(CleanParked(parked));
         }
 
-        if (file.Later is { } later && MergeLater is not null)
+        if (MergeTaskModel is null && file.Later is { } later && MergeLater is not null)
         {
             await MergeLater(CleanLater(later));
+        }
+
+        if (ReceiveTaskLists is { } receive)
+        {
+            await receive(file);
         }
     }
 
@@ -518,18 +871,20 @@ public sealed class SyncCoordinator
             .ToList();
     }
 
-    private async Task ConsiderPlanAsync(SyncDayPlan incoming, Guid fromId, string fromName)
+    // Returns the plan's receipt state (ADR 86): held while it waits for a session to end or for the user's answer, refused when it can't be
+    // read, taken otherwise (taken, kept, or the same).
+    private async Task<string> ConsiderPlanAsync(SyncDayPlan incoming, Guid fromId, string fromName, DateTimeOffset writtenAt)
     {
         // The plan is locked during focus: it waits until the session ends.
         if (_sessions.IsEnforcing)
         {
-            _waitingPlans[fromId] = new WaitingPlan(incoming, fromName);
-            return;
+            _waitingPlans[fromId] = new WaitingPlan(incoming, fromName, writtenAt);
+            return SyncReceiptParts.Held;
         }
 
         if (ReadPlan(incoming) is not DayPlan incomingPlan)
         {
-            return;
+            return SyncReceiptParts.Refused;
         }
 
         SyncDayPlan local = OwnPlan();
@@ -553,14 +908,16 @@ public sealed class SyncCoordinator
                 break;
             case DayPlanSyncDecision.TakeIncoming:
                 await TakePlanAsync(incoming);
-                break;
+                return _takeAfterFocus is not null ? SyncReceiptParts.Held : SyncReceiptParts.Taken;
             case DayPlanSyncDecision.Ask:
                 Ask(local, incoming, incomingPlan, fromId, fromName);
-                break;
+                return SyncReceiptParts.Held;
             case DayPlanSyncDecision.KeepLocal:
             default:
                 break;
         }
+
+        return SyncReceiptParts.Taken;
     }
 
     private void Ask(SyncDayPlan local, SyncDayPlan incoming, DayPlan incomingPlan, Guid fromId, string fromName)
@@ -664,12 +1021,13 @@ public sealed class SyncCoordinator
         _waitingPlans.Clear();
         foreach ((Guid fromId, WaitingPlan plan) in waiting)
         {
-            await ConsiderPlanAsync(plan.Plan, fromId, plan.FromName);
+            string state = await ConsiderPlanAsync(plan.Plan, fromId, plan.FromName, plan.WrittenAt);
+            Receipts?.RecordParts(fromId, plan.WrittenAt, new Dictionary<string, string> { ["dayPlan"] = state });
         }
 
         List<SyncDocument> documents = _waitingDocuments.Values.ToList();
         _waitingDocuments.Clear();
-        await ReceiveDocumentsAsync(documents);
+        _ = await ReceiveDocumentsAsync(documents);
     }
 
     private void OnConfigurationChanged()
@@ -720,12 +1078,11 @@ public sealed class SyncCoordinator
     /// Applies received settings, or keeps them until the focus session ends: like the Profiles tab and Settings,
     /// they are locked then (the newest of each is kept).
     /// </summary>
-    private async Task ReceiveDocumentsAsync(IReadOnlyList<SyncDocument> documents)
+    private async Task<bool> ReceiveDocumentsAsync(IReadOnlyList<SyncDocument> documents)
     {
         if (!_sessions.IsEnforcing)
         {
-            await ApplyDocumentsAsync(documents);
-            return;
+            return await ApplyDocumentsAsync(documents);
         }
 
         foreach (SyncDocument document in documents)
@@ -735,6 +1092,8 @@ public sealed class SyncCoordinator
                 _waitingDocuments[document.Key] = document;
             }
         }
+
+        return true;
     }
 
     /// <summary>
@@ -760,9 +1119,11 @@ public sealed class SyncCoordinator
     }
 
     /// <summary>Applies each received setting edited later than this PC's own, by this PC's rules.</summary>
-    private async Task ApplyDocumentsAsync(IReadOnlyList<SyncDocument> documents)
+    // Returns true when a setting edited later than this PC's own was not adopted yet (a lower goal or a looser change waiting): "held" for the receipt.
+    private async Task<bool> ApplyDocumentsAsync(IReadOnlyList<SyncDocument> documents)
     {
         bool adoptedAny = false;
+        bool held = false;
         foreach (SyncDocument document in documents)
         {
             if (_editTimes.EditedAt(document.Key) is DateTimeOffset localEdit && document.EditedAt <= localEdit)
@@ -785,6 +1146,10 @@ public sealed class SyncCoordinator
                     _editTimes.Adopt(document.Key, adopted);
                     adoptedAny = true;
                 }
+                else
+                {
+                    held = true;
+                }
             }
             catch (Exception ex) when (ex is JsonException or UnsupportedSchemaVersionException)
             {
@@ -798,6 +1163,8 @@ public sealed class SyncCoordinator
             // devices still settle: once one adopted the other's edit time, the file back holds nothing newer for it.
             RaiseOwnDataChanged();
         }
+
+        return held;
     }
 
     /// <summary>
@@ -977,6 +1344,12 @@ public sealed class SyncCoordinator
         return ProfileDocumentSerializer.Serialize(document with { DayPlan = DayPlan.Default, SchemaVersion = OldPhoneProfileSchemaVersion });
     }
 
+    /// <summary>The methods this PC has on, as its card lists them (SYNC1b's board shows one block for each).</summary>
+    public IReadOnlyList<string> OwnMethods() => Methods();
+
+    /// <summary>The day plan clash waiting for an answer (changed here and on another device), or null (SYNC1b's conflicts list).</summary>
+    public DayPlanClashRequest? PendingClash => _pendingClash;
+
     private List<string> Methods()
     {
         SyncSettings settings = _settings.Current;
@@ -1017,6 +1390,14 @@ public sealed class SyncCoordinator
     /// <summary>A new group or none: plans and settings from the old one are no longer this PC's to take.</summary>
     private void ForgetGroupWork()
     {
+        // SYNC1b: the lists of unreadable files are the old group's; the record of what arrived and what was sent goes with a group left for good.
+        Unreadable?.ClearAll();
+        if (_identity.Key is null)
+        {
+            Receipts?.Forget(new HashSet<Guid>(), all: true);
+            SendLog?.Clear();
+        }
+
         _waitingPlans.Clear();
         _waitingDocuments.Clear();
         _takeAfterFocus = null;
@@ -1047,5 +1428,5 @@ public sealed class SyncCoordinator
     /// <summary>The shape DayPlanEditTimeService saves ("dayplan.editedAt").</summary>
     private sealed record PlanEditTime(string Version, DateTimeOffset? EditedAt);
 
-    private sealed record WaitingPlan(SyncDayPlan Plan, string FromName);
+    private sealed record WaitingPlan(SyncDayPlan Plan, string FromName, DateTimeOffset WrittenAt);
 }

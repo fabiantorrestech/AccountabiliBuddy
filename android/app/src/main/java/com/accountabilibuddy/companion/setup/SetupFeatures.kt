@@ -29,10 +29,89 @@ object SetupFeatures {
     const val CALENDAR_EVENTS = "calendar.events"
     const val DAILY_STEPS = "steps.daily"
     const val AUTOSYNC_NUDGE = "sync.autosyncNudge"
+    const val FINISHED_WORK_TAG = "nudge.finishedWorkTag"
+    const val GUIDANCE = "guidance.mode"
+    const val GOALS_REVIEW = "goals.review"
+    const val STEPS_IN_GOALS = "steps.inGoals"
+    const val TASKS_REDESIGN = "tasks.redesign"
+    const val TASK_RING_DEVICES = "tasks.ringDevices"
+    const val SCREEN_TIME_GOALS = "goals.screenTime"
+    const val ESSENTIALS_LOCK = "essentials.lock"
+    const val PHONE_SESSIONS = "session.onPhone"
+    const val EINK_THEME = "appearance.eink"
     private const val PREFS = "setupFeatures"
     private const val VERSIONS = "versions"
 
     val all = listOf(
+        SetupFeature(
+            EINK_THEME, "0.1.83", "E-Ink theme: high contrast for e-ink screens, with Animations Off and Step scrolling in one tap",
+            relevant = { true },
+            // Set up once seen in the assistant, or the E-Ink theme is already in use (Settings › Appearance).
+            setUp = { done(it, EINK_THEME) || it.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("themeName", null) == "EInk" },
+        ),
+        SetupFeature(
+            PHONE_SESSIONS, "0.1.80", "Focus sessions on this phone: start with or without a PC, with app locks from a session profile",
+            relevant = { true },
+            // Set up once seen in the assistant, a session profile was made, or a session on this phone was ever started (the last profile used is remembered for good).
+            setUp = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                done(it, PHONE_SESSIONS) || app.phoneSessionProfiles.all().isNotEmpty() || app.phoneSession.starter.lastProfileId() != null
+            },
+        ),
+        SetupFeature(
+            ESSENTIALS_LOCK, "0.1.79", "How your phone locks (LockMyPhone-Extended or the built-in screen), when it engages, starter apps and the morning lock",
+            relevant = { true },
+            setUp = { done(it, ESSENTIALS_LOCK) },
+        ),
+        SetupFeature(
+            TASKS_REDESIGN, "0.1.79", "Tasks: pages per bin, label and tag, labels, saved views and the view the page opens with",
+            // Only once the one task list is in use; set up once seen in the assistant, or a default view was chosen for the account.
+            relevant = { (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).taskModel.isActive },
+            setUp = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                done(it, TASKS_REDESIGN) || com.accountabilibuddy.shared.tasks.TaskAccountSettingsEdits.isChosen(app.taskModel.lists.value.account?.defaultViewStamp)
+            },
+        ),
+        SetupFeature(
+            SCREEN_TIME_GOALS, "0.1.79", "Goals: screen time in several apps and sites, from the devices you pick (needs Usage access)",
+            // Only once the goals can be used; set up once seen in the assistant, or Usage access is already on (the one thing it needs).
+            relevant = { (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).goals.status.value == com.accountabilibuddy.companion.goals.PhoneGoalStatus.Ready },
+            setUp = { done(it, SCREEN_TIME_GOALS) || com.accountabilibuddy.companion.usage.PhoneUsageReader(it).hasAccess() },
+        ),
+        SetupFeature(
+            TASK_RING_DEVICES, "0.1.79", "Task reminders: which of your devices ring (a PC always rings for its own)",
+            // Only with another phone in the group (a PC alone always rings, a lone phone has nothing to choose); set up once seen, or the list was chosen.
+            relevant = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                app.taskModel.isActive && com.accountabilibuddy.companion.tasks.TaskSettingsActions(app).phones().size > 1
+            },
+            setUp = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                done(it, TASK_RING_DEVICES) || com.accountabilibuddy.shared.tasks.TaskAccountSettingsEdits.isChosen(app.taskModel.lists.value.account?.ringOnStamp)
+            },
+        ),
+        SetupFeature(
+            STEPS_IN_GOALS, "0.1.78", "Steps now live in Goals: add a steps goal in place of the Today ring",
+            // Only for a phone whose Today showed steps and that still tracks them with no steps goal; set up once added, closed or seen.
+            relevant = {
+                val app = it.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                com.accountabilibuddy.companion.ui.UiPrefs.stepsMoved.value == com.accountabilibuddy.companion.today.StepsMovedNote.Show &&
+                    app.steps.state.value.enabled && !com.accountabilibuddy.shared.goals.GoalStepsRules.hasStepsGoal(app.goals.lists.value.liveGoals)
+            },
+            setUp = { done(it, STEPS_IN_GOALS) || com.accountabilibuddy.companion.ui.UiPrefs.stepsMoved.value == com.accountabilibuddy.companion.today.StepsMovedNote.Done },
+        ),
+        SetupFeature(
+            GOALS_REVIEW, "0.1.78", "Goals: the weekly goals review and goal reminders on this phone",
+            // Only once the goals can be used; set up once seen in the assistant, or the review's day was chosen in Settings › Goals.
+            relevant = { (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).goals.status.value == com.accountabilibuddy.companion.goals.PhoneGoalStatus.Ready },
+            setUp = { done(it, GOALS_REVIEW) || com.accountabilibuddy.companion.goals.GoalSettingsPrefs.review.value.day != null },
+        ),
+        SetupFeature(
+            GUIDANCE, "0.1.77", "ProductaBuddy: a companion without the guarding, on all your devices",
+            relevant = { true },
+            // Set up once chosen here or on another device (a waiting switch counts).
+            setUp = { done(it, GUIDANCE) || (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).guidance.state.value.let { state -> state.isChosen || state.pending != null } },
+        ),
         SetupFeature(
             CURBOX, "0.1.58", "Curbox: guided setup, when blocks come back on, hard mode",
             relevant = { CurboxClient(it).findPackage() != null },
@@ -96,6 +175,15 @@ object SetupFeatures {
             // Only for a phone that syncs through the shared folder; set up once seen in the assistant, or the switch is on.
             relevant = { (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).sync.settings.value.folderOn },
             setUp = { done(it, AUTOSYNC_NUDGE) || (it.applicationContext as com.accountabilibuddy.companion.CompanionApp).autosyncNudger.isReady() },
+        ),
+        SetupFeature(
+            FINISHED_WORK_TAG, "0.1.77", "Finished work for the day: tap an NFC tag in your car to end today's work, or wait 10 minutes",
+            // Only with the full-screen work card on and NFC on the phone; set up once seen in the assistant, or a tag is registered.
+            relevant = {
+                com.accountabilibuddy.companion.nudge.NudgeStore(it).load().takeoverOn &&
+                    android.nfc.NfcAdapter.getDefaultAdapter(it) != null
+            },
+            setUp = { done(it, FINISHED_WORK_TAG) || com.accountabilibuddy.companion.nfc.WorkTagStore(it).isSet },
         ),
     )
 

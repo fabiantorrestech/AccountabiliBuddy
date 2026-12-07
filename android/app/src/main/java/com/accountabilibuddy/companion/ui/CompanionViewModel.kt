@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -92,6 +93,48 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     /** The PC the open plan conflict is with. */
     fun conflictPcName(): String? = planFileSync.conflictPcName.takeIf { planFileSync.conflict.value != null }
 
+    /**
+     * Troubleshoot sync (SYNC1c, ADR 86), the last section of Settings › Devices & sync: the board and its actions, the tasks "Changed on both
+     * devices" with the picker, the day plan question and the diagnostics report. Display and maintenance only.
+     */
+    val troubleshootUi: SyncTroubleshootUi by lazy {
+        val app = getApplication<CompanionApp>()
+        SyncTroubleshootUi(
+            troubleshoot = app.syncTroubleshoot,
+            version = app.troubleshootVersion,
+            taskLists = app.taskModel.lists,
+            answerConflict = ::answerTaskConflict,
+            deviceNameOf = ::conflictDeviceName,
+            dayPlanClash = planFileSync.conflict.map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, planFileSync.conflict.value != null),
+            shareReport = { text -> SyncShare.shareReport(app, text) },
+            receiptsSwitch = ({ app.syncReceipts.isOn } to { on: Boolean -> app.syncReceipts.isOn = on }),
+        )
+    }
+
+    // The name of the device that made a version in the picker: this phone, a device of the group, or nobody known.
+    private fun conflictDeviceName(id: String?): String {
+        if (id == null) return "An earlier copy"
+        if (id.equals(sync.deviceId.toString(), ignoreCase = true)) return "This phone"
+        return sync.allReceived.value.firstOrNull { it.file.device.deviceId.toString().equals(id, ignoreCase = true) }?.file?.device?.name ?: "Another device"
+    }
+
+    // A pick in "Changed on both devices": one stamped edit in the task list, no Undo (an Undo would bring the old text back without the choice).
+    // Returns the toast text, or why nothing changed.
+    private fun answerTaskConflict(id: String, conflict: com.accountabilibuddy.shared.tasks.TaskConflict, pick: com.accountabilibuddy.shared.tasks.TaskConflictPick): String? {
+        val tasks = getApplication<CompanionApp>().taskModel
+        if (tasks.isClosed || !tasks.isActive) return "The task list can't be changed right now."
+        var toast: String? = null
+        val changed = tasks.change { lists, self, now ->
+            val result = com.accountabilibuddy.shared.tasks.TaskConflictPicker.answer(
+                lists, id, conflict, pick, java.util.UUID.randomUUID().toString(), self, now,
+            ) { java.util.UUID.randomUUID().toString() }
+            toast = result.toast.ifEmpty { null }
+            result.lists
+        }
+
+        return if (changed) toast else "That one changed again; it is no longer waiting."
+    }
+
     /** Ending the PC's session early: the PC's terms while the dialog is open (a sync file's offer). */
     val endEarlyTerms = MutableStateFlow<EndEarlyTerms?>(null)
 
@@ -139,6 +182,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
      * navigates to it: opening a page never starts, changes or unlocks anything.
      */
     val openRequest = MutableStateFlow<String?>(null)
+
+    /** "End lunch?" is asked (the lunch ✕ on Today or the pinned notification's "End lunch", ADR 88); the shell shows the dialog. */
+    val lunchAsk = MutableStateFlow(false)
 
     init {
         // A PC's answer through the sync files (ADR 42) shows once too.
@@ -322,7 +368,28 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** The Devices tab (ADR 22): the other devices' parts, the group's key and the phone's method switches. */
     val syncReceived = sync.received
-    val syncAllReceived = sync.allReceived
+
+    /**
+     * Every device held, a kept removed one included, AND this phone's own phone sessions (PS2b): what Today, Goals, Stats and the Devices day line count focus
+     * from. Recomputed every 30 seconds while a session runs on this phone, so its open piece grows; with none it follows the received files and the log only.
+     * (This replaces the old `syncAllReceived`: nothing that counts focus may read `sync.allReceived` directly.)
+     */
+    val syncFocusReceived: StateFlow<List<ReceivedDevice>> = run {
+        val app = application as CompanionApp
+        val ticks = flow {
+            var n = 0L
+            while (true) {
+                emit(n++)
+                delay(FOCUS_TICK_MS)
+            }
+        }
+        combine(sync.allReceived, app.phoneSession.running, ticks) { all, running, tick -> Triple(all, running, if (running?.isRunning == true) tick else 0L) }
+            .distinctUntilChanged()
+            .map { (all, _, _) -> app.focusDevices(all) }
+            // Off the main thread (S4): it takes the controller's lock and cuts the 90-day log.
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, sync.allReceived.value)
+    }
     val syncKey = sync.key
     val syncSettings = sync.settings
 
@@ -398,7 +465,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun turnPauseOff() {
         pause.turnOn()
-        message.value = "AccountabiliBuddy is on."
+        message.value = "${com.accountabilibuddy.companion.guidance.AppBrand.name(getApplication())} is on."
         refreshSoon()
     }
 
@@ -445,11 +512,22 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
      * seconds, so a guard page that is open unlocks by itself when the session ends.
      */
     val guardsLock: StateFlow<com.accountabilibuddy.companion.placement.GuardsLock?> =
-        combine(sync.received, getApplication<CompanionApp>().testSession.window, flow { while (true) { emit(Unit); delay(GUARDS_RECHECK_MS) } }) { _, _, _ ->
-            com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), java.time.Instant.now())
+        combine(sync.received, getApplication<CompanionApp>().testSession.window, getApplication<CompanionApp>().phoneSession.running, flow { while (true) { emit(Unit); delay(GUARDS_RECHECK_MS) } }) { _, _, _, _ ->
+            com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), com.accountabilibuddy.companion.guidance.TrustedTime.now())
         }
             .distinctUntilChanged()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), java.time.Instant.now()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), com.accountabilibuddy.companion.guidance.TrustedTime.now()))
+
+    /**
+     * The areas of the lock seam locked now (PS2c): what [guardsLock] does not say. A ProductaBuddy phone session locks only the enforcement its profile turns on,
+     * so the plain Settings stay open and [guardsLock] stays null while its LockMyPhone, Essentials or Curbox rows lock through this.
+     */
+    val guardsAreas: StateFlow<Set<com.accountabilibuddy.shared.session.PhoneLockArea>> =
+        combine(sync.received, getApplication<CompanionApp>().testSession.window, getApplication<CompanionApp>().phoneSession.running, flow { while (true) { emit(Unit); delay(GUARDS_RECHECK_MS) } }) { _, _, _, _ ->
+            com.accountabilibuddy.companion.placement.GuardsLock.areasAt(getApplication(), com.accountabilibuddy.companion.guidance.TrustedTime.now())
+        }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.accountabilibuddy.companion.placement.GuardsLock.areasAt(getApplication(), com.accountabilibuddy.companion.guidance.TrustedTime.now()))
 
     fun openRemoveDevice(deviceId: java.util.UUID) = removeDevice.open(deviceId)
 
@@ -606,6 +684,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
         // The relay's copy of this phone's file goes first, while the group's key is still here (ADR 46).
         relaySource.leaveGroup()
+        // The goal history files this phone put in the sync folder go too (NG1; the PC does the same).
+        folderSource.leaveGroup()
         sync.leave()
         message.value = "Left your device group. What came from your other devices is gone from this phone."
     }
@@ -647,6 +727,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         pcRemote.cancelEndEarly()
     }
 
+    /** "Confirm" during the PC's wait (ADR 66): the dialog closes; the phone sends the end by itself when the wait is over. */
+    fun armEndEarly(reason: String) {
+        val error = pcRemote.armEndEarly(reason)
+        endEarlyTerms.value = null
+        message.value = error ?: "Confirmed: it ends by itself when the wait is over. Cancel from Today or the notification."
+    }
+
     fun finishEndEarly(reason: String) {
         // Only the reason's length goes to the PC (ADR 42); the dialog closes with its answer.
         pcRemote.endEarly(reason)?.let { error ->
@@ -672,7 +759,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
      * included. Every way into a plan change asks this first, so no route gets around it.
      */
     fun planLockedReason(): String? =
-        com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), Instant.now())?.planSentence()
+        com.accountabilibuddy.companion.placement.GuardsLock.at(getApplication(), com.accountabilibuddy.companion.guidance.TrustedTime.now(), com.accountabilibuddy.shared.session.PhoneLockArea.PLAN)?.planSentence()
 
     /** "Change a day" (ADR 37): opens it unless the plan rests. Null when it opened, otherwise why not. */
     fun openPlanDay(): String? {
@@ -924,7 +1011,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         val app = getApplication<CompanionApp>()
         val focus = HeaderSource.focus(app, time)
         val header = HeaderSource.header(app, time, clock, phoneUsage.value?.total?.toMinutes()?.toInt(), focus)
-        val bar = builder.build(time, state.document, state.events, state.dayBar, state.sleep, state.slept, header, focus, (app.lunch.today()?.let { com.accountabilibuddy.companion.model.LocalWindow(java.time.LocalDateTime.ofInstant(it.start, java.time.ZoneId.systemDefault()), java.time.LocalDateTime.ofInstant(it.end, java.time.ZoneId.systemDefault())) }), plan = app.effectivePlan(state))
+        val bar = builder.build(time, state.document, state.events, state.dayBar, state.sleep, state.slept, header, focus, (app.lunch.today(com.accountabilibuddy.companion.guidance.TrustedTime.now())?.let { com.accountabilibuddy.companion.model.LocalWindow(java.time.LocalDateTime.ofInstant(it.start, java.time.ZoneId.systemDefault()), java.time.LocalDateTime.ofInstant(it.end, java.time.ZoneId.systemDefault())) }), plan = app.effectivePlan(state))
         // Today's headline lines and the ring's numbers, from the same focus as the bar.
         val notWorking = com.accountabilibuddy.companion.nudge.NudgeStore(app).load().dayOff == time.toLocalDate()
         val effective = app.effectivePlan(state)
@@ -939,5 +1026,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         // How often the focus-session lock is looked at again for the screens that show it.
         const val LOCK_RECHECK_MS = 15_000L
         const val GUARDS_RECHECK_MS = 5_000L
+
+        // How often the counted focus is built again while a session runs on this phone (its open piece grows).
+        const val FOCUS_TICK_MS = 30_000L
     }
 }

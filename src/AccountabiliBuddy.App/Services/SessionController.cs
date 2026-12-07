@@ -1,6 +1,7 @@
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Engine;
 using AccountabiliBuddy.Core.Storage;
+using AccountabiliBuddy.Core.Sync;
 using Avalonia.Threading;
 
 namespace AccountabiliBuddy.App.Services;
@@ -131,9 +132,37 @@ public sealed class SessionController : IDisposable
         return resume;
     }
 
+    /// <summary>
+    /// ADR 85, rule R1: the session live on another device of the group now, or null. While one is, no real session starts here
+    /// (<see cref="StartManual"/>, <see cref="StartPomodoro"/>, <see cref="StartFocusThenBreak"/> return false); a test session, a
+    /// session already running and putting a saved session back at launch are never held by it. Set by the app.
+    /// </summary>
+    public Func<GroupSessionLive?> LiveElsewhere { get; set; } = static () => null;
+
+    /// <summary>The device whose live session holds Start back, or null when a session may start here.</summary>
+    public GroupSessionLive? StartBlockedBy => _engine.State.IsActive ? null : LiveElsewhere();
+
     public bool StartManual(Guid profileId, TimeSpan? duration)
     {
-        return _engine.StartManual(profileId, duration, PlanningLength());
+        return StartBlockedBy is null && Started(_engine.StartManual(profileId, duration, PlanningLength()));
+    }
+
+    /// <summary>"When I step away" in effect now (ADR 77): kept with each session as it starts. Set by the app.</summary>
+    public Func<StepAwayTimer> StepAwaySetting { get; set; } = () => StepAwayTimerPolicy.Default;
+
+    /// <summary>"When I start a side task" in effect now (ADR 77): kept with each session as it starts. Set by the app.</summary>
+    public Func<StepAwayTimer> SideTaskSetting { get; set; } = () => StepAwayTimerPolicy.Default;
+
+    // A session that just started keeps the step-away and side-task settings it started with (in its state and checkpoint).
+    private bool Started(bool started)
+    {
+        if (started)
+        {
+            _engine.RememberStepAway(StepAwaySetting());
+            _engine.RememberSideTask(SideTaskSetting());
+        }
+
+        return started;
     }
 
     /// <summary>
@@ -166,13 +195,13 @@ public sealed class SessionController : IDisposable
             return false;
         }
 
-        return _engine.StartTest(profileId, TimeSpan.FromMinutes(minutes));
+        return Started(_engine.StartTest(profileId, TimeSpan.FromMinutes(minutes)));
     }
 
     public bool StartPomodoro(Guid profileId, int? totalCycles)
     {
         PomodoroSettings settings = _configuration.Current.PomodoroDefaults with { TotalCycles = totalCycles };
-        return _engine.StartPomodoro(profileId, settings, planning: PlanningLength());
+        return StartBlockedBy is null && Started(_engine.StartPomodoro(profileId, settings, planning: PlanningLength()));
     }
 
     /// <summary>One focus block followed by one break, then the session ends (quick session with a break).</summary>
@@ -180,21 +209,44 @@ public sealed class SessionController : IDisposable
     {
         // One cycle never reaches the long-break count, so the single break is shown as a short break.
         var settings = new PomodoroSettings(focus, breakLength, breakLength, CyclesBeforeLongBreak: 2, TotalCycles: 1);
-        return _engine.StartPomodoro(profileId, settings, breakAfterLastCycle: true, planning: PlanningLength());
+        return StartBlockedBy is null && Started(_engine.StartPomodoro(profileId, settings, breakAfterLastCycle: true, planning: PlanningLength()));
     }
 
-    /// <summary>The user steps away: the countdown pauses until <see cref="Return"/> (see <see cref="StepAwayService"/>).</summary>
+    /// <summary>
+    /// The user steps away until <see cref="Return"/> (see <see cref="StepAwayService"/>): with <paramref name="keepTimerRunning"/> the
+    /// countdown keeps going and enforcement stays on (ADR 77), otherwise the countdown pauses (lunch always pauses it).
+    /// </summary>
     /// <returns>False with no session running or when already away.</returns>
-    public bool StepAway(AwayKind kind)
+    public bool StepAway(AwayKind kind, bool keepTimerRunning)
     {
-        return _engine.StepAway(kind);
+        return _engine.StepAway(kind, keepTimerRunning);
     }
 
-    /// <summary>A side task: the countdown pauses like a step away, enforcement keeps running (see <see cref="StepAwayService"/>).</summary>
-    /// <returns>False with no session running or when already away.</returns>
-    public bool StartSideTask(TimeSpan length)
+    /// <summary>Lunch starts while stepped away with the timer running: the away becomes lunch's (see <see cref="SessionEngine.HoldAwayForLunch"/>).</summary>
+    public bool HoldAwayForLunch()
     {
-        return _engine.StartSideTask(length);
+        return _engine.HoldAwayForLunch();
+    }
+
+    /// <summary>
+    /// "Pause timer" (ADR 76): the countdown freezes until <see cref="Return"/> (Resume) and the session ends that much later, while
+    /// enforcement keeps running as in focus (<see cref="SessionEngine.PauseTimer"/>). Logged apart from stepping away. It never
+    /// shortens a wait, ends the session or unlocks anything.
+    /// </summary>
+    /// <returns>False with no session running or when already away or paused.</returns>
+    public bool PauseTimer()
+    {
+        return _engine.PauseTimer();
+    }
+
+    /// <summary>
+    /// A side task (see <see cref="StepAwayService"/>): enforcement keeps running; with <paramref name="keepTimerRunning"/> the countdown
+    /// keeps going (ADR 77), otherwise it pauses like a step away (never in a break, see <see cref="SessionEngine.StartSideTask"/>).
+    /// </summary>
+    /// <returns>False with no session running or when already away.</returns>
+    public bool StartSideTask(TimeSpan length, bool keepTimerRunning)
+    {
+        return _engine.StartSideTask(length, keepTimerRunning);
     }
 
     /// <summary>+5 minutes on the running side task; <paramref name="reason"/> is what the user typed for it (logged, sealed).</summary>
@@ -339,6 +391,15 @@ public sealed class SessionController : IDisposable
         {
             IsCatchingUp = false;
         }
+    }
+
+    /// <summary>
+    /// Runs one full tick now, the same body as the timer's: the sleep gap is handled first, then <see cref="Ticked"/> is raised, so
+    /// every service re-checks against the current time. Used after waking from sleep.
+    /// </summary>
+    public void TickNow()
+    {
+        OnTick(this, EventArgs.Empty);
     }
 
     private void OnTick(object? sender, EventArgs e)

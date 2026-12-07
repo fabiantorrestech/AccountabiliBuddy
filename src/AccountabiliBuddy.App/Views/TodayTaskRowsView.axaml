@@ -130,7 +130,7 @@
                                                 <mi:MaterialIcon Kind="DragVertical" Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                             </Border>
                                             <!-- The number stays level with the title's first line when the title wraps; the same top margin keeps a one-line row centred. -->
-                                            <TextBlock Grid.Column="1" Classes="display muted" Text="{Binding Number}" FontSize="16" VerticalAlignment="Top" Margin="0,15,0,0" />
+                                            <TextBlock Grid.Column="1" Classes="display muted" Text="{Binding Number}" FontSize="16" VerticalAlignment="Top" Margin="0,15,0,0" IsVisible="{Binding HasNumber}" />
                                             <TextBlock Grid.Column="2" Classes="rowTitle" Classes.stepDone="{Binding IsDone}" Text="{Binding Title}" FontSize="16" FontWeight="Normal"
                                                        TextWrapping="Wrap" VerticalAlignment="Top" Margin="0,15" />
                                             <TextBlock Grid.Column="3" Classes="muted" Text="{Binding StepsText}" FontSize="13" VerticalAlignment="Center" Margin="12,0,0,0" />
@@ -194,7 +194,26 @@
                                                                  KeyDown="OnNewStepKeyDown" />
                                                     </StackPanel>
 
-                                                    <StackPanel Spacing="4" IsVisible="{Binding HasCategoryChoices}">
+                                                    <!-- Tasks redesign 10.25: the label opens the grouped label picker (categories with icons). -->
+                                                    <StackPanel Spacing="4"
+                                                                IsVisible="{Binding $parent[UserControl].((vm:ChecklistViewModel)DataContext).UsesLabelPicker, FallbackValue=False}">
+                                                        <TextBlock Classes="section" Text="Label" />
+                                                        <Button Classes="quiet" Padding="8,4" HorizontalAlignment="Left" Click="OnRowLabelClick"
+                                                                ToolTip.Tip="Pick its label" AutomationProperties.Name="Label">
+                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                <Ellipse Width="10" Height="10" Fill="{Binding CategoryBrush}" Stroke="#80808080" StrokeThickness="1" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding CategoryName}" FontSize="13" VerticalAlignment="Center" />
+                                                                <mi:MaterialIcon Kind="ChevronDown" Width="14" Height="14" VerticalAlignment="Center" Foreground="{DynamicResource Ab.Muted}" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </StackPanel>
+                                                    <StackPanel Spacing="4">
+                                                        <StackPanel.IsVisible>
+                                                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                                                <Binding Path="HasCategoryChoices" />
+                                                                <Binding Path="$parent[UserControl].((vm:ChecklistViewModel)DataContext).UsesCategoryChoices" FallbackValue="False" />
+                                                            </MultiBinding>
+                                                        </StackPanel.IsVisible>
                                                         <TextBlock Classes="section" Text="Category" />
                                                         <ItemsControl ItemsSource="{Binding CategoryChoices}">
                                                             <ItemsControl.ItemsPanel>
@@ -331,14 +350,7 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:TaskCategoryRowViewModel">
                             <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" Margin="0,2">
-                                <ComboBox ItemsSource="{Binding Colors}" SelectedItem="{Binding SelectedColor}" MinWidth="0"
-                                          AutomationProperties.Name="Colour">
-                                    <ComboBox.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ColorChoice">
-                                            <Ellipse Width="14" Height="14" Fill="{Binding Brush}" />
-                                        </DataTemplate>
-                                    </ComboBox.ItemTemplate>
-                                </ComboBox>
+                                <controls:CategoryColorButton />
                                 <TextBox Grid.Column="1" Classes="taskEntry" Text="{Binding Name}" LostFocus="OnCategoryNameLostFocus"
                                          AutomationProperties.Name="Category name">
                                     <TextBox.KeyBindings>
@@ -369,8 +381,7 @@
             </StackPanel>
         </Border>
 
-        <!-- After a delete: "Deleted “…” · Undo" for 10 seconds (the task also waits in Archive > Recently deleted). -->
-        <local:UndoBarView DataContext="{Binding Undo}" />
+        <!-- After a delete the page's toast says "Deleted “…” · Undo" (Tasks redesign 3.8); the task also waits in Archive > Recently deleted. -->
 
         <!-- Ticked tasks, folded. -->
         <Expander Header="{Binding DoneHeader}" IsVisible="{Binding HasDone}" IsExpanded="False" HorizontalAlignment="Stretch" Padding="8,4">

@@ -1,5 +1,6 @@
 using AccountabiliBuddy.App.ViewModels;
 using AccountabiliBuddy.Core.Domain;
+using AccountabiliBuddy.Core.Engine;
 using AccountabiliBuddy.Core.Ports;
 using AccountabiliBuddy.Core.Storage;
 using Avalonia.Threading;
@@ -103,12 +104,30 @@ public sealed class StepAwayService : IDisposable
     /// </summary>
     public Func<bool> HoldsAway { get; set; } = () => false;
 
+    /// <summary>
+    /// "When I step away" for a step away now (ADR 77; the stricter of the setting at the session's start and now). Set by the app;
+    /// the default keeps the timer running.
+    /// </summary>
+    public Func<StepAwayTimer> StepAwaySetting { get; set; } = () => StepAwayTimerPolicy.Default;
+
+    /// <summary>
+    /// "When I start a side task" for a side task now (ADR 77; the stricter of the setting at the session's start and now). Set by the
+    /// app; the default keeps the timer running.
+    /// </summary>
+    public Func<StepAwayTimer> SideTaskSetting { get; set; } = () => StepAwayTimerPolicy.Default;
+
+    /// <summary>True while stepped away with the timer running (ADR 77): blocking stays on and nothing asks "Back to the task?".</summary>
+    public bool TimerRunsWhileAway => _sessions.State.AwayTimerRuns;
+
+    /// <summary>True while the timer is paused ("Pause timer", ADR 76): Resume is <see cref="Return"/>.</summary>
+    public bool IsPaused => _sessions.State.IsPaused;
+
     /// <summary>True during a side task (the screens show its time in amber).</summary>
     public bool IsSideTask => _sessions.State.Away == AwayKind.SideTask;
 
-    /// <summary>"Away · 4:12" while away, "Side task · 6:12" during a side task, else empty.</summary>
+    /// <summary>"Away · 4:12" while away, "Side task · 6:12" during a side task, "Paused · 1:05" while the timer is paused, else empty.</summary>
     public string AwayText => _sessions.State.AwaySince is DateTimeOffset since
-        ? $"{(IsSideTask ? "Side task" : "Away")} · {Clock(_time.GetUtcNow() - since)}"
+        ? $"{(IsSideTask ? "Side task" : IsPaused ? "Paused" : "Away")} · {Clock(_time.GetUtcNow() - since)}{(TimerRunsWhileAway ? " · timer running" : string.Empty)}"
         : string.Empty;
 
     /// <summary>Raised when the user steps away or is back, and every second while away (for <see cref="AwayText"/>).</summary>
@@ -150,12 +169,24 @@ public sealed class StepAwayService : IDisposable
     /// <returns>False with no session running or when already away.</returns>
     public bool StepAway(AwayKind kind)
     {
-        return _sessions.StepAway(kind);
+        // ADR 77: a break or an interruption follows "When I step away" (keep the timer running by default).
+        return _sessions.StepAway(kind, StepAwayTimerPolicy.KeepsTimerRunning(StepAwaySetting(), kind));
     }
 
     public void Return()
     {
         _sessions.Return();
+    }
+
+    /// <summary>
+    /// "Pause timer" from the session menu (ADR 76): the countdown freezes until Resume (<see cref="Return"/>) while blocking and nudges
+    /// keep running; input never asks "Back to the task?". It never shortens a wait or unlocks anything.
+    /// </summary>
+    /// <returns>False with no session running or when already away or paused.</returns>
+    public bool PauseTimer()
+    {
+        CloseCard();
+        return _sessions.PauseTimer();
     }
 
     /// <summary>The shortcut: steps away during a session, or is "I'm back" while away.</summary>
@@ -189,7 +220,13 @@ public sealed class StepAwayService : IDisposable
             return;
         }
 
-        OpenCard(AwayCardKind.SideTaskLength, "How long? The focus clock pauses; blocking and nudges keep running.");
+        // A break never freezes (ADR 77), so the clock pauses only in focus or planning with "When I start a side task" = Pause timer.
+        bool clockPauses = state.IsEnforcing && SideTaskSetting() == StepAwayTimer.PauseTimer;
+        OpenCard(AwayCardKind.SideTaskLength, clockPauses
+            ? "How long? The focus clock pauses; blocking and nudges keep running."
+            : state.IsEnforcing
+                ? "How long? The session timer keeps running, and so do blocking and nudges."
+                : "How long? The break timer keeps running; blocking and nudges are off during a break.");
     }
 
     /// <summary>Starts a side task of 5, 10 or 15 minutes.</summary>
@@ -203,7 +240,8 @@ public sealed class StepAwayService : IDisposable
 
         CloseCard();
         _chimedFor = null;
-        return _sessions.StartSideTask(TimeSpan.FromMinutes(minutes));
+        // ADR 77: "When I start a side task" (keep the timer running by default).
+        return _sessions.StartSideTask(TimeSpan.FromMinutes(minutes), SideTaskSetting() == StepAwayTimer.KeepTimerRunning);
     }
 
     /// <summary>
@@ -224,9 +262,17 @@ public sealed class StepAwayService : IDisposable
 
         if (state.AwaySince is DateTimeOffset since)
         {
+            // A side task asks when its own length is up, whether the timer runs or not (ADR 77).
             if (state.Away == AwayKind.SideTask)
             {
                 CheckSideTask(state, since, now);
+                return;
+            }
+
+            // A paused timer, or a step away with the timer running (ADR 77): enforcement runs as in focus and input never asks
+            // "Back to the task?"; only Resume / I'm back ends it.
+            if (state.Away == AwayKind.Paused || state.AwayTimerRuns)
+            {
                 return;
             }
 

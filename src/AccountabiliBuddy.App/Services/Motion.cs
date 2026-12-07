@@ -1,8 +1,11 @@
+using AccountabiliBuddy.App.Services.Navigation;
 using AccountabiliBuddy.Core.Storage;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Microsoft.Data.Sqlite;
@@ -11,7 +14,7 @@ namespace AccountabiliBuddy.App.Services;
 
 /// <summary>
 /// The app's animations: pages fade and slide in when their tab opens, cards ease their colour, progress bars glide to
-/// their new value. One speed for all of them (Fast, Normal, Slow) or Off (document "motion"). Use from the UI thread.
+/// their new value. One speed for all of them (Fast, Normal, Slow) or Off, where nothing moves (document "motion"). Use from the UI thread.
 /// </summary>
 public sealed class Motion
 {
@@ -94,14 +97,16 @@ public sealed class Motion
             _styles = null;
         }
 
-        if (!IsOn)
-        {
-            return;
-        }
-
         try
         {
-            AddStyles(app);
+            if (IsOn)
+            {
+                AddStyles(app);
+            }
+            else
+            {
+                AddOffStyles(app);
+            }
         }
         catch (Exception)
         {
@@ -121,8 +126,41 @@ public sealed class Motion
         app.Styles.Add(_styles);
     }
 
-    /// <summary>A page coming into view: a short fade and a lift of a few pixels.</summary>
-    public async void Enter(Control page)
+    /// <summary>
+    /// Motion Off (owner 2026-11-16: nothing moves, for e-ink screens): no transitions anywhere, including the Fluent theme's own
+    /// (scroll bars, toggle switches, buttons), and "working" bars that stand still half full instead of sliding. Styles added to
+    /// App.Styles last beat the theme's; a view's own transitions are switched off by its <see cref="Gate"/> or a class.
+    /// </summary>
+    private void AddOffStyles(Application app)
+    {
+        _styles =
+        [
+            new Style(x => x.Is<Control>()) { Setters = { new Setter(Animatable.TransitionsProperty, null) } },
+            new Style(x => x.OfType<ProgressBar>().Class(":indeterminate"))
+            {
+                Setters = { new Setter(Avalonia.Controls.Primitives.TemplatedControl.TemplateProperty, StillBusyBar()) },
+            },
+        ];
+        app.Styles.Add(_styles);
+    }
+
+    // An indeterminate bar drawn still: its track with the left half filled.
+    private static FuncControlTemplate<ProgressBar> StillBusyBar() => new((bar, _) =>
+    {
+        var fill = new Border { CornerRadius = new CornerRadius(2) };
+        fill.Bind(Border.BackgroundProperty, bar.GetObservable(TemplatedControl.ForegroundProperty));
+        var halves = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        halves.Children.Add(fill);
+        var track = new Border { CornerRadius = new CornerRadius(2), MinHeight = 4, Child = halves };
+        track.Bind(Border.BackgroundProperty, bar.GetObservable(TemplatedControl.BackgroundProperty));
+        return track;
+    });
+
+    /// <summary>
+    /// A page coming into view: a short fade and a lift of a few pixels. <paramref name="still"/> (the page's header, owner 2026-11-29)
+    /// is held in place while the rest lifts, so it fades without moving.
+    /// </summary>
+    public async void Enter(Control page, Control? still = null)
     {
         if (!IsOn)
         {
@@ -132,18 +170,50 @@ public sealed class Motion
 
         var lift = page.RenderTransform as TranslateTransform ?? new TranslateTransform();
         page.RenderTransform = lift;
+        TranslateTransform? hold = null;
+        if (still is not null)
+        {
+            hold = still.RenderTransform as TranslateTransform ?? new TranslateTransform();
+            still.RenderTransform = hold;
+        }
+
         try
         {
+            // The hold runs the lift backwards on the same clock, so the two cancel out frame by frame.
             await Task.WhenAll(
                 Fade(Visual.OpacityProperty, 0.0, 1.0).RunAsync(page),
-                Fade(TranslateTransform.YProperty, 10.0, 0.0).RunAsync(lift));
+                Fade(TranslateTransform.YProperty, 10.0, 0.0).RunAsync(lift),
+                hold is null ? Task.CompletedTask : Fade(TranslateTransform.YProperty, -10.0, 0.0).RunAsync(hold));
         }
         catch (Exception)
         {
             // Never leave a page half-faded.
             page.Opacity = 1;
             lift.Y = 0;
+            if (hold is not null)
+            {
+                hold.Y = 0;
+            }
         }
+    }
+
+    /// <summary>
+    /// A back / forward move's page slide (owner 2026-11-14): <paramref name="outgoing"/> fades out toward the left (forward) or right
+    /// (back), <paramref name="apply"/> puts the place back and returns the page now showing, which fades in from the other side
+    /// (<see cref="HistorySlidePlan"/>). Speeds follow Settings > Animations; with Animations Off the place is applied at once and
+    /// no transform is touched. The run can be cut short with <see cref="HistorySlideRun.FinishNow"/>.
+    /// </summary>
+    public HistorySlideRun HistorySlide(Control outgoing, Func<Control> apply, HistoryDirection direction)
+    {
+        var run = new HistorySlideRun(outgoing, apply, direction, Scale(HistorySlidePlan.OutDuration), Scale(HistorySlidePlan.InDuration));
+        if (!IsOn)
+        {
+            run.FinishNow();
+            return run;
+        }
+
+        run.Start();
+        return run;
     }
 
     private Animation Fade(AvaloniaProperty property, double from, double to) => new()

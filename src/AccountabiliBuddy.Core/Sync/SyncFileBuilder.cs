@@ -58,11 +58,12 @@ public static class SyncFileBuilder
                 bool added = counted.Record.Mode == SessionMode.Added;
                 string? profile = added ? null : profileName(counted.Record.ProfileId);
                 IReadOnlyList<SessionTask>? tasks = tasksOf?.Invoke(counted.Record.StartedAt);
-                // The running session goes whole, except for its planning stage and time with the PC off (not focus time): the devices
-                // count focus from when planning ended. Its other away stretches come out once it has ended.
-                IReadOnlyList<AwayStretch> cut = counted.Record.Away is not { Count: > 0 } away ? []
-                    : counted.Running ? away.Where(stretch => stretch.Kind is AwayKind.Planning or AwayKind.DeviceOff).ToList()
-                    : away;
+                // Every away stretch is cut out of the session's pieces, running or ended (pause, lunch, step away, the planning stage, time
+                // with the device off: never focus anywhere, ADR 77, owner "cut paused time", PS1a review B1). A stretch still going ends the
+                // piece before it where it began (its start is all the writer needs: Step away has no awaySince), and the open piece that
+                // follows starts when the file is written; it counts nothing until the user is back. The devices count focus from when
+                // planning ended.
+                IReadOnlyList<AwayStretch> cut = counted.Record.Away is not { Count: > 0 } away ? [] : away;
                 if (cut.Count == 0)
                 {
                     return [new SyncSession(counted.Record.StartedAt, counted.Running ? null : counted.End, profile, added, tasks)];
@@ -79,9 +80,13 @@ public static class SyncFileBuilder
                     pieces.Add((from, from));
                 }
 
-                return pieces.Select((piece, index) => new SyncSession(
-                    piece.Start, counted.Running && piece.End >= counted.End ? null : piece.End, profile, added, index == 0 ? tasks : null,
-                    OffMinutesBefore(cut, piece.Start)));
+                // The checklist goes with the first piece, and with the open piece of a running session too (a reader of the running
+                // session finds it there, however many away stretches were cut before it; goal attribution joins the pieces as before).
+                return pieces.Select((piece, index) =>
+                {
+                    bool open = counted.Running && piece.End >= counted.End;
+                    return new SyncSession(piece.Start, open ? null : piece.End, profile, added, index == 0 || open ? tasks : null, OffMinutesBefore(cut, piece.Start));
+                });
             })
             .Where(session => session.End is not DateTimeOffset end || end > from)
             .ToList();
@@ -92,11 +97,23 @@ public static class SyncFileBuilder
         return new SyncFile(SyncFile.CurrentFormatVersion, written, sessions, marks, dayPlan, documents, coversFrom);
     }
 
+    /// <summary>
+    /// The start of the session running now: the newest recorded session that isn't added by hand, when it has no end (the one
+    /// <see cref="Build"/> sends as running, and the key of its checklist); null when there is none. Goes in <c>running.sessionStartedAt</c>.
+    /// </summary>
+    /// <param name="records">Newest first (<see cref="SessionHistoryBuilder.Build"/>).</param>
+    public static DateTimeOffset? RunningSessionStart(IReadOnlyList<SessionRecord> records)
+    {
+        SessionRecord? newest = records.FirstOrDefault(record => record.Mode != SessionMode.Added);
+        return newest is { EndedAt: null } ? newest.StartedAt : null;
+    }
+
     // ADR 60: the time with the PC off that ended where this piece starts; only times travel, never why.
     private static int? OffMinutesBefore(IReadOnlyList<AwayStretch> cut, DateTimeOffset pieceStart)
     {
         double minutes = cut.Where(stretch => stretch.Kind == AwayKind.DeviceOff && stretch.To == pieceStart).Sum(stretch => (stretch.To - stretch.From).TotalMinutes);
-        return minutes >= 1 ? (int)Math.Round(minutes) : null;
+        // Half-up, the same on every device (the phone's Math.round): 30 min 30 s is 31, 31 min 30 s is 32; under a minute is none.
+        return minutes >= 1 ? (int)Math.Round(minutes, MidpointRounding.AwayFromZero) : null;
     }
 
     /// <summary>
@@ -114,7 +131,21 @@ public static class SyncFileBuilder
         // The shared lists with their tombstones (ADR 48) stay out too: a QR file takes no part in them, and a file without them leaves them alone.
         // The past keys (ADR 56) stay out of QR codes too: they are only for the sealed files of the sync methods.
         // The category list (name and colour per category) stays out too: the QR code's room goes to sessions, and a file without it leaves the receiver's copy alone.
-        file = file with { Events = null, NextTasks = null, Parked = null, Later = null, PastKeys = null, Categories = null };
+        // ADR 72's history, settled records, Auto-saved list and handovers stay out for the same reasons.
+        // ADR 76's task list (tasks, labels, views, History) never goes in a QR file: it is private text, and it would not fit. Nor do the
+        // account's Tasks settings, which go with it, nor ADR 89's tag scopes (they go with the labels). ADR 79's goal parts never go either (private text; a file without them leaves the
+        // receiver's goals alone), nor the goal history marker (GS1b: QR files carry nothing of the history). ADR 86's receipts stay out too: the
+        // QR codes' room goes to sessions, so a QR-only pair is judged from the card's seen map ("older app: no per-part receipt").
+        // ADR 90's device roles stay in (ids, role words and times: a QR-only phone learns its role from the PC); ADR 91's steps switch is
+        // Android-to-Android only, so it stays out. ADR 93's label groups go with the labels: never in a QR file (their names are private text).
+        file = file with
+        {
+            Events = null, NextTasks = null, Parked = null, Later = null, PastKeys = null, Categories = null,
+            TaskHistory = null, PastSettled = null, AutoSaved = null, Handovers = null, HandoverAcks = null,
+            Tasks = null, Labels = null, Views = null, TaskLog = null, TaskAccountSettings = null,
+            Goals = null, GoalAreas = null, GoalEntries = null, GoalReminders = null, GoalReviews = null, GoalYearsMerged = null,
+            Receipts = null, SessionNotes = null, TagScopes = null, StepsTracking = null, LabelGroups = null,
+        };
         DateTimeOffset writtenAt = file.Device.WrittenAt;
         DateTimeOffset todayStart = StartOfDay(writtenAt, zone);
         List<SyncSession> sessions = file.Sessions

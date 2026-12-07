@@ -1,6 +1,7 @@
 package com.accountabilibuddy.companion
 
 import android.app.Application
+import kotlinx.coroutines.flow.update
 import android.os.Build
 import android.provider.Settings
 import com.accountabilibuddy.companion.data.CompanionStore
@@ -35,6 +36,7 @@ import com.accountabilibuddy.shared.sync.SyncAction
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.stateIn
@@ -101,6 +103,18 @@ class CompanionApp : Application() {
     /** The phone's master switch and car pause. */
     val pause by lazy { com.accountabilibuddy.companion.pause.PauseStore(this) }
 
+    /** ADR 68: AccountabiliBuddy (guarding) or ProductaBuddy (companion only), one synced choice for every device. */
+    val guidance by lazy { com.accountabilibuddy.companion.guidance.GuidanceStore(this) }
+
+    /** ADR 69: the settings the phone keeps per mode; they follow the mode as it switches. */
+    val modeSettings by lazy { com.accountabilibuddy.companion.guidance.PhoneModeSettings(this) }
+
+    /** Phone-run focus sessions (ADR 85, PS2a): the sealed store, the session's own trusted clock, the alarms, the controller that is their only writer. */
+    val phoneSession by lazy { com.accountabilibuddy.companion.session.PhoneSessionRuntime(this) }
+
+    /** The phone session profiles (PS2c reads them: lock scope, essentials hook, Curbox; PS3b edits them). Phone-local, never synced. */
+    val phoneSessionProfiles by lazy { com.accountabilibuddy.companion.session.PhoneSessionProfiles(this) }
+
     /** Today's flexible lunch, the same on every device (schema v8). */
     val lunch by lazy { com.accountabilibuddy.companion.lunch.LunchStore(this) }
 
@@ -112,14 +126,18 @@ class CompanionApp : Application() {
     /** ADR 58: the phone's own calendar rules; they stay on this phone (never synced, backed up or sent to the watch). */
     val calendarRules by lazy { com.accountabilibuddy.companion.calendar.CalendarRulesStore(this) }
 
+    /** The categories chosen by hand on this phone's own calendar events (ADR 64). */
+    val eventClassifications by lazy { com.accountabilibuddy.companion.calendar.EventClassificationStore(this) }
+
     /** ADR 58: lays classified calendar events over the stored day plan for the guards and displays; the stored plan itself when the feature is off. */
     val calendarOverlay by lazy {
         val pcFiles = com.accountabilibuddy.companion.calendar.PcFileEventsCache()
         com.accountabilibuddy.companion.calendar.CalendarOverlay(
             rulesStore = calendarRules,
+            classifications = eventClassifications,
             firstKnown = com.accountabilibuddy.companion.calendar.FirstKnownStore(File(filesDir, "companion/calendar-first-known.json")),
             reader = com.accountabilibuddy.companion.calendar.PhoneCalendarReader(this),
-            sessionRunning = { now -> com.accountabilibuddy.companion.placement.PlacementSession.current(this, now, ignoreOff = true) != null },
+            sessionRunning = { now -> com.accountabilibuddy.companion.placement.PlacementSession.locking(this, now, com.accountabilibuddy.shared.session.PhoneLockArea.OTHER_SETTINGS) != null },
             pcFiles = { pcFiles.filesOf(sync.received.value) },
             countedFocus = { now, zone -> countedFocusWindows(now, zone) },
             onOwnEventsChanged = { appScope.launch { Refresher.refresh(this@CompanionApp) } },
@@ -128,11 +146,35 @@ class CompanionApp : Application() {
     }
 
     /**
-     * The day plan the guards and displays read (ADR 58): the stored plan with classified calendar events over it. Plan editors, sync and
-     * backup keep using `document.dayPlan`. The same instance comes back while the feature is off.
+     * The day plan the guards and displays read (ADR 58): the stored plan with classified calendar events over it, and the work a PC
+     * ended early today (ADR 65). Plan editors, sync and backup keep using `document.dayPlan`. The same instance comes back while
+     * neither applies.
      */
-    fun effectivePlan(state: com.accountabilibuddy.companion.data.CompanionState = store.state.value): com.accountabilibuddy.companion.model.DayPlan =
-        calendarOverlay.effective(state.document.dayPlan, state.sleep::fallbackNightBefore)
+    fun effectivePlan(state: com.accountabilibuddy.companion.data.CompanionState = store.state.value): com.accountabilibuddy.companion.model.DayPlan {
+        val plan = calendarOverlay.effective(state.document.dayPlan, state.sleep::fallbackNightBefore)
+        val ended = workEndedToday()
+        return if (ended.isEmpty()) plan else plan.copy(endedWork = ended)
+    }
+
+    /**
+     * Today's work ended early by Start shutdown on a PC (ADR 65), as local windows: the newest edit for today among the received
+     * files wins (an undo leaves none). Empty before sync starts, or when no PC sent any. "Today" is the PC's plan date, which runs
+     * until 4:00 AM (ShutdownService.PlanDateOf).
+     */
+    fun workEndedToday(now: java.time.Instant = java.time.Instant.now()): List<com.accountabilibuddy.companion.model.LocalWindow> {
+        if (!::sync.isInitialized) return emptyList()
+        val zone = java.time.ZoneId.systemDefault()
+        val today = now.atZone(zone).minusHours(4).toLocalDate()
+        val received = com.accountabilibuddy.shared.sync.SyncWorkEnded.newestFor(sync.received.value.map { it.file }, today, now)
+        // ADR 67: work finished on this phone counts here at once; the newest edit for today wins, as with a PC's.
+        val own = phoneWorkEnded.forDate(today)
+        val newest = listOfNotNull(received, own).maxByOrNull { it.editedAt } ?: return emptyList()
+        return newest.windows.map { window ->
+            com.accountabilibuddy.companion.model.LocalWindow(
+                java.time.LocalDateTime.ofInstant(window.start, zone), java.time.LocalDateTime.ofInstant(window.end, zone),
+            )
+        }
+    }
 
     private var calendarObserver: android.database.ContentObserver? = null
 
@@ -160,7 +202,7 @@ class CompanionApp : Application() {
 
     // The stretches the devices' sessions counted as focus, for leaving them out of a Work event's Budget credit (an open session runs to now).
     private fun countedFocusWindows(now: java.time.Instant, zone: java.time.ZoneId): List<com.accountabilibuddy.companion.model.LocalWindow> =
-        sync.allReceived.value.flatMap { it.file.sessions }
+        focusDevices().flatMap { com.accountabilibuddy.shared.sync.GroupSessions.closeOpenPieces(it.file, it.receivedAt, now).sessions }
             .filter { !it.added }
             .map { com.accountabilibuddy.companion.model.LocalWindow(java.time.LocalDateTime.ofInstant(it.start, zone), java.time.LocalDateTime.ofInstant(it.end ?: now, zone)) }
             .filter { it.end.isAfter(it.start) }
@@ -179,6 +221,65 @@ class CompanionApp : Application() {
         appScope.launch { runCatching { driveSource.syncNow() } }
         relaySoon()
     }
+
+    /**
+     * PS2b (B13): this phone's file is written now by every way that is on: the sync folder, Drive and the relay (each does nothing while its switch is off;
+     * the write gate still skips a file that did not change inside its heartbeat, which is 2 minutes while a phone session runs).
+     */
+    fun sendOwnFileNow() {
+        synchronized(ownFileLock) {
+            ownFilePending = true
+            if (ownFileJob != null) return
+            ownFileJob = appScope.launch {
+                // Debounced (Q1183): a burst of state changes is one round of passes, and a change that comes during the passes gets one more round.
+                while (true) {
+                    kotlinx.coroutines.delay(OWN_FILE_DEBOUNCE_MS)
+                    synchronized(ownFileLock) {
+                        if (!ownFilePending) {
+                            ownFileJob = null
+                            return@launch
+                        }
+                        ownFilePending = false
+                    }
+                    runOwnFilePasses()
+                }
+            }
+        }
+    }
+
+    /**
+     * The heartbeat alarm's receiver (S3): the passes run NOW, all three at once, and this returns when they are done or after [timeoutMs], so the receiver
+     * can keep the phone awake (`goAsync`) until the file is out. Anything asked for meanwhile is covered by these passes.
+     */
+    suspend fun sendOwnFileAndWait(timeoutMs: Long) {
+        synchronized(ownFileLock) { ownFilePending = false }
+        // The passes block on sockets and files that cancellation can't interrupt: the wait is a timed join on their own thread, so the receiver is held for
+        // [timeoutMs] at most (V-S1); the passes go on after it.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.accountabilibuddy.companion.session.PhoneSessionBoundedWait.run(timeoutMs) { kotlinx.coroutines.runBlocking { runOwnFilePasses() } }
+        }
+    }
+
+    private suspend fun runOwnFilePasses() = kotlinx.coroutines.coroutineScope {
+        launch { runCatching { folderSource.syncNow() } }
+        launch { runCatching { driveSource.syncNow() } }
+        launch { runCatching { relaySource.syncNow() } }
+    }
+
+    private val ownFileLock = Any()
+    private val OWN_FILE_DEBOUNCE_MS = 1_500L
+    private var ownFilePending = false
+    private var ownFileJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * PS2b: every device's counted sessions and this phone's own phone sessions, for everything that counts focus (Today, Stats, goals, the focus day, the
+     * watch's total, the Work-event credit). Device lists, receipts and removal keep to [SyncCoordinator.allReceived]; `allReceived` is read only through
+     * here or in a list, and a check scans for any other use.
+     */
+    fun focusDevices(all: List<com.accountabilibuddy.companion.sync.ReceivedDevice> = sync.allReceived.value): List<com.accountabilibuddy.companion.sync.ReceivedDevice> =
+        com.accountabilibuddy.companion.session.PhoneSessionFiles.focusFiles(
+            all, com.accountabilibuddy.companion.session.PhoneSessionFiles.ownDevice(phoneSession.controller.syncInput(), sync.deviceId, deviceName, appVersion()),
+        )
 
     private var driveCarry: kotlinx.coroutines.Job? = null
 
@@ -207,6 +308,31 @@ class CompanionApp : Application() {
     lateinit var noise: com.accountabilibuddy.companion.noise.NoisePlayer
         private set
 
+    /** The other devices' noise players and the commands for them (ADR 42, 36, 92). */
+    lateinit var pcNoise: PcNoiseRemote
+
+    /** The noise commands the other devices send this phone (ADR 92). */
+    lateinit var noiseInbox: com.accountabilibuddy.companion.sync.NoiseActionInbox
+
+    // When this phone's player last changed what the other devices see (ADR 92): the "at" of its file's noise, so a file written
+    // again with nothing new stays the same.
+    @Volatile
+    private var ownNoiseShown: Pair<com.accountabilibuddy.shared.sync.SyncNoise, java.time.Instant>? = null
+
+    /** This phone's noise player for its file (ADR 92); null until it is set up or while no sound folder is chosen. */
+    private fun ownNoise(): com.accountabilibuddy.shared.sync.SyncNoise? {
+        if (!::noise.isInitialized) return null
+        val state = noise.state.value
+        if (!state.hasFolder || state.fileCount == 0) return null
+        val now = com.accountabilibuddy.shared.sync.SyncNoise(state.playing, state.title, noise.settings.value.volume / 100.0, noise.lockedOut(), java.time.Instant.EPOCH)
+        val shown = ownNoiseShown
+        val at = if (shown != null && shown.first == now) shown.second else java.time.Instant.now().also { ownNoiseShown = now to it }
+        return now.copy(at = at)
+    }
+
+    /** "How your phone locks" (ADR 73): LockMyPhone-Extended or the built-in essentials screen. */
+    val lockScreen by lazy { com.accountabilibuddy.companion.essentials.LockScreenChoice(this) }
+
     /** The essential apps (allowed, the essentials screen), folders, and the LockMyPhone-Extended hardcore profile. */
     val essentials by lazy { com.accountabilibuddy.companion.essentials.EssentialsStore(this) }
     /** The night's essentials (Settings → Sleep): from bedtime until the wake time. */
@@ -223,7 +349,7 @@ class CompanionApp : Application() {
     val smartBedtime by lazy { com.accountabilibuddy.companion.engine.SmartBedtimeService(this) }
 
     /** Auto-backup of this phone's settings to a chosen folder. */
-    val autoBackup by lazy { com.accountabilibuddy.companion.backup.AutoBackup(this, appVersion()) }
+    val autoBackup by lazy { com.accountabilibuddy.companion.backup.AutoBackup(this) }
 
     /** This app's version, e.g. "0.1.99". */
     fun versionName(): String = appVersion()
@@ -246,8 +372,95 @@ class CompanionApp : Application() {
     /** What the user did here for a PC (ADR 26), until that PC acknowledges it. */
     val actions by lazy { com.accountabilibuddy.companion.sync.ActionStore(this) }
 
+    /** Developer switch: a notification when sync reaches each device (off by default). */
+    val syncReceipts by lazy { com.accountabilibuddy.companion.sync.SyncReceipts(this) }
+
+    /**
+     * SYNC1c (ADR 86): the receiver-local record behind this phone's receipts, its send log, the files the methods hold that it does not take in,
+     * the rolling sync log and the troubleshooting actions. Device-local private files (allowBackup is off and no backup kind holds them), never
+     * sent as they are; the log holds counts and times only.
+     */
+    val syncReceiptsStore by lazy { com.accountabilibuddy.companion.sync.SyncReceiptsStore(File(filesDir, "companion/sync-receipts.json")) }
+    val syncSendLogStore by lazy { com.accountabilibuddy.companion.sync.SyncSendLogStore(File(filesDir, "companion/sync-sendlog.json")) }
+    val syncUnreadable by lazy {
+        com.accountabilibuddy.shared.sync.SyncUnreadableFiles { java.time.OffsetDateTime.ofInstant(com.accountabilibuddy.companion.guidance.TrustedTime.now(), java.time.ZoneOffset.UTC) }
+    }
+    val syncLog by lazy {
+        com.accountabilibuddy.shared.sync.SyncLog(File(filesDir, "companion/sync.log")) { java.time.OffsetDateTime.ofInstant(com.accountabilibuddy.companion.guidance.TrustedTime.now(), java.time.ZoneOffset.UTC) }
+    }
+    val syncTroubleshoot by lazy {
+        com.accountabilibuddy.companion.sync.SyncTroubleshoot(
+            sync, { listOf(folderSource, driveSource, relaySource) }, goalHistory,
+            { com.accountabilibuddy.companion.guidance.TrustedTime.now() }, { java.time.ZoneId.systemDefault() }, appVersion(),
+            notes = { phoneSession.troubleshootLines() },
+        )
+    }
+
+    /** Moves whenever something the troubleshooting board shows changed (a receipt, a send, an unreadable file, a file received). */
+    val troubleshootVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Work finished on this phone (ADR 67), written into its sync file for the PCs. */
+    val phoneWorkEnded by lazy { com.accountabilibuddy.companion.sync.PhoneWorkEndedStore(this) }
+
     /** The shared next-session tasks and come-backs (ADR 48): items with edit times, merged with the other devices' lists. */
     val sharedLists by lazy { com.accountabilibuddy.companion.sync.SharedListsStore(this) }
+    /** AR1c (ADR 87): every device's session notes, for the Archive; sealed, never logged. */
+    val sessionNotes by lazy {
+        com.accountabilibuddy.companion.sync.SessionNotesStore(this).also { store ->
+            // A count only, never text: the stored notes could not be opened, so they are kept untouched and the store is read-only for this run.
+            if (store.unreadableCount > 0) android.util.Log.w("SessionNotes", "${store.unreadableCount} stored characters could not be opened; kept unchanged, read-only for this run")
+        }
+    }
+
+    /** R7.2 (ADR 76): the one task list, the source once its one-time migration ran ([com.accountabilibuddy.companion.tasks.PhoneTaskModelMigration]). */
+    val taskModel by lazy { com.accountabilibuddy.companion.tasks.PhoneTaskStore(this) }
+
+    /** Round 2 R6: this phone's goals (device-local until ADR 79; Keystore-sealed lists). Set up at start ([onCreate]). */
+    val goals by lazy { com.accountabilibuddy.companion.goals.PhoneGoalStore(this) }
+
+    /** ADR 79 (GS4): the shared goal history (month and year files on Drive and the relay), its state sealed on this phone. */
+    val goalHistory by lazy {
+        com.accountabilibuddy.shared.goals.GoalHistorySync(
+            held = { goals.composed() },
+            applySynced = { merge -> goals.applyHistory(goalPcDailyMinutes(), merge) },
+            states = com.accountabilibuddy.companion.goals.PhoneGoalHistoryState(this),
+            now = { java.time.OffsetDateTime.ofInstant(com.accountabilibuddy.companion.guidance.TrustedTime.now(), java.time.ZoneOffset.UTC) },
+            self = { if (sync.isJoined) sync.deviceId else null },
+            key = { sync.key.value?.let { com.accountabilibuddy.shared.goals.GoalHistorySync.GoalHistoryKey(it.groupId, keyFingerprint(it)) } },
+            codec = com.accountabilibuddy.companion.goals.PhoneGoalHistoryCodec { sync.key.value },
+            devices = {
+                val removed = sync.removedDevices.value.map { it.deviceId }.toSet()
+                (sync.allReceived.value.filter { it.file.device.kind != com.accountabilibuddy.shared.sync.SyncDeviceCard.KIND_WATCH }.map {
+                    com.accountabilibuddy.shared.goals.GoalHistoryDeviceInfo(
+                        it.file.device.deviceId, it.file.device.kind == com.accountabilibuddy.shared.sync.SyncDeviceCard.KIND_PC,
+                        it.file.device.deviceId in removed, java.time.OffsetDateTime.ofInstant(it.receivedAt, java.time.ZoneOffset.UTC),
+                        it.file.device.kind, it.file.device.appVersion,
+                    )
+                })
+            },
+            enabled = { sync.sharesTaskLists() && sync.isJoined },
+            ready = { goals.status.value == com.accountabilibuddy.companion.goals.PhoneGoalStatus.Ready },
+            // Counts only: never a name, a value or a goal.
+            log = { line -> android.util.Log.i("GoalHistory", line) },
+        )
+    }
+
+    // The PC's daily target (what Track time only would take away); null before any PC file arrived.
+    private fun goalPcDailyMinutes(): Double? =
+        com.accountabilibuddy.companion.goals.PhoneDeepWork.dailyMinutes(sync.received.value.map { it.file })?.toDouble()
+
+    // Not the key: a short hash that tells one group's key from another's, kept in the history's state.
+    private fun keyFingerprint(key: com.accountabilibuddy.shared.sync.SyncKey): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest("goalhist-state".toByteArray() + key.key).take(8).joinToString("") { "%02x".format(it) }
+
+    /** Round 2 R6b3: goal reminders' and the weekly review's ringing marks (ids and times only; state, never synced or backed up). */
+    val goalReminderMarks by lazy { com.accountabilibuddy.companion.goals.GoalReminderMarksStore(this) }
+
+    /** This phone's own task categories (ADR 62). */
+    val taskCategories by lazy { com.accountabilibuddy.companion.sync.TaskCategoriesStore(this) }
+
+    /** The Tasks tab's saved filters; never synced. */
+    val taskFilterPresets by lazy { com.accountabilibuddy.companion.sync.TaskFilterPresetsStore(this) }
 
     /** Why the user added a 4th task to the next session's list (ADR 48); stays on this phone. */
     val overLimit by lazy { com.accountabilibuddy.companion.sync.OverLimitStore(this) }
@@ -316,9 +529,22 @@ class CompanionApp : Application() {
             deviceName,
             appVersion(),
             PhoneSyncSettingsStore(File(filesDir, "companion/sync-settings.json")),
+            // The arrival time of a file (ReceivedDevice.receivedAt) and the stamp of this phone's own file come from trusted time (PS1b review S6).
+            { com.accountabilibuddy.companion.guidance.TrustedTime.now() },
         )
         // ADR 55, 56: a removed device's backup opens with the group's key or a past key.
         backupOpener = BackupOpener({ sync.key.value }, pastKeys, { sync.deviceId })
+        // SYNC1c (ADR 86): what arrived by which method and what each part came to (recording never writes this phone's file), the send log, the
+        // unreadable files and the log. The board redraws when any of them moves.
+        sync.receipts = syncReceiptsStore
+        sync.sendLog = syncSendLogStore
+        sync.unreadable = syncUnreadable
+        sync.syncLogger = syncLog
+        val troubleshootChanged = { troubleshootVersion.update { it + 1 } }
+        syncReceiptsStore.onChanged = troubleshootChanged
+        syncSendLogStore.onChanged = troubleshootChanged
+        syncUnreadable.onChanged = troubleshootChanged
+        appScope.launch { sync.received.collect { troubleshootChanged() } }
         // A new file that came by QR code, a folder or a share goes on to the PCs through Drive and the relay soon; one
         // that came by Drive also goes to the relay, and one that came by the relay to Drive (after a pause, since a
         // busy PC's file arrives every few seconds), never back where it came from.
@@ -334,9 +560,45 @@ class CompanionApp : Application() {
         }
         // ADR 42: starting and ending the PC's sessions and sending plan edits go through the sync files.
         pcRemote = PcFileRemote(this, actions, sync.received)
+        // ADR 66: the phone's own armed end of a PC session is sent by itself when the PC's wait allows it (an alarm wakes the app),
+        // and the pinned notification counts every running wait down with Cancel.
+        pcRemote.onArmedChanged = {
+            com.accountabilibuddy.companion.notify.RunningWaits.scheduleSend(this, pcRemote.armed.value?.sendAt)
+            appScope.launch { runCatching { Refresher.refresh(this@CompanionApp) } }
+        }
+        pcRemote.sendArmedIfDue()
+        com.accountabilibuddy.companion.notify.RunningWaits.scheduleSend(this, pcRemote.armed.value?.sendAt)
+        appScope.launch {
+            pcRemote.armed.collectLatest { armed ->
+                if (armed != null) {
+                    delay(java.time.Duration.between(java.time.Instant.now(), armed.sendAt).toMillis().coerceAtLeast(0))
+                    pcRemote.sendArmedIfDue()
+                }
+            }
+        }
+        // Sync receipts (developer switch): each received file says which of this phone's files that device holds.
+        appScope.launch {
+            sync.received.collect { devices -> runCatching { syncReceipts.check(sync.deviceId, devices) } }
+        }
+        // A PC's waits (armedEnds in its file) changed: the notification's countdown follows at once.
+        appScope.launch {
+            sync.received
+                .map { devices -> devices.flatMap { it.file.armedEnds.orEmpty() }.map { it.id to it.readyAt }.toSet() }
+                .distinctUntilChanged()
+                .collect { runCatching { Refresher.refresh(this@CompanionApp) } }
+        }
         planFileSync = DayPlanFileSync(store, actions, pcRemote, sync.received, appScope).also { it.start() }
-        // ADR 42, 36: the watch's Noise page controls a PC's noise player through the same files.
-        val pcNoise = PcNoiseRemote(actions, sync.received, appScope)
+        // ADR 42, 36: the watch's Noise page controls a PC's noise player through the same files; ADR 92: the volume popover's
+        // "Other devices" rows play or pause any other device's player.
+        pcNoise = PcNoiseRemote(actions, sync.received, appScope, selfId = { sync.deviceId })
+        // ADR 92: the noise commands the other devices send this phone, and this phone's player in its file.
+        noiseInbox = com.accountabilibuddy.companion.sync.NoiseActionInbox(
+            this, sync.received, selfId = { sync.deviceId }, selfName = { deviceName },
+            player = { if (::noise.isInitialized) noise else null }, onApplied = { sendSyncFilesSoon() }, scope = appScope,
+        ).also { it.start() }
+        sync.acks = { noiseInbox.acks() }
+        sync.actionResults = { noiseInbox.results() }
+        sync.noise = { ownNoise() }
         actions.onAnswered = { action, result, pc ->
             pcRemote.answered(action, result, pc)
             planFileSync.answered(action, result, pc)
@@ -346,12 +608,13 @@ class CompanionApp : Application() {
         // ADR 40: the PC's settings (profiles, day plan, sleep, day bar, events) from its sync file.
         appScope.launch { sync.received.collect { devices -> applyPcFileSettings(devices.map { it.file }) } }
         watchBridge = WatchBridge(
-            this, store, WatchLinkStore(File(filesDir, "companion/watch.json")), appScope, sync.received, sync.allReceived,
+            this, store, WatchLinkStore(File(filesDir, "companion/watch.json")), appScope, sync.received, sync.allReceived, focusOf = { focusDevices(it) },
             pickedPc = { pcRemote.chosenPcId.value },
             // The watch's Lunch page: today's lunch and the length setting.
-            lunch = { lunch.forWatch(store.state.value.document.dayPlan) },
+            lunch = { lunch.forWatch(store.state.value.document.dayPlan, com.accountabilibuddy.companion.guidance.TrustedTime.now(), lunchDiscardAllowed()) },
             effectivePlan = { effectivePlan(it) },
-            lunchChanges = kotlinx.coroutines.flow.combine(lunch.lunch, lunch.lengthMinutes) { taken, length -> taken to length },
+            // Lunch, its length, the discard setting and the mode (the snapshot carries the current mode's setting): any change sends a snapshot.
+            lunchChanges = kotlinx.coroutines.flow.combine(lunch.lunch, lunch.lengthMinutes, lunch.discardChanges, guidance.state) { taken, length, discard, mode -> listOf(taken, length, discard, mode) },
             // ADR 42: the watch's "/hello" reads the PCs' files from Drive before it answers.
             syncNow = {
                 driveSource.syncNow()
@@ -381,10 +644,11 @@ class CompanionApp : Application() {
             sync.received.collect { devices -> if (sleepSync.applyFrom(devices)) refreshSoon() }
         }
         // Lunch is the user's: this phone's goes out in its file; one from another device is taken here.
-        sync.lunch = { lunch.today() }
+        sync.lunch = { lunch.today(com.accountabilibuddy.companion.guidance.TrustedTime.now()) }
         // Daily steps (only while the switch is on): this phone's read goes out in its file, and a new count reaches the PCs at once.
         sync.steps = { steps.forSync() }
         steps.onChanged = {
+            runCatching { com.accountabilibuddy.companion.goals.PhoneGoalDerived.refresh(this) }
             relaySoon()
             appScope.launch {
                 runCatching { folderSource.syncNow() }
@@ -400,16 +664,83 @@ class CompanionApp : Application() {
                 Refresher.refresh(this@CompanionApp)
             }
         }
+        // R7.2 (ADR 76): the one task list takes over from the old lists once (backup first, counts must balance, marker last);
+        // the old lists' screens then show its views. Its parts go out beside the old fields, other devices' parts merge in.
+        taskModel.selfId = { sync.deviceId.toString() }
+        taskModel.isJoined = { sync.isJoined }
+        // ADR 89 / ADR 54: a removed device's device-only labels and tags count as shared, so every writer is told who was removed.
+        taskModel.removedIds = { sync.removedDevices.value.map { it.deviceId.toString().lowercase() }.toSet() }
+        // R7.2 review item 5 (Q599): final numbers here only when the group is known to have no PC (a file received, none a PC's).
+        taskModel.numberingDevice = {
+            com.accountabilibuddy.shared.tasks.TaskNumbering.groupNumberingDevice(
+                sync.isJoined,
+                sync.received.value.map { it.file.device.deviceId.toString() to it.file.device.kind },
+                sync.deviceId.toString(),
+            )
+        }
+        com.accountabilibuddy.companion.tasks.PhoneTaskModelMigration.runOnce(this)
+        sharedLists.attach(taskModel)
+        taskCategories.attach(taskModel)
+        sync.taskParts = { taskModel.fileParts()?.second }
+        sync.onTaskParts = { parts ->
+            if (taskModel.mergeFile(parts)) appScope.launch { runCatching { Refresher.refresh(this@CompanionApp) } }
+        }
         // ADR 48: the next session's tasks and the come-backs are shared lists; this phone's go out in its file, other devices' merge in.
-        sync.nextTasks = { sharedLists.nextTasksForSync() }
-        sync.parked = { sharedLists.parkedForSync() }
-        sync.later = { sharedLists.laterForSync() }
+        // A closed task list (R7.2 review item 2) sends no task lists at all, old fields included: never empty ones.
+        sync.nextTasks = { if (taskModel.isClosed) null else sharedLists.nextTasksForSync() }
+        sync.parked = { if (taskModel.isClosed) null else sharedLists.parkedForSync() }
+        sync.later = { if (taskModel.isClosed) null else sharedLists.laterForSync() }
+        // ADR 72: every task list syncs: settle records, Auto-saved, handover receipts out; the PCs' history and the rest in.
+        sync.pastSettled = { sharedLists.pastSettledForSync() }
+        sync.autoSaved = { if (taskModel.isClosed) null else sharedLists.autoSavedForSync() }
+        sync.handoverAcks = { sharedLists.receiptsForSync() }
+        sharedLists.selfId = { if (sync.isJoined) sync.deviceId.toString() else null }
+        // ADR 87 (AR1c): this phone's notes go out in its file; other devices' merge in (only while "Sync task lists" is on, which the receive gate checks).
+        sync.sessionNotes = { sessionNotes.forSync() }
+        sessionNotes.onChanged = {
+            relaySoon()
+            appScope.launch {
+                runCatching { folderSource.syncNow() }
+                driveSource.syncNow()
+            }
+        }
+        sync.onTaskExtras = { file ->
+            val card = file.device
+            val extrasChanged = sharedLists.receiveExtras(card.deviceId.toString(), card.name, card.kind == com.accountabilibuddy.shared.sync.SyncDeviceCard.KIND_PC, file.taskHistory, file.pastSettled, file.autoSaved, file.handovers)
+            // After the histories and settle records, and on their own: a Keystore failure in the notes never refuses those. A file without the part leaves
+            // the notes alone (an older app, a QR file); an empty list is a real "none".
+            runCatching { file.sessionNotes?.let { sessionNotes.receive(it) } }
+            if (extrasChanged) {
+                sharedLists.onChanged()
+            }
+        }
+        sync.categories = { if (taskModel.isClosed) null else taskCategories.forSync() }
+        // Something moved between lists takes its category's current colour with it, so an old colour isn't stamped anew (ADR 62).
+        sharedLists.colorOf = { name, stored ->
+            com.accountabilibuddy.companion.sync.TaskCategoryColors(taskCategories.categories.value, if (sync.sharesTaskLists()) sync.received.value else emptyList(), java.time.Instant.now()).of(name, stored)
+        }
+        taskCategories.onChanged = {
+            autoBackup.soon()
+            relaySoon()
+            appScope.launch { driveSource.syncNow() }
+        }
         sync.onSharedLists = { nextTasks, parked, later, knowsDetails -> sharedLists.receive(nextTasks, parked, later, knowsDetails) }
         sharedLists.onChanged = {
+            autoBackup.soon()
             relaySoon()
             appScope.launch {
                 driveSource.syncNow()
                 Refresher.refresh(this@CompanionApp)
+            }
+        }
+        // ADR 67: "I've finished work for the day" goes out in this phone's file at once (the PCs apply it after their own delay).
+        sync.workEnded = { phoneWorkEnded.latest() }
+        phoneWorkEnded.onChanged = {
+            relaySoon()
+            appScope.launch {
+                runCatching { Refresher.refresh(this@CompanionApp) }
+                runCatching { folderSource.syncNow() }
+                driveSource.syncNow()
             }
         }
         lunch.onChanged = {
@@ -437,11 +768,13 @@ class CompanionApp : Application() {
         appScope.launch {
             sync.received.collect { devices ->
                 // A lunch taken from another device's file: the notification and widget now, not at the 2-second redraw below.
-                val lunchTaken = devices.mapNotNull { it.file.lunch }.map { lunch.receive(it) }.any { it }
+                val lunchTaken = devices.mapNotNull { device -> device.file.lunch?.let { lunch.receive(device.file.device.deviceId, it, com.accountabilibuddy.companion.guidance.TrustedTime.now()) } }.any { it }
                 if (lunchTaken) {
                     launch { runCatching { Refresher.refresh(this@CompanionApp) } }
                 }
-                runCatching { com.accountabilibuddy.companion.essentials.LunchLockLift.check(this@CompanionApp) }
+                runCatching { com.accountabilibuddy.companion.essentials.LunchLockLift.check(this@CompanionApp, com.accountabilibuddy.companion.guidance.TrustedTime.now()) }
+                // A PC session's end or break may have moved: the hold follows (ADR 73).
+                runCatching { com.accountabilibuddy.companion.essentials.SessionLock.reconcile(this@CompanionApp) }
                 actions.prune(devices)
                 pcRemote.expire()
                 pcNoise.expire()
@@ -479,7 +812,9 @@ class CompanionApp : Application() {
                 ?.filterNot { unlock -> !phoneDown.shownFor(unlock) && reader.appAfter(unlock)?.let { (app, screen) -> allowed.isAllowed(app, screen) } == true }
         }
         // Phase 11b: where the phone is during a PC session (label, times and counts only).
-        sync.inFocusSession = { placementStore.load()?.active == true }
+        // PS2b: a session on this phone keeps the file rewritten every 2 minutes too (B13), and its sessions, `running` and stamp come from the session's own clock (B4).
+        sync.inFocusSession = { placementStore.load()?.active == true || phoneSession.realSessionRunning() }
+        sync.ownSessions = { phoneSession.syncPart(com.accountabilibuddy.companion.guidance.TrustedTime.now()) }
         sync.placement = {
             // Guard off: no placement in the file, so the PC sees unknown and never nags.
             val now = java.time.Instant.now()
@@ -490,9 +825,84 @@ class CompanionApp : Application() {
         watchBridge.onLinkChanged = { sendSyncFilesSoon() }
         folderSource = DriveFolderSource(this, sync)
         com.accountabilibuddy.companion.ui.UiPrefs.load(this)
+        // Round 2 R6: the Goals screen's choices, and the goals' first run (Work and Deep work, once; nothing else).
+        com.accountabilibuddy.companion.goals.GoalDisplayPrefs.load(this)
+        com.accountabilibuddy.companion.goals.GoalSettingsPrefs.load(this)
+        // Deep work's weekly target waits like any looser change: the mode, a running session (the check the removal lock uses) and the
+        // looser-change delay are read when a change is asked or settled (round 2 R6b2). GS4 review (BLOCKER 1): set FIRST, before anything
+        // can read the goals through the history (its start reads the goals, which settles a waiting change): until it is set the weekly state
+        // is "unknown" and nothing waiting is applied or re-timed.
+        goals.deepWork.environment = {
+            // One reading of the trusted clock (ADR 70) decides the session check and the wait; the phone's own clock is never read.
+            val trusted = com.accountabilibuddy.companion.guidance.TrustedTime.now()
+            com.accountabilibuddy.companion.goals.PhoneWeeklyEnvironment(
+                productaBuddy = guidance.state.value.mode == com.accountabilibuddy.companion.guidance.GuidanceMode.Companion,
+                sessionRunning = com.accountabilibuddy.companion.placement.GuardsLock.at(this, trusted) != null,
+                now = java.time.OffsetDateTime.ofInstant(trusted, java.time.ZoneId.systemDefault()),
+                looserDelay = com.accountabilibuddy.companion.guidance.GuidanceStore.DELAY,
+            )
+        }
+        // A goal, reminder or review change sets the goal reminders' alarm again at once (round 2 R6b3).
+        goals.onChanged = {
+            val actions = com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.afterListChange()
+            for (action in actions) when (action) {
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.AutoBackup -> autoBackup.soon()
+                // ADR 79: the pruned-goal ids are kept. This hook runs inside the goal store's lock and the history takes its own lock for this
+                // (a history pass holds that one while it waits for the store's), so it is posted, never run here (GS4 review, SHOULD 4).
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.TrackPrunedGoals ->
+                    appScope.launch(kotlinx.coroutines.Dispatchers.Default) { runCatching { goalHistory.trackPrunedGoals() } }
+                // The change goes out in this phone's file (written only when its content changed).
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.SendSyncFiles -> sendSyncFilesSoon()
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.RefreshReminders ->
+                    appScope.launch { runCatching { com.accountabilibuddy.companion.notify.GoalReminders.refresh(this@CompanionApp, pause.isQuiet) } }
+            }
+        }
+        // The weekly target or its waiting change was written (an edit, Cancel's re-stamp, a change taken in): backed up and sent soon.
+        goals.deepWork.onChanged = {
+            for (action in com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.afterWeeklyChange()) when (action) {
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.AutoBackup -> autoBackup.soon()
+                com.accountabilibuddy.companion.goals.PhoneGoalSyncWiring.Action.SendSyncFiles -> sendSyncFilesSoon()
+                else -> Unit
+            }
+        }
+        // ADR 79 (GS4): goals sync. Every stamp is by this device (lower-case id, the empty id before the phone is in a group); a goal change
+        // here goes out in this phone's file soon; the five goal parts and the year-file marker go in the file, other devices' parts merge in.
+        goals.selfId = { if (sync.isJoined) sync.deviceId.toString().lowercase() else com.accountabilibuddy.shared.sync.FieldStamp.NOBODY }
+        goals.deepWork.pcDailyMinutes = ::goalPcDailyMinutes
+        // NG1: with no PC in the group the phone owns Deep work's daily target; a change goes the way a weekly one does (backup soon).
+        com.accountabilibuddy.companion.goals.PhoneDeepWork.ownDaily = { goals.deepWorkDaily.current().minutes }
+        goals.deepWorkDaily.onChanged = { autoBackup.soon() }
+        goals.restoreRefusedReason = {
+            val env = goals.deepWork.environment()
+            if (!env.productaBuddy && env.sessionRunning) "not during a focus session." else null
+        }
+        sync.goalParts = { goals.partsForSync(java.time.OffsetDateTime.ofInstant(com.accountabilibuddy.companion.guidance.TrustedTime.now(), java.time.ZoneOffset.UTC)) }
+        sync.goalYearsMerged = { goalHistory.marker }
+        sync.onGoalParts = { file ->
+            if (file.device.deviceId != sync.deviceId) {
+                val changed = goals.applySynced(file.goalParts, goalPcDailyMinutes())
+                if (goals.status.value == com.accountabilibuddy.companion.goals.PhoneGoalStatus.Ready) {
+                    goalHistory.noteRegularFile(file.device.deviceId, file.goalYearsMerged)
+                }
+
+                if (changed) appScope.launch { runCatching { Refresher.refresh(this@CompanionApp) } }
+            }
+        }
+        goalHistory.onMarkerChanged = { sendSyncFilesSoon() }
+        // ADR 86: a goal history month file of another device that was merged goes into the receipts (an id, a month and a time only).
+        goalHistory.onMonthMerged = { id, month, version -> syncReceiptsStore.recordHistory(id, month, version) }
+        // What a receipt says about the parts: a closed task list or goal store refuses them, a plan question waiting is "held".
+        sync.tasksReady = { taskModel.isActive && !taskModel.isClosed }
+        sync.oldListsReady = { !taskModel.isClosed }
+        sync.goalsReady = { goals.status.value == com.accountabilibuddy.companion.goals.PhoneGoalStatus.Ready }
+        sync.dayPlanHeld = { planFileSync.conflict.value != null }
+        com.accountabilibuddy.companion.goals.PhoneGoalsMigration.run(goals)
         driveSource = com.accountabilibuddy.companion.sync.DriveSyncSource(sync, driveSignIn, beforeSync = { watchBridge.refreshKnownWatches() })
+        driveSource.goalHistory = goalHistory
+        folderSource.goalHistory = goalHistory
         // The relay source comes first: a file the Drive loop accepts at start-up calls relaySource.syncSoon().
         relaySource = com.accountabilibuddy.companion.sync.RelaySyncSource(sync, appScope, beforeSync = { watchBridge.refreshKnownWatches() })
+        relaySource.goalHistory = goalHistory
         // ADR 60: when a sync method last read successfully, for telling a PC that went quiet from a phone that can't read. The shared folder
         // is left out: it is local, so a pass "succeeds" with Wi-Fi off or Autosync paused and would make a quiet PC look off. A folder-only
         // phone therefore never calls a PC quiet: a signalled shutdown still frees the guards after 10 minutes, an unsignalled one holds.
@@ -520,15 +930,44 @@ class CompanionApp : Application() {
         watchSyncOff()
         // No escape hatches (ADR 54): removing devices, leaving and erasing a removed device's data wait for a PC focus session to end.
         sync.removalLockedReason = {
-            // ignoreOff: a PC off for 10 minutes mid-session frees the guards (ADR 60) but not these locks, since the session resumes.
-            if (com.accountabilibuddy.companion.placement.PlacementSession.current(this, java.time.Instant.now(), ignoreOff = true) != null) {
+            // The locks hold while a PC is off for 10 minutes mid-session (ADR 60 frees the guards, not these locks: the session resumes). Device removal and
+            // leaving or changing the group are two areas of the lock seam (PS2c): a phone session in AccountabiliBuddy locks both, in ProductaBuddy neither.
+            val trusted = com.accountabilibuddy.companion.guidance.TrustedTime.now()
+            val lockSeam = com.accountabilibuddy.companion.placement.PlacementSession
+            if (lockSeam.locking(this, trusted, com.accountabilibuddy.shared.session.PhoneLockArea.REMOVAL) != null ||
+                lockSeam.locking(this, trusted, com.accountabilibuddy.shared.session.PhoneLockArea.SYNC) != null
+            ) {
                 "This is locked while a focus session is running."
             } else {
                 null
             }
         }
-        // The guard settings rest during a focus session: a "turn off" whose wait runs out then waits for the session to end.
-        pause.sessionRunning = { now -> com.accountabilibuddy.companion.placement.PlacementSession.current(this, now, ignoreOff = true) != null }
+        // The guard settings rest during a focus session: a "turn off" whose wait runs out then waits for the session to end. The phone's own session
+        // counts in either mode (PS2c, plan check S4/S8): a pause that dropped its hold, or a mode switch that dropped its locks, would be an escape.
+        pause.sessionRunning = { now -> com.accountabilibuddy.companion.placement.PlacementSession.anyRunning(this, now) }
+        // ADR 68: the same for a switch to ProductaBuddy. The chosen mode goes out in this phone's file at once; another device's newer one
+        // is taken (ProductaBuddy after this phone's own wait).
+        guidance.sessionRunning = pause.sessionRunning
+        sync.guidance = { guidance.forSync() }
+        // ADR 69: the per-mode settings follow the mode in effect (UiPrefs is loaded above).
+        modeSettings.resumeInterrupted()
+        modeSettings.follow(guidance.state.value.mode)
+        guidance.onChanged = {
+            autoBackup.soon()
+            val mode = guidance.state.value.mode
+            val switched = runCatching { modeSettings.follow(mode) }.getOrDefault(false)
+            // ADR 68: bedtime reminders ringing or shown stop here and on the watch when ProductaBuddy takes effect.
+            if (switched && mode == com.accountabilibuddy.companion.guidance.GuidanceMode.Companion) {
+                runCatching { com.accountabilibuddy.companion.notify.BedtimeReminders.stopAllForCompanion(this) }
+            }
+            runCatching { relaySoon() }
+            appScope.launch {
+                runCatching { Refresher.refresh(this@CompanionApp) }
+                runCatching { folderSource.syncNow() }
+                runCatching { driveSource.syncNow() }
+            }
+        }
+        appScope.launch { sync.received.collect { devices -> guidance.receive(devices.map { it.file }) } }
         // An erase that could not be finished last run (a PC session was running) is retried now, and every minute while one still runs.
         // Posted, so it runs after onCreate: the session check reads services that are made further down.
         android.os.Handler(mainLooper).post { sync.applyPendingErases() }
@@ -540,6 +979,16 @@ class CompanionApp : Application() {
         com.accountabilibuddy.companion.noise.HeadphoneWatcher(this, headphones, noise, schedulePermits = ::headphoneScheduleAllowsNow).start()
         com.accountabilibuddy.companion.noise.CallPauseWatcher(this, noise, appScope).start()
         noiseWatch = com.accountabilibuddy.companion.watch.NoiseWatchSync(this, noise, watchBridge.linkSettings, appScope, pcNoise).also { it.start() }
+        // ADR 92: a change the other devices would see (play, pause, another sound, volume, the lock) goes out soon.
+        appScope.launch {
+            kotlinx.coroutines.flow.combine(noise.state, noise.settings) { _, _ -> ownNoise()?.copy(at = java.time.Instant.EPOCH) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collectLatest {
+                    delay(1_000)
+                    sendSyncFilesSoon()
+                }
+        }
         reminderRelay = com.accountabilibuddy.companion.notify.ReminderRelay(this, watchBridge.linkSettings, appScope)
         sync.reminderActions = { reminderRelay.actions.value }
         sync.blockers = { com.accountabilibuddy.companion.blocks.BlockGuard.lastBlockers(this) }
@@ -571,8 +1020,12 @@ class CompanionApp : Application() {
                 .collect { Refresher.refresh(this@CompanionApp) }
         }
         Refresher.start(this)
+        refreshOnScreenOn()
         // Timers and alarms set again at every start: a force stop or a battery manager drops the app's alarms.
         runCatching { com.accountabilibuddy.companion.timers.TimerScheduler.restore(this) }
+        phoneSession.onSyncWrite = ::sendOwnFileNow
+        // ADR 85: a phone session that was running when the process died (or the phone went off) is looked at now: the gap, the alarms, the lunch.
+        runCatching { phoneSession.start() }
     }
 
     /** Android's next alarm changed (ADR 23): the wake time, the header, and this phone's file for the PCs follow. */
@@ -617,62 +1070,67 @@ class CompanionApp : Application() {
 
         val now = java.time.Instant.now()
         val running = lunch.isOnLunch(now)
-        if (autosyncNudger.policy.beforeFolderRead(now, running, !running && lunchStartExpected(now))) {
+        if (autosyncNudger.policy.beforeFolderRead(now, running, !running && lunchListening(now))) {
             autosyncNudger.send()
         }
     }
 
-    // Once a minute: while lunch runs, one folder read (the pinned timeline's loop does it when that runs); while a lunch from another
-    // device is expected, the nudge and a read 20 s later (at most every 5 minutes).
+    // Once a minute, while the shared rule says to listen (a lunch running here or in a received file, or due: LunchListening): one folder read,
+    // after telling Autosync to sync when its policy says so (the pinned timeline's loop does the same read when that runs). It asks nothing
+    // of a day with no lunch beyond a clock check. Best effort: without the foreground service Android may freeze this process, and the tick with it.
     private suspend fun lunchFolderTick() {
-        val now = java.time.Instant.now()
-        val running = lunch.isOnLunch(now)
-        val expected = !running && lunchStartExpected(now)
-        if (!running && !expected || !folderSource.active) {
+        if (!lunchListening(java.time.Instant.now()) || !folderSource.active) {
             return
         }
 
-        val pinned = com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning
-        if (running) {
-            if (!pinned) {
-                nudgeBeforeFolderRead()
-                folderSource.syncNow()
-            }
-
+        if (com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning) {
             return
         }
 
-        val before = autosyncNudger.policy
-        if (autosyncNudger.isReady() && before.beforeFolderRead(now, lunchRunning = false, lunchExpected = true)) {
-            autosyncNudger.send()
-            appScope.launch {
-                delay(com.accountabilibuddy.companion.sync.AutosyncNudgePolicy.FOLLOW_UPS.first().toMillis())
-                runCatching { folderSource.syncNow() }
-            }
-        }
+        nudgeBeforeFolderRead()
+        folderSource.syncNow()
     }
 
-    // The phone's lunch hint window, or a plan's lunch part on a workday, with no lunch taken yet: a lunch may be started on the PC.
-    private fun lunchStartExpected(now: java.time.Instant): Boolean {
+    /** A focus session the user started runs (the check the guards lock uses), on trusted time: a looser lunch setting is refused then. */
+    fun lunchSessionRunning(): Boolean = com.accountabilibuddy.companion.placement.GuardsLock.at(this, com.accountabilibuddy.companion.guidance.TrustedTime.now()) != null
+
+    /**
+     * Whether Discard it is offered in the mode this phone is in (ADR 88): a waiting "on" that has waited long enough and meets no session
+     * takes effect first. Read by the ✕ question, the watch's snapshot and the settings switch.
+     */
+    fun lunchDiscardAllowed(): Boolean {
+        lunch.settleDiscard(com.accountabilibuddy.companion.guidance.TrustedTime.now(), lunchSessionRunning())
+        return lunch.discardAllowed(guidance.isCompanion)
+    }
+
+    /** True while this phone listens fast for a lunch: running here or in a received file, or due on a workday ([com.accountabilibuddy.shared.sync.LunchListening]). */
+    fun lunchListening(now: java.time.Instant): Boolean {
         val plan = store.state.value.document.dayPlan
-        if (!lunch.canStart(plan, now)) {
-            return false
-        }
-
         val local = java.time.LocalDateTime.ofInstant(now, java.time.ZoneId.systemDefault())
-        val flex = plan.flexibleBreakOn(local.toLocalDate())
-        if (flex != null && !local.isBefore(flex.hintAt ?: flex.window.start) && local.isBefore(flex.window.end)) {
-            return true
-        }
-
-        val fixed = plan.fixedLunchOn(local.toLocalDate())
-        return fixed != null && !local.isBefore(fixed.window.start) && local.isBefore(fixed.window.end)
+        val date = local.toLocalDate()
+        val planned = listOfNotNull(
+            plan.flexibleBreakOn(date)?.let { com.accountabilibuddy.shared.sync.LunchWindow(it.window.start, it.window.end) },
+            plan.fixedLunchOn(date)?.let { com.accountabilibuddy.shared.sync.LunchWindow(it.window.start, it.window.end) },
+        )
+        return com.accountabilibuddy.shared.sync.LunchListening.isListening(
+            now, local, lunch.today(now), sync.received.value.map { it.file.lunch }, planned, plan.isWorkday(date),
+        )
     }
 
     // A session runs somewhere (a device's file from the last 12 hours), the timeline is pinned, or a PC's answer to a
     // start, end early or plan edit is awaited (ADR 42).
     private fun driveBusy(): Boolean {
         if (com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning) {
+            return true
+        }
+
+        // PS2b: a session on this phone keeps Drive and the relay at their busy pace, so its file is written at least every 5 minutes (B13).
+        if (phoneSession.realSessionRunning()) {
+            return true
+        }
+
+        // ADR 92: while this phone's noise plays (another device may ask it to pause) and for 10 minutes after a noise command arrived.
+        if ((::noise.isInitialized && noise.state.value.playing) || (::noiseInbox.isInitialized && noiseInbox.recentlyCommanded())) {
             return true
         }
 
@@ -693,8 +1151,8 @@ class CompanionApp : Application() {
         }
     }
 
-    /** How long before a planned lunch window the phone starts listening for a lunch started elsewhere. */
-    private val LUNCH_LEAD: java.time.Duration = java.time.Duration.ofHours(1)
+    /** Screen on and an unlock this close together refresh once. */
+    private val SCREEN_REFRESH_GAP_MS = 2_000L
 
     // "Play when headphones connect" → "Only at certain times": true when the schedule allows auto-play right now.
     private fun headphoneScheduleAllowsNow(): Boolean {
@@ -708,35 +1166,44 @@ class CompanionApp : Application() {
         )
     }
 
-    // Today's work parts, and lunch: running, or about to come from the plan's flexible break. Lunch is started on any
-    // device, so the phone must hear of it (and be heard) within about 30 seconds, not 15 minutes, but only from an hour
-    // before the planned lunch window until it ends: never all night.
+    // Today's work parts, and lunch: running here or in any received file, or about to come (1 hour before the plan's flexible break or
+    // fixed lunch until its end). Lunch is started on any device, so the phone must hear of it (and be heard) within about 30 seconds,
+    // not 15 minutes, but only then: never all night. The rule is shared code (LunchListening, the PC's twin is the same).
     private fun inWorkPartOrLunchExpected(now: java.time.Instant): Boolean {
         val state = store.state.value
-        val plan = state.document.dayPlan
         val local = java.time.LocalDateTime.ofInstant(now, java.time.ZoneId.systemDefault())
-        if (lunch.isOnLunch(now)) {
-            return true
-        }
-
-        val flexibleBreak = plan.flexibleBreakOn(local.toLocalDate())
-        if (flexibleBreak != null && lunch.today(now) == null &&
-            !local.isBefore(flexibleBreak.window.start.minus(LUNCH_LEAD)) && local.isBefore(flexibleBreak.window.end)
-        ) {
-            return true
-        }
-
-        // A fixed lunch period starts by itself on the PC: hear of it as quickly as a flexible one.
-        val fixedLunch = plan.fixedLunchOn(local.toLocalDate())
-        if (fixedLunch != null && lunch.today(now) == null &&
-            !local.isBefore(fixedLunch.window.start.minus(LUNCH_LEAD)) && local.isBefore(fixedLunch.window.end)
-        ) {
+        if (lunchListening(now)) {
             return true
         }
 
         // The guards' own view of the day (a Budget day's windows included), not the plan's raw parts.
         return com.accountabilibuddy.companion.engine.DayWorkWindows
             .partAt(effectivePlan(state), local, nightFallback = state.sleep::fallbackNightBefore)?.category?.behavior?.isWork == true
+    }
+
+    /**
+     * The screen coming on or an unlock redraws the notices (Pre-Work, Work time) and cards at once, so one left from a
+     * part that ended while the phone slept is gone before it's seen. The pinned timeline service already does this
+     * while it runs, so this one stands aside then (the refresher's lock keeps them one at a time anyway). Screen on and an unlock
+     * usually come together: one within [SCREEN_REFRESH_GAP_MS] of the last is skipped.
+     */
+    private fun refreshOnScreenOn() {
+        val receiver = object : android.content.BroadcastReceiver() {
+            private var lastAt = 0L
+
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                if (com.accountabilibuddy.companion.notify.PinnedTimelineService.isRunning) return
+                val at = android.os.SystemClock.elapsedRealtime()
+                if (lastAt != 0L && at - lastAt < SCREEN_REFRESH_GAP_MS) return
+                lastAt = at
+                refreshSoon()
+            }
+        }
+        val filter = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON).apply {
+            addAction(android.content.Intent.ACTION_USER_PRESENT)
+        }
+        // Exported: SystemUI sends USER_PRESENT and isn't the system user (as in the pinned service). Both are protected broadcasts.
+        androidx.core.content.ContextCompat.registerReceiver(this, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
     }
 
     private var lastUnlockSyncAt = java.time.Instant.EPOCH
@@ -967,9 +1434,11 @@ class CompanionApp : Application() {
         return true
     }
 
-    /** E.g. "Fabian's Pixel 7" (the name set in Android's settings), else the model. */
+    /** E.g. "Fabian's Pixel 7" (the name set in Android's settings), else the model; the debug build adds " (debug)" (CP1a). */
     private fun readDeviceName(): String =
-        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
+        com.accountabilibuddy.companion.sync.DefaultDeviceName.of(
+            Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME), Build.MODEL, packageName,
+        )
 
     internal fun appVersion(): String =
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"

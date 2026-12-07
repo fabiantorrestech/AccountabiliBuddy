@@ -18,13 +18,31 @@ namespace AccountabiliBuddy.Core.Domain;
 /// Local only, and it must never sync or count as a session: its <paramref name="SessionStart"/> is null on purpose, which is what
 /// keeps it out of the synced task lists, the day bar and the shutdown card. Its tasks carry their own tick times.
 /// </param>
+/// <param name="FocusedSteps">
+/// The running session's steps in focus (ADR 76): each open one is one of the session's actions (<see cref="AccountabiliBuddy.Core.Tasks.SessionActions"/>);
+/// a task with steps and none in focus is one action. This PC's own: kept with the checklist, never synced (the step shape the
+/// other devices read has no focus). Null for none.
+/// </param>
+/// <param name="ActionCap">
+/// How many actions the running session holds (the Tasks setting, 2 to 5, as it was when the session started): a change of the
+/// setting never reaches a running session. Null in a draft or history.
+/// </param>
+/// <param name="UnfinishedToQueued">
+/// "End and mark the rest unfinished" (Tasks redesign, ADR 76): set on the running checklist when the user's end (with its wait and
+/// reason, as any early end) was asked for with this outcome; once it ends, its open tasks go back to Queued as the same tasks. Kept on
+/// the history record: its open tasks are then in Queued, so they are not "used" by that session (<see cref="AccountabiliBuddy.Core.Tasks.SessionConsumed"/>).
+/// It never changes when or how a session ends. This PC's own, never synced.
+/// </param>
 public sealed record SessionChecklist(
     DateTimeOffset? SessionStart,
     bool MadeBeforeStart,
     IReadOnlyList<SessionTask> Tasks,
     Guid? CurrentId = null,
     int DroppedOpen = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutsideSession = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OutsideSession = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? FocusedSteps = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ActionCap = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UnfinishedToQueued = false)
 {
     /// <summary>How long a session runs before a finished checklist may end it at once (ADR 25).</summary>
     public static readonly TimeSpan EndAtOnceAfter = TimeSpan.FromMinutes(10);
@@ -39,7 +57,12 @@ public sealed record SessionChecklist(
 
     public bool HasTasks => Tasks.Count > 0;
 
-    /// <summary>Every task ticked, and none taken off open while the session ran (<see cref="DroppedOpen"/>).</summary>
+    /// <summary>
+    /// Every task ticked (a task's tick is what counts: ticking it ticks all its steps in one tap, and unticking a step or adding one
+    /// clears the task's tick), and none taken off open while the session ran (<see cref="DroppedOpen"/>). Focus never changes it: a
+    /// task whose focused steps are done but that has open steps left is not ticked, so counting actions (ADR 76) never makes
+    /// "All tasks done" (ADR 25) easier to reach.
+    /// </summary>
     public bool AllDone => HasTasks && DroppedOpen == 0 && Tasks.All(task => task.IsDone);
 
     public int DoneCount => Tasks.Count(task => task.IsDone);
@@ -87,7 +110,7 @@ public sealed record SessionChecklist(
     /// A task (no <paramref name="parentId"/>) in <paramref name="categoryId"/> (null: no category), or a subtask of that
     /// task; a blank title adds nothing.
     /// </summary>
-    public SessionChecklist Add(string title, Guid? parentId, Guid? categoryId = null)
+    public SessionChecklist Add(string title, Guid? parentId, Guid? categoryId = null, IReadOnlyList<string>? labels = null)
     {
         string trimmed = title.Trim();
         if (trimmed.Length == 0)
@@ -97,7 +120,14 @@ public sealed record SessionChecklist(
 
         if (parentId is not Guid parent)
         {
-            return this with { Tasks = [.. Tasks, new SessionTask(Guid.NewGuid(), trimmed, null, [], categoryId)] };
+            // ADR 72: "##word" in a typed task's title is a label.
+            (string text, IReadOnlyList<string>? typed) = TaskLabels.Parse(trimmed);
+            if (text.Trim().Length == 0)
+            {
+                return this;
+            }
+
+            return this with { Tasks = [.. Tasks, new SessionTask(Guid.NewGuid(), text.Trim(), null, [], categoryId, Labels: TaskLabels.With(labels, typed ?? []))] };
         }
 
         // A new open subtask reopens a task that was done.
@@ -110,7 +140,8 @@ public sealed record SessionChecklist(
     /// title adds nothing.
     /// </summary>
     public SessionChecklist AddWithId(
-        Guid id, string title, Guid? categoryId, IReadOnlyList<string>? steps = null, int? estimateMinutes = null, string? note = null)
+        Guid id, string title, Guid? categoryId, IReadOnlyList<string>? steps = null, int? estimateMinutes = null, string? note = null,
+        IReadOnlyList<string>? labels = null)
     {
         string trimmed = title.Trim();
         if (trimmed.Length == 0)
@@ -125,7 +156,7 @@ public sealed record SessionChecklist(
             .Where(step => step.Length > 0)
             .Select(step => new SessionSubtask(Guid.NewGuid(), step, null))
             .ToList();
-        return this with { Tasks = [.. Tasks, new SessionTask(taskId, trimmed, null, subtasks, categoryId, EstimateMinutes: CleanEstimate(estimateMinutes), Note: CleanNote(note))] };
+        return this with { Tasks = [.. Tasks, new SessionTask(taskId, trimmed, null, subtasks, categoryId, EstimateMinutes: CleanEstimate(estimateMinutes), Note: CleanNote(note), Labels: TaskLabels.Clean(labels))] };
     }
 
     /// <summary>
@@ -312,7 +343,31 @@ public sealed record SessionChecklist(
         }
 
         Guid? categoryId = Tasks.FirstOrDefault(task => !task.IsDone)?.CategoryId;
-        return this with { Tasks = [new SessionTask(Guid.NewGuid(), trimmed, null, [], categoryId), .. Tasks] };
+        (string text, IReadOnlyList<string>? labels) = TaskLabels.Parse(trimmed);
+        if (text.Trim().Length == 0)
+        {
+            return this;
+        }
+
+        return this with { Tasks = [new SessionTask(Guid.NewGuid(), text.Trim(), null, [], categoryId, Labels: labels), .. Tasks] };
+    }
+
+    /// <summary>The task <paramref name="taskId"/> with <paramref name="labels"/> (ADR 72; null or none clears them).</summary>
+    public SessionChecklist SetLabels(Guid taskId, IReadOnlyList<string>? labels)
+    {
+        return WithTask(taskId, task => task with { Labels = TaskLabels.Clean(labels) });
+    }
+
+    /// <summary>Label <paramref name="from"/> renamed to <paramref name="to"/> (blank: deleted) on every task that has it (ADR 72).</summary>
+    public SessionChecklist RenameLabel(string from, string to)
+    {
+        return this with { Tasks = Tasks.Select(task => TaskLabels.Has(task.Labels, from) ? task with { Labels = TaskLabels.Renamed(task.Labels, from, to) } : task).ToList() };
+    }
+
+    /// <summary>The task <paramref name="taskId"/> kept on <paramref name="keeper"/> as a local item (ADR 72), or synced again with null.</summary>
+    public SessionChecklist SetLocal(Guid taskId, Guid? keeper)
+    {
+        return WithTask(taskId, task => task with { LocalTo = keeper });
     }
 
     /// <summary>Puts the task <paramref name="taskId"/> in <paramref name="categoryId"/> (null: no category).</summary>

@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.runtime.Composable
@@ -24,6 +23,7 @@ import com.accountabilibuddy.companion.stats.StatsPeriods
 import com.accountabilibuddy.companion.stats.StatsRange
 import com.accountabilibuddy.companion.stats.StatsView
 import com.accountabilibuddy.companion.stats.StatsViewsState
+import com.accountabilibuddy.companion.ui.AbLazyColumn
 import com.accountabilibuddy.companion.ui.kit.AbPageHeader
 import com.accountabilibuddy.companion.ui.kit.AbQuietIconButton
 import com.accountabilibuddy.companion.ui.kit.AbSegmented
@@ -65,7 +65,8 @@ fun StatsPane(
     // The period stepped to; null follows the current one (so it moves on at midnight). Custom is always held as picked.
     var stepped by rememberSaveable(stateSaver = SteppedSaver) { mutableStateOf<StatsPeriod?>(null) }
     // The first day this view has anything for: the ‹ arrow and the Custom pickers go no further back (Steps has its own 30 days).
-    val earliest = StatsPeriods.firstReachable(shownView, model.data.firstData, today)
+    // The Goals view goes back to the day the shown goal began.
+    val earliest = if (shownView == StatsView.Goals) model.goals?.firstDay ?: today else StatsPeriods.firstReachable(shownView, model.data.firstData, today)
     val period = when (shownRange) {
         null -> null
         StatsRange.Day -> StatsPeriod.of(StatsRange.Day, day)
@@ -103,13 +104,13 @@ fun StatsPane(
                 actions.onSelectRange(it)
             },
             actions.onViewsChange,
-            actions.onConnectHealth, actions.onRefreshSleep, actions.onAllowUsage,
+            actions.onConnectHealth, actions.onRefreshSleep, actions.onAllowUsage, actions.onPickGoal,
         )
     }
     val chips = remember(views, shownView) { if (shownView in views.shown) views.shown else views.shown + shownView }
-    LazyColumn(
+    AbLazyColumn(
         modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {

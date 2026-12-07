@@ -54,6 +54,9 @@ fun LunchPage(lunch: WatchLunch, now: State<Instant>, zone: ZoneId) {
     // recomposed every second.
     val running by remember(lunch) { derivedStateOf { lunch.isRunning(now.value) } }
     val done by remember(lunch) { derivedStateOf { lunch.isDone(now.value) } }
+    // The ✕ asks Count it / Discard it / Keep going (ADR 88); Discard it only when the phone's mode allows it.
+    // Keyed on [running]: it closes by itself when lunch ends, so the next lunch never opens on the question.
+    var asking by remember(running) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val ring = 10.dp.toPx()
@@ -66,6 +69,18 @@ fun LunchPage(lunch: WatchLunch, now: State<Instant>, zone: ZoneId) {
 
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when {
+                running && asking -> {
+                    val at = now.value
+                    Text("End lunch?", color = Color(LUNCH_COLOR), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("${lunch.usedMinutes(at)} of ${lunch.allowanceMinutes ?: lunch.lengthMinutes} min used", color = Color(0xB3FFFFFF), fontSize = 11.sp)
+                    // An older phone does not know Count it; its "back" is the same thing.
+                    Button(onClick = { asking = false; send(if (lunch.allowanceMinutes == null) LunchRemote.BACK else LunchRemote.COUNT) }) { Text("Count it", fontSize = 13.sp) }
+                    // Offered only when the phone's snapshot says the mode allows it.
+                    if (lunch.canDiscard(at)) {
+                        Button(onClick = { asking = false; send(LunchRemote.DISCARD) }) { Text("Discard it", fontSize = 13.sp) }
+                    }
+                    Button(onClick = { asking = false }) { Text("Keep going", fontSize = 13.sp) }
+                }
                 running -> {
                     val end = lunch.end!!
                     val at = now.value
@@ -78,11 +93,19 @@ fun LunchPage(lunch: WatchLunch, now: State<Instant>, zone: ZoneId) {
                         }
                         IconButton(onClick = { send(LunchRemote.PLUS) }, modifier = Modifier.size(40.dp)) { Text("+5", fontSize = 14.sp) }
                     }
-                    Button(onClick = { send(LunchRemote.BACK) }) { Text("I'm back", fontSize = 13.sp) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { send(LunchRemote.BACK) }) { Text("I'm back", fontSize = 13.sp) }
+                        IconButton(onClick = { asking = true }, modifier = Modifier.size(40.dp)) { Text("✕", fontSize = 14.sp) }
+                    }
                 }
                 done -> {
-                    Text("Lunch done", color = Color(LUNCH_COLOR), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("${clock(lunch.start!!)} – ${clock(lunch.end!!)}", color = Color(0xB3FFFFFF), fontSize = 12.sp)
+                    // A discarded lunch is a zero-length piece (ADR 88).
+                    val discarded = lunch.start == lunch.end
+                    Text(if (discarded) "Lunch discarded" else "Lunch done", color = Color(LUNCH_COLOR), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    if (!discarded) Text("${clock(lunch.start!!)} – ${clock(lunch.end!!)}", color = Color(0xB3FFFFFF), fontSize = 12.sp)
+                    if (lunch.canStartRest(now.value)) {
+                        Button(onClick = { send(LunchRemote.REST) }) { Text("Start the rest (${lunch.leftMinutes(now.value)} min left)", fontSize = 12.sp) }
+                    }
                 }
                 else -> {
                     Text("Lunch · ${WatchText.duration(lunch.lengthMinutes)}", color = Color(LUNCH_COLOR), fontSize = 14.sp, fontWeight = FontWeight.Medium)

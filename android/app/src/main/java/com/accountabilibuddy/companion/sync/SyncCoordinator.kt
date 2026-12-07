@@ -11,6 +11,14 @@ import com.accountabilibuddy.shared.sync.SyncDeviceCard
 import com.accountabilibuddy.shared.sync.SyncFile
 import com.accountabilibuddy.shared.sync.SyncPickup
 import com.accountabilibuddy.shared.sync.SyncFileCodec
+import com.accountabilibuddy.shared.sync.SyncFileOpenFailure
+import com.accountabilibuddy.shared.sync.SyncLog
+import com.accountabilibuddy.shared.sync.SyncLogDirection
+import com.accountabilibuddy.shared.sync.SyncReceiptParts
+import com.accountabilibuddy.shared.sync.SyncReceiveHooks
+import com.accountabilibuddy.shared.sync.SyncReceiveParts
+import com.accountabilibuddy.shared.sync.SyncUnreadableFile
+import com.accountabilibuddy.shared.sync.SyncUnreadableFiles
 import com.accountabilibuddy.shared.sync.SyncFolder
 import com.accountabilibuddy.shared.sync.SyncKey
 import com.accountabilibuddy.shared.sync.SyncKeyCode
@@ -20,6 +28,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.UUID
 
 /**
@@ -46,7 +56,11 @@ class SyncCoordinator(
 
     init {
         // The live list follows the removed list (ADR 54).
-        removedStore.onChanged = { store.refreshActive() }
+        removedStore.onChanged = {
+            store.refreshActive()
+            // ADR 86: a removed device has no receipt row any more.
+            receipts?.forget(removedStore.devices.value.map { it.deviceId }.toSet())
+        }
         // A phone that is in a group is not unlinked (the file was left over from a race or a restore).
         if (identity.key.value != null && removedStore.unlinked.value != null) {
             removedStore.setUnlinked(null)
@@ -65,6 +79,9 @@ class SyncCoordinator(
     /** The phone's method switches (the Devices tab). */
     val settings: StateFlow<PhoneSyncSettings> = settingsStore.settings
 
+    /** ADR 71: this phone shares its task lists (on by default). */
+    fun sharesTaskLists(): Boolean = settings.value.shareTaskLists
+
     /** The devices removed from the group (ADR 54); their files are refused and never carried. */
     val removedDevices: StateFlow<List<RemovedDevice>> = removedStore.devices
 
@@ -79,6 +96,17 @@ class SyncCoordinator(
     var keyGeneration: Int = 0
         private set
 
+    // The group's key changed (joined, left, rekeyed, unlinked): the unreadable files listed were the old group's, and with no group left the record
+    // of what arrived and what was sent goes too (SYNC1c; the PC's ForgetGroupWork).
+    private fun onGroupChanged() {
+        keyGeneration++
+        unreadable?.clearAll()
+        if (identity.key.value == null) {
+            receipts?.forget(emptySet(), all = true)
+            sendLog?.clear()
+        }
+    }
+
     /** The folder, Drive and the relay, which carry the rekey file and clear old files (ADR 54); set by the app. */
     var rekeyMethods: List<RekeySyncMethod> = emptyList()
 
@@ -91,6 +119,33 @@ class SyncCoordinator(
     /** True while the phone is in a device group. */
     val isJoined: Boolean
         get() = identity.key.value != null
+
+    /**
+     * The receiver-local record behind this phone's receipts (ADR 86, SYNC1c): what arrived by which method, why a read failed, what each part came
+     * to. Recording never writes this phone's own file (receiving a file never triggers a write); set by the app.
+     */
+    var receipts: SyncReceiptsStore? = null
+
+    /** This phone's own puts per method, times only (SYNC1c); set by the app. */
+    var sendLog: SyncSendLogStore? = null
+
+    /** The files the methods hold but this phone does not take in (SYNC1c); set by the app. */
+    var unreadable: SyncUnreadableFiles? = null
+
+    /** The rolling sync log (counts and times only, SYNC1c); set by the app. */
+    var syncLogger: SyncLog? = null
+
+    /** Whether this phone's task list can take parts in (open and readable); set by the app. A closed one reports "refused" in the receipt. */
+    var tasksReady: () -> Boolean = { true }
+
+    /** Whether this phone's older task lists (next session, come-backs, Later) can take items in (the task list is not closed); set by the app. */
+    var oldListsReady: () -> Boolean = { true }
+
+    /** Whether this phone's goals can take parts in (set up and readable); set by the app. */
+    var goalsReady: () -> Boolean = { true }
+
+    /** Whether a day plan from another device waits for an answer or a session here (the receipt says "held"); set by the app. */
+    var dayPlanHeld: () -> Boolean = { false }
 
     /** The wait for turning off the last way of syncing (prefs "syncOff"); set by the app. Without it a turn-off applies at once. */
     var offWait: SyncOffWait? = null
@@ -203,14 +258,38 @@ class SyncCoordinator(
     /** The group's link code (to show so another device joins); null outside a group. */
     fun linkCode(): String? = identity.code()
 
+    /**
+     * ADR 71: a settings backup's JSON sealed with the group's key for Google Drive (the backup as the one document of a sync file, as
+     * the PC writes it), with this phone's Drive folder name; null outside a group.
+     */
+    fun sealSettingsBackup(kind: String, json: String): Pair<String, ByteArray>? {
+        val key = identity.key.value ?: return null
+        val card = ownFile().device
+        val file = com.accountabilibuddy.shared.sync.SyncFile(
+            com.accountabilibuddy.shared.sync.SyncFile.CURRENT_FORMAT_VERSION, card, emptyList(), emptyList(), null,
+            listOf(com.accountabilibuddy.shared.sync.SyncDocument("backup.$kind", json, now())),
+        )
+        return DeviceBackups.folderNameFor(card) to com.accountabilibuddy.shared.sync.SyncFileCodec.seal(file, key)
+    }
+
+    /** ADR 71: a sealed settings backup's JSON; null when this group's key doesn't open it. */
+    fun openSettingsBackup(bytes: ByteArray): String? {
+        val key = identity.key.value ?: return null
+        return com.accountabilibuddy.shared.sync.SyncFileCodec.open(bytes, key)?.documents?.firstOrNull { it.key.startsWith("backup.") }?.json
+    }
+
     /** This phone's own file as QR code links, for "Show as picture" (a PC without a camera reads a screenshot). */
     fun ownQrLinks(): List<String> {
         val key = identity.key.value ?: return emptyList()
         // The shared lists with their tombstones (ADR 48) stay out of QR codes, as on the PC: a file without them leaves them alone.
-        return SyncQr.links(SyncFileCodec.seal(ownFile().copy(nextTasks = null, parked = null, later = null, pastKeys = null, categories = null, steps = null), key), key.groupId)
+        // ADR 76's task parts never go in a QR file either (R7.2, as on the PC).
+        return SyncQr.links(SyncFileCodec.seal(com.accountabilibuddy.shared.sync.SyncFileStrip.forQr(ownFile()), key), key.groupId)
     }
 
     // The methods on the phone's card: what's switched on.
+    /** The methods this phone has on, as its card lists them (SYNC1c: the board shows one block for each). */
+    fun ownMethods(): List<String> = methods()
+
     private fun methods(): List<String> = settingsStore.settings.value.let { settings ->
         listOfNotNull(
             SyncDeviceCard.METHOD_QR.takeIf { settings.qrOn },
@@ -255,6 +334,12 @@ class SyncCoordinator(
     /** This phone's daily step counts; null while "Track daily steps" is off or before the first read. */
     var steps: () -> com.accountabilibuddy.shared.sync.SyncSteps? = { null }
 
+    /** Work finished on this phone (ADR 67), in the PC's `workEnded` shape, times only; set by the app. */
+    var workEnded: () -> com.accountabilibuddy.shared.sync.SyncWorkEnded? = { null }
+
+    /** The guidance mode chosen on this phone or taken from another device (ADR 68), mode and time only; set by the app. */
+    var guidance: () -> com.accountabilibuddy.shared.sync.SyncGuidance? = { null }
+
     /** The next session's task list with its tombstones (ADR 48); null before the app sets it. */
     var nextTasks: () -> List<com.accountabilibuddy.shared.sync.SyncNextTask>? = { null }
 
@@ -264,12 +349,38 @@ class SyncCoordinator(
     /** The Later list with its tombstones (ADR 50); null before the app sets it. */
     var later: () -> List<com.accountabilibuddy.shared.sync.SyncLaterItem>? = { null }
 
+    /** ADR 72: the shared settle records, Auto-saved list and handover receipts for this phone's file; set by the app. */
+    var pastSettled: () -> List<com.accountabilibuddy.shared.sync.SyncPastSettled>? = { null }
+
+    /** AR1c (ADR 87): every session note this phone holds, tombstones included, for its file (private text: only inside the sealed file). */
+    var sessionNotes: () -> List<com.accountabilibuddy.shared.sync.SyncSessionNote>? = { null }
+    var autoSaved: () -> List<com.accountabilibuddy.shared.sync.SyncAutoSavedItem>? = { null }
+    var handoverAcks: () -> List<com.accountabilibuddy.shared.sync.SyncHandoverAck>? = { null }
+
+    /** ADR 72: another device's history, settle records, Auto-saved list and handovers arrived; set by the app. */
+    var onTaskExtras: (file: com.accountabilibuddy.shared.sync.SyncFile) -> Unit = {}
+
     /**
-     * This phone's own task categories, name and colour, for its file so the PCs can offer them. The phone keeps no category list of its
-     * own yet (its picker lists the categories it has seen on tasks), so this stays null until the phone gets one; the field and its JSON
+     * This phone's own task categories, name, colour and when it was chosen, for its file so the PCs can offer them and take a newer
+     * colour (ADR 62). Null only in a file from before the phone had a list; the field and its JSON
      * are in place.
      */
     var categories: () -> List<com.accountabilibuddy.shared.sync.SyncCategory>? = { null }
+
+    /** R7.2 (ADR 76): the task list's parts for this phone's file (with "Sync task lists" on); null before the task list is the source. */
+    var taskParts: () -> com.accountabilibuddy.shared.tasks.TaskParts? = { null }
+
+    /** ADR 79 (GS4): the five goal parts for this phone's file (with "Sync task lists" on); null while the goals are not ready. Set by the app. */
+    var goalParts: () -> com.accountabilibuddy.shared.sync.SyncGoalParts? = { null }
+
+    /** ADR 79 shared history: the year files this phone has merged, for its file (`goalYearsMerged`); null for none. Set by the app. */
+    var goalYearsMerged: () -> List<com.accountabilibuddy.shared.sync.SyncGoalYearMerged>? = { null }
+
+    /** ADR 79 (GS4): another device's file arrived (the original, with its goal parts): merged into this phone's goals by the app. */
+    var onGoalParts: (SyncFile) -> Unit = {}
+
+    /** R7.2: another device's task parts arrived (only a file that carries some, under the same rules as the shared lists); set by the app. */
+    var onTaskParts: (com.accountabilibuddy.shared.tasks.TaskParts) -> Unit = {}
 
     /**
      * Another device's shared lists (ADR 48), from a file just taken in; a list the file doesn't carry is null. The app
@@ -285,6 +396,15 @@ class SyncCoordinator(
     /** What the user did here for a PC, waiting for its ack (ADR 26); set by the app. */
     var actions: () -> List<com.accountabilibuddy.shared.sync.SyncAction> = { emptyList() }
 
+    /** The ids of the other devices' actions this phone applied (ADR 92: noise commands sent to it), for its file's "acks". */
+    var acks: () -> List<String> = { emptyList() }
+
+    /** This phone's answers to those actions (ADR 92), for its file's "actionResults". */
+    var actionResults: () -> List<com.accountabilibuddy.shared.sync.SyncActionResult> = { emptyList() }
+
+    /** This phone's noise player (ADR 92); null without a sound folder. */
+    var noise: () -> com.accountabilibuddy.shared.sync.SyncNoise? = { null }
+
     /** The phone's unlock times since a moment (ADR 26 pickups); null without Usage access. */
     var unlocksSince: (Instant) -> List<Instant>? = { null }
 
@@ -294,8 +414,18 @@ class SyncCoordinator(
     /** Where the phone is during a PC session (phase 11b): label, times and counts; null when there's none. */
     var placement: () -> com.accountabilibuddy.shared.sync.SyncPlacement? = { null }
 
-    /** True while a PC focus session runs (phase 11b), so the phone's file is rewritten every 2 minutes for the placement; set by the app. */
+    /**
+     * True while a PC focus session runs (phase 11b) or a session runs on this phone (PS2b, B13), so the phone's file is rewritten every 2 minutes (the PC reads the
+     * placement from it, and keeps this phone's running session live by it); set by the app.
+     */
     var inFocusSession: () -> Boolean = { false }
+
+    /**
+     * PS2b (ADR 85): what this phone's file says about its own phone sessions: the `running` card, the counted sessions of the last 14 days as pieces, the time
+     * the file speaks from and the file's own time from the session's trusted clock (B4). Set by the app; null (or no hook, as in a check) leaves the file
+     * as it was: no sessions, no `running`, no `coversFrom`.
+     */
+    var ownSessions: () -> com.accountabilibuddy.shared.session.PhoneSessionSyncPart? = { null }
 
     /** The pickups during the other devices' counted sessions of the last 14 days; null without Usage access. */
     fun pickups(): List<SyncPickup>? {
@@ -303,9 +433,10 @@ class SyncCoordinator(
         val sessions = store.devices.value
             .filter { it.file.device.kind != SyncDeviceCard.KIND_PHONE }
             .flatMap { device -> device.file.sessions.map { device.file.device.deviceId to it } }
-        val from = sessions.minOfOrNull { it.second.start } ?: return emptyList()
+        val started = store.devices.value.mapNotNull { device -> device.file.running?.sessionStartedAt?.let { device.file.device.deviceId to it } }.toMap()
+        val from = (sessions.map { it.second.start } + started.values).minOrNull() ?: return emptyList()
         val unlocks = unlocksSince(from) ?: return null
-        return SyncPickup.count(sessions, unlocks, now, emergencyWindows())
+        return SyncPickup.count(sessions, unlocks, now, emergencyWindows(), started)
     }
 
     /**
@@ -331,7 +462,7 @@ class SyncCoordinator(
         store.clear()
         scan.reset()
         removedStore.setUnlinked(null)
-        keyGeneration++
+        onGroupChanged()
         return true
     }
 
@@ -347,7 +478,7 @@ class SyncCoordinator(
         // Leaving the group forgets its past keys too (ADR 56); continuing unsynced and joining again keep them.
         pastKeys.clear()
         scan.reset()
-        keyGeneration++
+        onGroupChanged()
         return null
     }
 
@@ -363,7 +494,7 @@ class SyncCoordinator(
         removedStore.setUnlinked(null)
         identity.leave()
         scan.reset()
-        keyGeneration++
+        onGroupChanged()
         return null
     }
 
@@ -668,7 +799,7 @@ class SyncCoordinator(
             removedStore.setUnlinked(UnlinkedState(now(), reading.kind == RekeyReadingKind.Removed, payload.removedBy.name))
             identity.leave()
             scan.reset()
-            keyGeneration++
+            onGroupChanged()
         }
     }
 
@@ -683,7 +814,7 @@ class SyncCoordinator(
         removedStore.setUnlinked(null)
         store.save(store.devices.value.map { ReceivedDevice(it.file, it.receivedAt, it.method, ByteArray(0)) })
         scan.reset()
-        keyGeneration++
+        onGroupChanged()
         val methods = rekeyMethods
         backgroundScope?.launch(Dispatchers.IO) {
             for (method in methods) {
@@ -702,12 +833,29 @@ class SyncCoordinator(
         }
     }
 
+    // How many parts the last [acceptSealed] refused (read through [acceptCounting] under the same lock).
+    private var lastRefused = 0
+
+    /** What taking one file in came to: [error] (null when taken in) and how many of its parts this phone [refused]. */
+    class Accepted(val error: String?, val refused: Int)
+
+    /** [acceptSealed] plus the number of parts it refused: the relay does not mark a file with a refused part as seen, so its next pass reads it again. */
+    @Synchronized
+    fun acceptCounting(bytes: ByteArray, method: String, fileName: String? = null): Accepted {
+        val error = acceptSealed(bytes, method, fileName)
+        return Accepted(error, lastRefused)
+    }
+
     /**
      * Takes in a file another device sealed, carried by [method] (QR, folder, Drive, relay or file).
      * Null when taken in (or already held); otherwise why not.
+     *
+     * @param fileName The file's name on a folder, Drive or the relay (null for a QR code or an imported file): it tells whose file it is when it
+     * can't be read (the names are [SyncFolder.fileNameFor] of a device) and keys the troubleshooting list. Never logged or shown.
      */
     @Synchronized
-    fun acceptSealed(bytes: ByteArray, method: String): String? {
+    fun acceptSealed(bytes: ByteArray, method: String, fileName: String? = null): String? {
+        lastRefused = 0
         val settings = settingsStore.settings.value
         when {
             method == SyncDeviceCard.METHOD_FILE && !settings.fileOn -> return "Turn on \"Sync files\" in Settings › Devices & sync to open sync files."
@@ -721,7 +869,18 @@ class SyncCoordinator(
             return acceptRekey(bytes, method)
         }
 
-        val file = SyncFileCodec.open(bytes, key) ?: return CANNOT_READ
+        if (SyncFileCodec.isOtherGroups(bytes, key)) {
+            noteUnreadable(key, method, fileName, SyncUnreadableFile.OTHER_GROUP)
+            return CANNOT_READ
+        }
+
+        val opened = SyncFileCodec.tryOpen(bytes, key)
+        val file = opened.file
+        if (file == null) {
+            noteUnreadable(key, method, fileName, opened.failure?.code ?: SyncFileOpenFailure.DAMAGED.code)
+            return CANNOT_READ
+        }
+
         // A removed device's file is refused (ADR 54). One that opens with the group's NEW key, written after the removal, can
         // only come from a device that was linked again: it is a member once more.
         removedStore.devices.value.firstOrNull { it.deviceId == file.device.deviceId }?.let { removed ->
@@ -734,6 +893,12 @@ class SyncCoordinator(
 
         noteDelivery(method, file.device, settings)
 
+        // ADR 86: the method this file arrived by is recorded before any "already has newer data" decision, so a copy that came late (the relay
+        // delivered first, Drive after) still proves the method works. It reads fine now: it leaves the troubleshooting list. Recording never
+        // writes this phone's own file: the receipts leave with its next scheduled write.
+        if (fileName != null) unreadable?.clear(method, fileName)
+        receipts?.recordArrival(file.device.deviceId, method, utc(file.device.writtenAt))
+
         val held = store.devices.value.firstOrNull { it.file.device.deviceId == file.device.deviceId }
         // The copy kept of the sender's file doesn't hold the shared lists (ADR 48): they merge into this phone's own sealed
         // store below, so their text isn't kept a second time in the clear. The sealed bytes it carries on are sealed.
@@ -742,7 +907,11 @@ class SyncCoordinator(
         val mark = if (file.parked != null || held?.file?.parked != null) emptyList<com.accountabilibuddy.shared.sync.SyncParked>() else null
         // A QR file never carries steps, which reads the same as "switched off": it keeps the stored counts rather than wiping them.
         val steps = if (method == SyncDeviceCard.METHOD_QR) file.steps ?: held?.file?.steps else file.steps
-        val outcome = SyncCarry.accept(store.devices.value, file.copy(nextTasks = null, parked = mark, later = null, pastKeys = null, steps = steps), bytes, method, identity.deviceId, now())
+        // ADR 76's task parts stay out of the copy too (R7.2, as on the PC): they merge into the phone's own sealed task list. An
+        // empty `tasks` list stays as the mark that the device writes the one task list (R7.3b: without it every PC that shares its
+        // lists looked like one older than the task list, and Tasks asked to update it).
+        val tasksMark = com.accountabilibuddy.shared.sync.SyncFileStrip.tasksMark(file, held?.file)
+        val outcome = SyncCarry.accept(store.devices.value, com.accountabilibuddy.shared.sync.SyncFileStrip.keptCopy(file, mark, steps, tasksMark), bytes, method, identity.deviceId, now())
         if (outcome.error != null) {
             return outcome.error
         }
@@ -751,11 +920,11 @@ class SyncCoordinator(
         pastKeys.merge(file.pastKeys)
         // An erase that waited for a focus session to end (ADR 55) is done at the next file after it.
         applyPendingErases()
-        // Not from a device whose clock runs more than a minute ahead; a later file from it, once the clocks agree, is taken.
-        if ((file.nextTasks != null || file.parked != null || file.later != null) && !file.device.writtenAt.isAfter(now().plusSeconds(60))) {
-            // A file with a "later" list (even empty) comes from a writer that knows ADR 50's fields; one without, from an older app.
-            onSharedLists(file.nextTasks, file.parked, file.later, file.later != null)
-        }
+        val parts = receive(file)
+        receipts?.recordParts(file.device.deviceId, utc(file.device.writtenAt), parts)
+        countParts(method, parts)
+        file.lunch?.let { syncLogger?.lunch(method, SyncLogDirection.READ, file.device.deviceId.toString(), it) }
+        lastRefused = parts.values.count { it == SyncReceiptParts.REFUSED }
 
         if (held == null || file.device.writtenAt > held.file.device.writtenAt) {
             onCarryChanged?.invoke(method)
@@ -763,6 +932,111 @@ class SyncCoordinator(
 
         return null
     }
+
+    // ADR 86: what each part of this file came to here (taken, held back, off, not in the file, refused): kept in the receiver-local record and
+    // sent back in this phone's next file ([SyncReceiveParts]). The hooks are this phone's own merges; none writes its own file. Not from a
+    // device whose clock runs more than a minute ahead; a later file from it, once the clocks agree, is taken. ADR 71: nor are the others' lists
+    // taken while this phone doesn't share its own.
+    private fun receive(file: SyncFile): Map<String, String> = SyncReceiveParts.outcome(
+        file,
+        SyncReceiveHooks(
+            sharesTaskLists = sharesTaskLists(),
+            clockAhead = file.device.writtenAt.isAfter(now().plusSeconds(60)),
+            dayPlanHeld = dayPlanHeld,
+            tasksReady = tasksReady,
+            oldListsReady = oldListsReady,
+            goalsReady = goalsReady,
+            // A file with a "later" list (even empty) comes from a writer that knows ADR 50's fields; one without, from an older app.
+            onSharedLists = { onSharedLists(it.nextTasks, it.parked, it.later, it.later != null) },
+            onTaskExtras = onTaskExtras,
+            onTaskParts = onTaskParts,
+            onGoalParts = onGoalParts,
+        ),
+    )
+
+    // What the parts of the accepted files came to, per method, until the method's pass is logged ([takePartCounts]).
+    private val partCounts = HashMap<String, Triple<Int, Int, Int>>()
+
+    private fun countParts(method: String, outcome: Map<String, String>) {
+        val (taken, held, refused) = partCounts[method] ?: Triple(0, 0, 0)
+        partCounts[method] = Triple(
+            taken + outcome.values.count { it == SyncReceiptParts.TAKEN },
+            held + outcome.values.count { it == SyncReceiptParts.HELD },
+            refused + outcome.values.count { it == SyncReceiptParts.REFUSED },
+        )
+    }
+
+    /** The parts taken, held back and refused by the files accepted by [method] since the last call; the count starts again. */
+    @Synchronized
+    fun takePartCounts(method: String): Triple<Int, Int, Int> = partCounts.remove(method) ?: Triple(0, 0, 0)
+
+    /** This phone's file reached [method] (SYNC1c): the send log and the sync log, times and counts only. */
+    fun noteSent(method: String, writtenAt: Instant, milliseconds: Int) {
+        sendLog?.record(method, utc(writtenAt), utc(now()))
+        syncLogger?.pass(method, SyncLogDirection.SEND, 1, 0, 0, 0, 0, milliseconds)
+        lunch()?.let { syncLogger?.lunch(method, SyncLogDirection.SEND, identity.deviceId.toString(), it) }
+    }
+
+    /** A read pass over [method] ended (SYNC1c): one line of counts in the sync log. */
+    fun noteReadPass(method: String, files: Int, skipped: Int, unreadable: Int, milliseconds: Int) {
+        val (taken, held, refused) = takePartCounts(method)
+        syncLogger?.pass(method, SyncLogDirection.READ, files, taken, held, skipped, unreadable, milliseconds, refused)
+    }
+
+    /** What a source found in a downloaded file before taking it in ([inspect]). */
+    class Inspection(val otherGroup: Boolean, val card: SyncDeviceCard?)
+
+    /**
+     * Looks at a downloaded file without taking it in: its card when it opens, or why not (another group's leftover, or unreadable). What does not
+     * open goes into the troubleshooting list and, when its name says whose it is, into that device's receipt row (ADR 86 "failed"); a readable one
+     * leaves the list. Nothing is logged here.
+     */
+    fun inspect(bytes: ByteArray, method: String, fileName: String?): Inspection {
+        val key = identity.key.value ?: return Inspection(false, null)
+        if (SyncFileCodec.isOtherGroups(bytes, key)) {
+            noteUnreadable(key, method, fileName, SyncUnreadableFile.OTHER_GROUP)
+            return Inspection(true, null)
+        }
+
+        val opened = SyncFileCodec.tryOpen(bytes, key)
+        val opening = opened.file
+        if (opening == null) {
+            noteUnreadable(key, method, fileName, opened.failure?.code ?: SyncFileOpenFailure.DAMAGED.code)
+            return Inspection(false, null)
+        }
+
+        return Inspection(false, opening.device)
+    }
+
+    /** A file over the size limit was not downloaded (SYNC1c): listed, and its device's receipt row says "too big". */
+    fun noteTooBig(method: String, fileName: String) {
+        val key = identity.key.value ?: return
+        noteUnreadable(key, method, fileName, "tooBig")
+    }
+
+    private fun noteUnreadable(key: SyncKey, method: String, fileName: String?, reason: String) {
+        if (fileName == null) return
+        val device = deviceOfName(key, fileName)
+        unreadable?.report(method, fileName, reason, device, isOwnStale(fileName))
+        if (device != null && reason != SyncUnreadableFile.OTHER_GROUP) {
+            receipts?.recordFailure(device, method, reason, utc(now()))
+        }
+    }
+
+    /** The device a file name is [SyncFolder.fileNameFor] of (in the current group), among those this phone knows; null when none. */
+    fun deviceOfName(key: SyncKey, fileName: String): UUID? {
+        val known = store.devices.value.map { it.file.device.deviceId } + removedStore.devices.value.map { it.deviceId }
+        return known.distinct().firstOrNull { SyncFolder.fileNameFor(key.groupId, it).equals(fileName, ignoreCase = true) }
+    }
+
+    /** The names this phone's own files had in the groups it left behind ([PastKeysStore] knows their ids): stale, and this phone's to remove. */
+    fun ownOldNames(): Set<String> =
+        com.accountabilibuddy.shared.sync.SyncStalePolicy.oldOwnNames(pastKeys.forFile().orEmpty().map { it.groupId }, identity.deviceId, identity.key.value?.groupId)
+
+    /** Whether [fileName] is this phone's own file of an old group. A current-group name is never stale here. */
+    fun isOwnStale(fileName: String): Boolean = fileName.lowercase() in ownOldNames()
+
+    private fun utc(time: Instant): OffsetDateTime = time.atOffset(ZoneOffset.UTC)
 
     /** Whether [card]'s file at [method]'s place is a copy this phone wrote there itself to carry it on (see [filesForFolder]). */
     fun writtenByThisPhone(method: String, card: SyncDeviceCard): Boolean {
@@ -800,29 +1074,53 @@ class SyncCoordinator(
     }
 
     /** This phone's own file: its card and, for each device, the newest file it holds (nothing else). */
-    fun ownFile(): SyncFile = SyncFile(
+    fun ownFile(): SyncFile = ownFileWith(runCatching { ownSessions() }.getOrNull())
+
+    // The session part is taken once, so the card's time, the sessions and `coversFrom` come from one moment of the phone session (PS2b).
+    private fun ownFileWith(sessions: com.accountabilibuddy.shared.session.PhoneSessionSyncPart?): SyncFile = SyncFile(
         SyncFile.CURRENT_FORMAT_VERSION,
         SyncDeviceCard(
-            identity.deviceId, deviceName, SyncDeviceCard.KIND_PHONE, appVersion, now(), methods(), false, SyncCarry.seen(store.active.value), companions(),
+            identity.deviceId, deviceName, SyncDeviceCard.KIND_PHONE, appVersion, sessions?.writtenAt ?: now(), methods(), false, SyncCarry.seen(store.active.value), companions(),
             nextAlarm().takeIf { settingsStore.settings.value.alarmOn }, identity.deviceKey.publicKeyBase64,
         ),
-        emptyList(), emptyList(), null, listOfNotNull(runCatching { sleepDocument() }.getOrNull()),
+        sessions?.sessions.orEmpty(), emptyList(), null, listOfNotNull(runCatching { sleepDocument() }.getOrNull()),
+        coversFrom = sessions?.coversFrom,
+        running = sessions?.running,
         pickups = runCatching { pickups() }.getOrNull(),
         lunch = lunch(),
         actions = actions().takeIf { it.isNotEmpty() },
+        acks = runCatching { acks() }.getOrNull()?.ifEmpty { null },
+        actionResults = runCatching { actionResults() }.getOrNull()?.ifEmpty { null },
+        noise = runCatching { noise() }.getOrNull(),
         smartBedtime = runCatching { smartBedtime() }.getOrNull(),
         reminderActions = runCatching { reminderActions() }.getOrNull()?.takeIf { it.isNotEmpty() },
         blockers = runCatching { blockers() }.getOrNull(),
         wakeEstimate = runCatching { wakeEstimate() }.getOrNull(),
         placement = runCatching { placement() }.getOrNull(),
-        nextTasks = runCatching { nextTasks() }.getOrNull(),
-        parked = runCatching { parked() }.getOrNull(),
-        later = runCatching { later() }.getOrNull(),
+        // ADR 71: a phone that doesn't share its task lists sends none (read by the others as "keeps no shared lists").
+        nextTasks = if (sharesTaskLists()) runCatching { nextTasks() }.getOrNull() else null,
+        parked = if (sharesTaskLists()) runCatching { parked() }.getOrNull() else null,
+        later = if (sharesTaskLists()) runCatching { later() }.getOrNull() else null,
+        // ADR 72: the settle records, the Auto-saved list and this phone's handover receipts (a phone has no task history of its own).
+        pastSettled = if (sharesTaskLists()) runCatching { pastSettled() }.getOrNull() else null,
+        autoSaved = if (sharesTaskLists()) runCatching { autoSaved() }.getOrNull() else null,
+        handoverAcks = if (sharesTaskLists()) runCatching { handoverAcks() }.getOrNull()?.ifEmpty { null } else null,
         // ADR 56: the past keys, for opening backups; sealed with the current key like everything else.
         pastKeys = pastKeys.forFile(),
-        // Null until the phone has its own task categories to publish (it has no list yet; the user knows). The PCs list theirs.
-        categories = runCatching { categories() }.getOrNull(),
+        // Only the categories made or recoloured here (TaskCategoriesStore); the PCs list theirs.
+        categories = if (sharesTaskLists()) runCatching { categories() }.getOrNull() else null,
+        // R7.2 (ADR 76): the task list's parts beside the old fields above (rebuilt from it, for one release).
+        taskParts = if (sharesTaskLists()) runCatching { taskParts() }.getOrNull() else null,
+        // ADR 79 (GS4): the goals travel with the task lists, under the same switch; none at all while the goals are not ready.
+        goalParts = if (sharesTaskLists()) runCatching { goalParts() }.getOrNull() else null,
+        goalYearsMerged = if (sharesTaskLists()) runCatching { goalYearsMerged() }.getOrNull() else null,
+        // ADR 87 (AR1c): the session notes travel with the task lists, under the same switch; the phone edits and deletes them, the PCs type them.
+        sessionNotes = if (sharesTaskLists()) runCatching { sessionNotes() }.getOrNull() else null,
         steps = runCatching { steps() }.getOrNull(),
+        workEnded = runCatching { workEnded() }.getOrNull(),
+        guidance = runCatching { guidance() }.getOrNull(),
+        // ADR 86: what this phone holds and applied of the other devices' files; none while it is alone in its group (works alone).
+        receipts = receipts?.forFile(identity.deviceId, store.active.value.map { it.file.device.deviceId }.toSet()),
     )
 
     /**

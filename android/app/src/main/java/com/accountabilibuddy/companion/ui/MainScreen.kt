@@ -51,7 +51,7 @@ import com.accountabilibuddy.companion.ui.theme.Ab
 import com.accountabilibuddy.shared.sync.SyncAction
 
 /**
- * The shell: the five places (Today, Tasks, Plan, Stats, Settings) with the bottom bar, the modal screens that take the whole app
+ * The shell: the five places (Today, Tasks, Plan, Goals, Settings; Stats opens from Goals) with the bottom bar, the modal screens that take the whole app
  * (Unlinked, Setup, Plan day, What's new, the plan editor), the dialogs, and messages as snackbars.
  */
 @Composable
@@ -89,7 +89,7 @@ fun MainScreen(
     val detectedWatches by viewModel.detectedWatches.collectAsStateWithLifecycle()
     val joinOffer by viewModel.joinOffer.collectAsStateWithLifecycle()
     val syncReceived by viewModel.syncReceived.collectAsStateWithLifecycle()
-    val syncAllReceived by viewModel.syncAllReceived.collectAsStateWithLifecycle()
+    val syncAllReceived by viewModel.syncFocusReceived.collectAsStateWithLifecycle()
     val syncKey by viewModel.syncKey.collectAsStateWithLifecycle()
     val syncSettings by viewModel.syncSettings.collectAsStateWithLifecycle()
     // ADR 54, 55: a phone that was removed from its group, the removed devices kept, and the remove and restore dialogs.
@@ -99,6 +99,7 @@ fun MainScreen(
     val removalLocked by viewModel.removalLocked.collectAsStateWithLifecycle()
     // The guard settings are view-only while a focus session runs; null otherwise. Looked at again every few seconds.
     val guardsLock by viewModel.guardsLock.collectAsStateWithLifecycle()
+    val guardsAreas by viewModel.guardsAreas.collectAsStateWithLifecycle()
     val removeState by viewModel.removeDevice.state.collectAsStateWithLifecycle()
     val syncOffPending by viewModel.syncOffPending.collectAsStateWithLifecycle()
     val restoreState by viewModel.restoreBackup.state.collectAsStateWithLifecycle()
@@ -138,6 +139,10 @@ fun MainScreen(
     val noiseState by noise.state.collectAsStateWithLifecycle()
     val noiseSettings by noise.settings.collectAsStateWithLifecycle()
     val openRequest by viewModel.openRequest.collectAsStateWithLifecycle()
+
+    // ADR 88: "End lunch?" from the lunch ✕ or the pinned notification.
+    val lunchAsk by viewModel.lunchAsk.collectAsStateWithLifecycle()
+    LunchEndDialog(open = lunchAsk, clock = viewModel.clock, onClose = { viewModel.lunchAsk.value = false })
 
     LaunchedEffect(message) {
         message?.let {
@@ -212,7 +217,7 @@ fun MainScreen(
     val noiseInSidebar = noiseState.hasFolder && todayLayoutPref != null &&
         todayLayoutPref.placementOf(com.accountabilibuddy.companion.today.TodayItem.Noise) != com.accountabilibuddy.companion.today.TodayPlacement.Hidden
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalGuardsLock provides guardsLock, LocalExpanded provides wide) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalGuardsLock provides guardsLock, LocalGuardsAreas provides guardsAreas, LocalExpanded provides wide) {
     AppScaffold(
         nav = nav,
         layout = navLayout,
@@ -345,14 +350,16 @@ fun MainScreen(
                         fixed = state.document.dayPlan.fixedLunchOn(java.time.LocalDate.now()),
                         taken = lunchTaken?.takeIf { it.start.atZone(java.time.ZoneId.systemDefault()).toLocalDate() == java.time.LocalDate.now() },
                         lengthMinutes = lunchLength,
-                        onStart = { app.lunch.start() },
-                        onBack = { app.lunch.endNow() },
-                        onAdjust = { longer -> app.lunch.adjust(longer) },
+                        onStart = { app.lunch.start(com.accountabilibuddy.companion.guidance.TrustedTime.now()) },
+                        onBack = { app.lunch.endNow(com.accountabilibuddy.companion.guidance.TrustedTime.now()) },
+                        onAdjust = { longer -> app.lunch.adjust(longer, com.accountabilibuddy.companion.guidance.TrustedTime.now()) },
+                        onAsk = { viewModel.lunchAsk.value = true },
+                        onStartRest = { app.lunch.startRest(com.accountabilibuddy.companion.guidance.TrustedTime.now()) },
                         peers = lunchPeers,
                     )
                     TodayPane(
                         state = state, model = model, clock = viewModel.clock,
-                        pc = todayPc,
+                        pcFiles = todayPc,
                         comebacks = comebacks,
                         phoneUsage = phoneUsage,
                         guardsLock = guardsLock,
@@ -367,7 +374,7 @@ fun MainScreen(
                         } else {
                             null
                         },
-                        actions = TodayActions(
+                        fileActions = TodayActions(
                             onStartOnPc = viewModel::startOnPc,
                             onEndEarly = { viewModel.beginEndEarly(todayPc.pcId) },
                             onCancelWaiting = { viewModel.cancelPcWaiting(todayPc.pcId) },
@@ -375,13 +382,38 @@ fun MainScreen(
                             onOpenDevices = { nav.open(AppDestination.Settings, SettingsCategory.Devices.key) },
                             onOpenTasks = { nav.select(AppDestination.Tasks) },
                             onAllowUsage = onAllowUsage,
+                            onOpenNoiseSettings = { nav.open(AppDestination.Settings, SettingsCategory.Alerts.key) },
+                            onOpenGoals = { nav.select(AppDestination.Goals) },
+                            onOpenGoal = { nav.open(AppDestination.Goals, it.toString()) },
+                            onMessage = { viewModel.message.value = it },
                         ),
+                        allReceived = syncAllReceived,
+                        received = syncReceived,
                         // On a tablet the sync light lives in the sidebar, on every place.
                         syncLight = if (wide) ({}) else syncLightSlot,
-                        banner = { WhatsNewCard(appVersion, onSetUp = { whatsNewOpen = true }, onDismissed = { whatsNewTick++ }) },
+                        banner = {
+                            // ADR 66: waits running in the background (this phone's armed end, a PC's), each with Cancel.
+                            RunningWaitLines()
+                            WhatsNewCard(appVersion, onSetUp = { whatsNewOpen = true }, onDismissed = { whatsNewTick++ })
+                            // MIG1: the earlier version's open tasks wait in To sort; one card, never during a session.
+                            val earlierCount by app.taskModel.earlierNotice.collectAsStateWithLifecycle()
+                            if (todayPc.state?.isActive != true) {
+                                com.accountabilibuddy.companion.ui.tasks.page.EarlierTasksCard(
+                                    earlierCount,
+                                    onSort = { app.taskModel.requestSort(); nav.select(AppDestination.Tasks) },
+                                    onDismiss = app.taskModel::dismissEarlierNotice,
+                                    modifier = Modifier.padding(top = 12.dp),
+                                )
+                            }
+                        },
                     )
                 }
-                AppDestination.Tasks -> TasksScreen(controlPc = controlPc, snackbar = snackbar)
+                AppDestination.Tasks -> TasksScreen(
+                    controlPc = controlPc, snackbar = snackbar,
+                    onOpenToday = { nav.select(AppDestination.Today) },
+                    // Options always ends with the page's settings row (brief §3.3); Settings › Tasks itself comes with R7.4.
+                    onOpenSettings = { nav.open(AppDestination.Settings) },
+                )
                 AppDestination.Plan -> PlanScreen(
                     state, model, viewModel.clock,
                     pcName = pcName,
@@ -394,6 +426,53 @@ fun MainScreen(
                     onSetWeek = { week -> viewModel.setThisWeek(week)?.let { viewModel.message.value = it } },
                     onDiscardPlanEdit = viewModel::discardDayPlanEdit,
                 )
+                // Round 2 R6.1: Goals takes Stats' slot in the bar; its header's Stats pill opens the Stats screen (unchanged).
+                AppDestination.Goals -> {
+                    // A goal's page is the Goals place with the goal's id as its detail (back goes to the list).
+                    val openGoal = shown.detail?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+                    // The goal menu's "Start a session…" opens the Start sheet Today's Start button opens (PS3a, R16): the same R1 rule, the same two targets.
+                    val goalApp = context.applicationContext as com.accountabilibuddy.companion.CompanionApp
+                    val goalOwn by goalApp.phoneSession.running.collectAsStateWithLifecycle()
+                    val goalLive = com.accountabilibuddy.companion.ui.today.rememberGroupLive(syncReceived)
+                    var goalStartOpen by remember { mutableStateOf(false) }
+                    val goalPc = TodayPc(
+                        name = pcName, pcId = controlPc?.file?.device?.deviceId, state = pcState, awaySince = null,
+                        updateNeeded = controlPc?.let { PcFileControl.updateNeeded(it.file.device) },
+                        waiting = pcWaiting?.takeIf { it.target == controlPc?.file?.device?.deviceId }, tasks = null,
+                    )
+                    val goalBlock = com.accountabilibuddy.shared.session.PhoneStartRules.block(
+                        ownRunning = goalOwn?.let { it.isRunning && !it.isTest } == true, live = goalLive.live, now = goalLive.now,
+                        waitingFor = goalPc.waiting?.let { goalPc.startName }, settingsRest = guardsLock?.let { !it.test } == true,
+                    )
+                    val goalSession = com.accountabilibuddy.companion.ui.goals.GoalSessionStart(blocked = goalBlock?.text, onOpenSheet = { goalStartOpen = true })
+                    if (goalStartOpen && goalBlock == null) {
+                        com.accountabilibuddy.companion.ui.today.StartSessionSheetHost(
+                            pc = goalPc, received = syncReceived, clock = viewModel.clock, staleLine = null,
+                            onStartOnPc = viewModel::startOnPc, onMessage = { viewModel.message.value = it }, onDismiss = { goalStartOpen = false },
+                        )
+                    }
+                    if (openGoal != null) {
+                        com.accountabilibuddy.companion.ui.goals.GoalPageScreen(
+                            goalId = openGoal, allReceived = syncAllReceived, received = syncReceived,
+                            onBack = { nav.back() }, onMessage = { viewModel.message.value = it }, session = goalSession,
+                            // Stats on this goal (round 2 R6b4): the Goals view of Stats, opened on it; Back returns here.
+                            onOpenStats = { nav.open(AppDestination.Stats, openGoal.toString()) },
+                            anchor = shown.anchor,
+                        )
+                    } else com.accountabilibuddy.companion.ui.goals.GoalsScreen(
+                        allReceived = syncAllReceived,
+                        received = syncReceived,
+                        actions = com.accountabilibuddy.companion.ui.goals.GoalsActions(
+                            onOpenStats = { nav.open(AppDestination.Stats) },
+                            // New goal, Edit goal, Edit area and Areas are sheets the Goals screen owns (R6b2).
+                            onOpenGoal = { nav.open(AppDestination.Goals, it.toString()) },
+                            onOpenGoalTasks = { nav.open(AppDestination.Goals, it.toString(), "tasks") },
+                            onMessage = { viewModel.message.value = it },
+                            onOpenGoalsSettings = { nav.open(AppDestination.Settings, SettingsCategory.Goals.key) },
+                            session = goalSession,
+                        ),
+                    )
+                }
                 AppDestination.Stats -> StatsScreen(state, syncAllReceived, syncReceived, health, onConnectHealth, viewModel::refreshSleep, phoneUsage, onAllowUsage, routeView = shown.detail)
                 AppDestination.Settings -> {
                     // Curbox's status shows only in Settings (Connections): ask it when Settings opens, or the app comes back to it.
@@ -447,8 +526,10 @@ fun MainScreen(
                                 onAllowUsage = onAllowUsage,
                                 onOpenSetup = { showSetup = true },
                                 onOpenDevices = { nav.open(AppDestination.Settings, SettingsCategory.Devices.key) },
+                                onOpenConnections = { nav.open(AppDestination.Settings, SettingsCategory.Connections.key) },
                                 onOpenPlan = { nav.select(AppDestination.Plan) },
                                 onOpenCurboxSetup = { nav.open(AppDestination.Settings, SettingsCategory.Guards.key, SettingsAnchors.CURBOX_SETUP) },
+                                onOpenTaskReminders = { nav.open(AppDestination.Settings, SettingsCategory.Alerts.key, SettingsAnchors.TASK_REMINDERS) },
                                 onOpenWhatsNew = { whatsNewOpen = true },
                                 onReenableTime = viewModel::setReenableTime,
                                 pause = pauseActions,
@@ -504,6 +585,7 @@ fun MainScreen(
                                 chosenPcId = chosenPcId,
                                 onChoosePc = viewModel::choosePc,
                                 syncNow = syncNow,
+                                troubleshoot = viewModel.troubleshootUi,
                             ),
                         )
                     }
@@ -541,7 +623,9 @@ fun MainScreen(
         PlanWaitSheet(wait, onDismiss = viewModel::planWaitSeen)
     }
 
-    planConflict?.let { conflict ->
+    // The Day plan is locked during a focus session the user started, and an answer is a Day plan change: the question waits until the session
+    // ends (Troubleshoot sync says "Answer after the session"). Q913.
+    planConflict?.takeIf { removalLocked == null }?.let { conflict ->
         DayPlanConflictDialog(conflict, viewModel.conflictPcName(), viewModel.clock, onKeepPc = viewModel::keepPcPlan, onUseMine = viewModel::useMyPlan)
     }
 
@@ -549,6 +633,7 @@ fun MainScreen(
         EndEarlyDialog(
             terms, onEnd = viewModel::finishEndEarly, onCancel = viewModel::cancelEndEarly,
             sending = pcWaiting?.kind == SyncAction.END_EARLY,
+            onArm = viewModel::armEndEarly,
         )
     }
 

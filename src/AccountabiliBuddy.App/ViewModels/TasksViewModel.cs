@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using AccountabiliBuddy.App.Services;
+using AccountabiliBuddy.App.Services.Tasks;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Sync;
+using AccountabiliBuddy.Core.Tasks;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Material.Icons;
@@ -10,14 +13,15 @@ using Material.Icons;
 namespace AccountabiliBuddy.App.ViewModels;
 
 /// <summary>
-/// The Tasks page (design 5x): the next session's tasks (or the running checklist) as a small block on top, then ONE flat list of
-/// everything else (come-backs, the Later list (ADR 50), the tasks past sessions left open, Auto-saved, what was done today), and
-/// the Archive (the Notebook) as a row at the bottom, with one detail card for whatever is selected. Every list reads its store
-/// again when one changes; each row has a status tag and a category dot instead of folds and headers. Rows have a check box
-/// (where they can be ticked) and a ⋯ menu (add to Today, rename, add subtask, label, move, delete); a delete leaves an Undo bar
-/// and a place in Archive › Recently deleted. Nothing here loosens a rule of a running
-/// session: a task can leave it only as "taken off open" (ADR 25), a 4th task is never added without the reason "Add anyway"
-/// asks for, and nothing ends or shortens a session.
+/// The Tasks page (Tasks redesign, spec 03 §B; round 2 R3: planning only): the Today strip (counts, drops into Queued, Open Today), the
+/// add row, and the Shelf (<see cref="ShelfViewModel"/>: To sort, Next, Later or the view's groups, side by side as columns), a panel of
+/// foldable sections (<see cref="TaskSectionsPanelViewModel"/>); the Today page shows This session, Queued, Reminders due today and
+/// Finished today in its own panel (<see cref="TodayTabPanel"/>). One detail card shows whatever row was opened. Every list reads its store again when one changes, once,
+/// coalesced, keeping the rows that draw the same. Rows have a check box (where they can be ticked) and a ⋯ menu (add to Today,
+/// rename, add subtask, label, move, delete); a delete leaves an Undo bar and a place in Archive › Recently deleted. Nothing here
+/// loosens a rule of a running session: a task can leave it only as "taken off open" (ADR 25), a task joins it only through the
+/// session's cap (<see cref="SessionTasksService.AddToTodayAsync"/>, <see cref="TaskActionsService.MoveToSessionAsync"/>), and
+/// nothing ends or shortens a session.
 /// </summary>
 public sealed partial class TasksViewModel : ObservableObject, IDisposable
 {
@@ -31,15 +35,30 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     private readonly SessionViewModel _session;
     private readonly ConfigurationService _configuration;
     private readonly TimeProvider _time;
+    private readonly TaskLayoutStore _layout;
     private TaskRowKey? _selectedKey;
     private bool _refreshing;
-    private List<Guid> _unfinishedIds = [];
-    private int _sessionRowCount;
     private readonly HashSet<TaskRowKey> _picked = [];
+    private readonly TaskFinishQueue _finishes = new();
+    private Func<Guid?, Task>? _applyNewCategory;
+
+    // The task list and its services (ADR 76); null while the old lists are still the source.
+    private TaskStore? _store;
+    private TaskActionsService? _actions;
+    private TaskReminderService? _reminders;
+
+    // The rows of Today's sections, rebuilt in place: the Tasks page and the Today page show these same lists.
+    private readonly ObservableCollection<TaskListRowViewModel> _sessionRows = new();
+    private readonly ObservableCollection<TaskListRowViewModel> _queuedRows = new();
+    private readonly ObservableCollection<TaskListRowViewModel> _reminderRows = new();
+    private readonly ObservableCollection<TaskListRowViewModel> _doneRows = new();
+
+    // The Shelf's rows, per group key ("bin:sort", "label:…").
+    private readonly Dictionary<string, ObservableCollection<TaskListRowViewModel>> _shelfRows = [];
 
     public TasksViewModel(
         SessionTasksService tasks, LaterStore later, ComebackStore comebacks, AutoSavedTaskStore autoSaved, NotebookViewModel archive,
-        SessionViewModel session, ConfigurationService configuration, TimeProvider time, TaskViewStore viewStore)
+        SessionViewModel session, ConfigurationService configuration, TimeProvider time, TaskLayoutStore layout)
     {
         _tasks = tasks;
         _later = later;
@@ -50,14 +69,41 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         _session = session;
         _configuration = configuration;
         _time = time;
-        Undo = new UndoBarViewModel(tasks);
-        CategoryEditor = new CategoryEditorViewModel(tasks);
-        Filter = new TaskFilterViewModel(viewStore);
-        Filter.Changed += OnFilterChanged;
-        CountsText = UnfinishedText = AddPlaceholder = SearchText = NewTaskText = Notice = string.Empty;
+        _layout = layout;
+        Toasts = new TaskToastViewModel(tasks);
+        TodayTabPanel = new TaskSectionsPanelViewModel("todaytab", layout);
+        Shelf = new ShelfViewModel(new TaskSectionsPanelViewModel("shelf", layout));
+        TodayStrip = new TodayStripViewModel(DropOnTodayAsync, () => OpenTodayRequested?.Invoke(this, EventArgs.Empty));
+        Shelf.Panel.TodayStrip = TodayStrip;
+        Shelf.Panel.MoveColumn = MoveColumnAsync;
+        Shelf.Panel.MoveColumnOnto = MoveColumnOntoAsync;
+        LayoutMenu = new TaskLayoutMenuViewModel(layout, Shelf);
+        Shelf.FollowFade(layout);
+        Shelf.FollowLayout(layout);
+        // The +N menu's "New label": the naming row in the notice slot; Enter makes the label (nothing else to apply it to).
+        Shelf.NewLabelRequested = () => AskNewCategory(_ => Task.CompletedTask);
+        _columnOrder = layout.Current.ColumnOrder;
+        _foldedColumns = layout.Current.FoldedColumns;
+        _finishes.Changed += OnFinishChanged;
+        _finishes.Started += OnFinishStarted;
+        foreach (TaskSectionsPanelViewModel panel in new[] { TodayTabPanel, Shelf.Panel })
+        {
+            panel.Drop = DropAsync;
+            panel.RowClick = OnPanelRowClick;
+            panel.SelectAllRows = SelectAllIn;
+            panel.ClearSelectionOfRows = ClearSelection;
+        }
+
+        // Tasks redesign 8a.04: Ctrl+A on the Tasks page selects the column that has the focus, not every column.
+        Shelf.Panel.SelectSectionRows = SelectColumn;
+
+        Notice = NewCategoryName = TodayDateText = string.Empty;
         _tasks.Changed += OnStoreChanged;
         _comebacks.Changed += OnStoreChanged;
         _autoSaved.Changed += OnStoreChanged;
+        _later.Changed += OnStoreChanged;
+        Shelf.Changed += OnStoreChanged;
+        _layout.Changed += OnLayoutChanged;
         _session.PropertyChanged += OnSessionPropertyChanged;
         if (_session.Focus is not null)
         {
@@ -65,36 +111,112 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         }
 
         Archive.Host = this;
+        Archive.IsShown = () => ShowsArchive;
         Archive.Refresh();
         Refresh();
+    }
+
+    /// <summary>
+    /// From now on the Shelf follows the task list (its views, labels and weekly tidy-up), Queued shows during a session, and Today
+    /// lists the reminders due today (ADR 76). Called once by the app when the task list is the source.
+    /// </summary>
+    public void UseTaskModel(TaskStore store, TaskActionsService actions, TaskViewService views, TaskTidyUpService tidyUp, TaskReminderService reminders)
+    {
+        _store = store;
+        _actions = actions;
+        _reminders = reminders;
+        Shelf.UseTaskModel(store, views, tidyUp, actions, _time);
+        Toasts.Use(actions, store);
+        actions.Undone += OnActionUndone;
+        store.Changed += OnStoreChanged;
+        reminders.PendingChanged += OnStoreChanged;
+        QueueRefresh();
+    }
+
+    /// <summary>The Today page's sections: This session, Queued, Reminders due today, Finished today.</summary>
+    public TaskSectionsPanelViewModel TodayTabPanel { get; }
+
+    public ShelfViewModel Shelf { get; }
+
+    /// <summary>Options › Layout (0.1.154): the view's columns to reorder and fold, this PC only.</summary>
+    public TaskLayoutMenuViewModel LayoutMenu { get; }
+
+    /// <summary>
+    /// Compact rows (32 DIP) on the Shelf and on Today; remembered on this PC. In the session layout Compact is on by itself (the
+    /// setting), and a pick made then lasts only for that layout.
+    /// </summary>
+    public bool IsCompact => CompactNow;
+
+    [RelayCommand]
+    private Task UseNormalRows() => PickDensityAsync(false);
+
+    [RelayCommand]
+    private Task UseCompactRows() => PickDensityAsync(true);
+
+    /// <summary>
+    /// The Shelf's columns show (round 2 R3): always while planning; in the session layout with Hide the Shelf on, only after Show the
+    /// Shelf / Ctrl+\ (<see cref="TaskShelfVisibility"/>), until the user leaves Tasks.
+    /// </summary>
+    public bool IsShelfShown => _shelf.IsShown;
+
+    /// <summary>"Tue 11/10", after Today's title.</summary>
+    [ObservableProperty]
+    public partial string TodayDateText { get; set; }
+
+    /// <summary>Show the Shelf, Ctrl+\: shows the hidden Shelf during a session, or hides it again. Nothing while planning.</summary>
+    [RelayCommand]
+    private void ToggleShelf()
+    {
+        if (_shelf.Toggle())
+        {
+            ShelfVisibilityChanged();
+        }
+    }
+
+    /// <summary>A task was opened for the Tasks page's editor popup (not a Today row opened on Today, which has its own): the window shows Tasks.</summary>
+    public event EventHandler? OpenRequested;
+
+    /// <summary>Tasks was opened again (another tab before): header clicks are forgotten, the pins and Expand / Collapse all decide.</summary>
+    public void TasksOpened()
+    {
+        Shelf.Panel.ForgetFolds();
+    }
+
+    private void OnLayoutChanged(object? sender, EventArgs e)
+    {
+        ApplyDensity();
+        OnPropertyChanged(nameof(IsCompact));
+        if (!ReferenceEquals(_columnOrder, _layout.Current.ColumnOrder))
+        {
+            // A column moved (Ctrl+Alt+←/→, the grip, Options › Layout): the Shelf's columns follow at the next rebuild.
+            _columnOrder = _layout.Current.ColumnOrder;
+            _foldedColumns = _layout.Current.FoldedColumns;
+            QueueRefresh();
+        }
+        else if (!ReferenceEquals(_foldedColumns, _layout.Current.FoldedColumns))
+        {
+            // A fold (a header or rail click, Expand / Collapse all, Options › Layout): the panel has already folded or opened the columns
+            // (TaskSectionsPanelViewModel follows the layout first); Bins draws its rails at the right by their slots. Nothing to rebuild
+            // (perf, 2026-11-27: the rebuild and its reorder made the moved columns' views again).
+            _foldedColumns = _layout.Current.FoldedColumns;
+            SlotShelfColumns();
+        }
     }
 
     /// <summary>The Notebook, restyled as the Archive row at the bottom.</summary>
     public NotebookViewModel Archive { get; }
 
-    /// <summary>The filter button's state: Status, Category, Due and Sort (remembered on this PC).</summary>
-    public TaskFilterViewModel Filter { get; }
+    /// <summary>The page's toast (Tasks and Today): every task action's, a delete's, a tick's "Finished …", with Undo and Ctrl+Z.</summary>
+    public TaskToastViewModel Toasts { get; }
 
-    /// <summary>The bar after a delete: "Deleted “…” · Undo".</summary>
-    public UndoBarViewModel Undo { get; }
-
-    /// <summary>The Categories button's editor: rename, recolour, add and delete (the same rows as Today's tag button).</summary>
-    public CategoryEditorViewModel CategoryEditor { get; }
 
     /// <summary>The Categories editor is open under the header.</summary>
     [ObservableProperty]
     public partial bool IsManagingCategories { get; set; }
 
-    /// <summary>
-    /// Select mode: the rows show selection circles (not the done ticks) and a bar at the bottom sets one category on all the
-    /// picked rows. Category only: no bulk delete and no bulk move.
-    /// </summary>
+    /// <summary>How many rows are selected (Ctrl/Shift+click, Ctrl+A); the bulk menu (3.5) acts on them.</summary>
     [ObservableProperty]
-    public partial bool IsSelectMode { get; set; }
-
-    /// <summary>How many rows are picked in select mode.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PickedText), nameof(HasPicked))]
+    [NotifyPropertyChangedFor(nameof(PickedText), nameof(HasPicked), nameof(MoveOrLabelText), nameof(DeleteSelectedText))]
     public partial int PickedCount { get; set; }
 
     /// <summary>"3 selected".</summary>
@@ -102,47 +224,17 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
     public bool HasPicked => PickedCount > 0;
 
-    /// <summary>This session's open tasks in session order (numbered), one flat block with no category headers.</summary>
-    public ObservableCollection<TaskListRowViewModel> SessionRows { get; } = new();
-
-    /// <summary>
-    /// Everything but this session's tasks, in one flat list: Come back to, Later (due date first, then list order), Unfinished from
-    /// past sessions (newest first), then Done today at the bottom.
-    /// </summary>
-    public ObservableCollection<TaskListRowViewModel> OtherRows { get; } = new();
-
-    /// <summary>The category filter: All, then each category.</summary>
+    /// <summary>A picker's "New category…" was chosen: the name box shows under the header.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCategoryChips))]
-    public partial IReadOnlyList<TaskChipViewModel> CategoryChips { get; set; } = [];
-
-    /// <summary>There is a chip besides "All": the chips need room, so the header gives them their own row sooner.</summary>
-    public bool HasCategoryChips => CategoryChips.Count > 1;
-
-    /// <summary>E.g. "3 for this session · 2 to come back to · 11 later".</summary>
-    [ObservableProperty]
-    public partial string CountsText { get; set; }
-
-    /// <summary>E.g. "3 unfinished from past sessions"; shows above the list with "Move all to Later".</summary>
-    [ObservableProperty]
-    public partial string UnfinishedText { get; set; }
+    public partial bool IsNamingCategory { get; set; }
 
     [ObservableProperty]
-    public partial string AddPlaceholder { get; set; }
-
-    [ObservableProperty]
-    public partial string NewTaskText { get; set; }
-
-    [ObservableProperty]
-    public partial bool IsSearchOpen { get; set; }
-
-    [ObservableProperty]
-    public partial string SearchText { get; set; }
+    public partial string NewCategoryName { get; set; }
 
     [ObservableProperty]
     public partial bool IsArchiveOpen { get; set; }
 
-    /// <summary>The detail card's item; null shows its empty note.</summary>
+    /// <summary>The open task (shown in the editor popup while <see cref="IsDetailOpen"/>); null when there is none.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasDetail))]
     public partial TaskDetailViewModel? Detail { get; set; }
@@ -154,6 +246,13 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
     public bool HasNotice => Notice.Length > 0;
 
+    /// <summary>ADR 89: "Uses a label from Laptop. Showing Default." while the view in use only filters by labels or tags this device doesn't show.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasViewFallbackNote))]
+    public partial string ViewFallbackNote { get; set; } = string.Empty;
+
+    public bool HasViewFallbackNote => ViewFallbackNote.Length > 0;
+
     /// <summary>"Add to Today" at three tasks: asking before anything is added.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasPending))]
@@ -163,14 +262,26 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
     public bool HasDetail => Detail is not null;
 
-    /// <summary>
-    /// The user opened the detail card (a row click, Rename, Add subtask). Only a page under 980 wide hides the card while this
-    /// is false; a wide page always shows it.
-    /// </summary>
+    /// <summary>The user opened a task (a row click, Enter, Rename, Add subtask, Ctrl+G): the editor popup shows it (Tasks redesign item 5).</summary>
     [ObservableProperty]
     public partial bool IsDetailOpen { get; set; }
 
-    /// <summary>The detail card's close button and Esc (narrow pages): saves what is being edited, then hides the card and deselects.</summary>
+    /// <summary>Back / forward (owner 2026-11-14): the task open in the open-task card, or null when none is open.</summary>
+    public TaskRowKey? OpenTaskKey => IsDetailOpen ? Detail?.Key : null;
+
+    /// <summary>Back / forward: the task can still be opened (false once it is deleted or gone from its list).</summary>
+    public bool HasTask(TaskRowKey key) => Read(key) is not null;
+
+    /// <summary>Back / forward: opens the task in the open-task card, as a click on its row does (nothing else changes).</summary>
+    public void OpenTask(TaskRowKey key)
+    {
+        _editorOnToday = false;
+        IsDetailOpen = true;
+        Select(key);
+        RaiseEditor();
+    }
+
+    /// <summary>The editor popup's ×, a click on its dim and Esc: saves what is being edited, then closes the popup and deselects.</summary>
     [RelayCommand]
     private void CloseDetail()
     {
@@ -179,19 +290,8 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         _selectedKey = null;
     }
 
-    public bool HasSessionRows => _sessionRowCount > 0;
-
-    public bool HasOtherRows => OtherRows.Count > 0;
-
-    /// <summary>The filter hides everything in the flat list: a hint with Clear shows instead of an empty page.</summary>
-    public bool ShowsNoMatches => OtherRows.Count == 0 && Filter.HasActive;
-
-    public bool HasUnfinished => _unfinishedIds.Count > 0;
-
-    /// <summary>A search shows the Archive open, so a hit can't hide in it.</summary>
-    public bool IsSearching => SearchText.Trim().Length > 0;
-
-    public bool ShowsArchive => IsArchiveOpen || IsSearching;
+    /// <summary>The Archive (the Notebook) shows open under the Shelf.</summary>
+    public bool ShowsArchive => IsArchiveOpen;
 
     /// <summary>A session runs: the running checklist is the list, and the page offers no way out of it.</summary>
     public bool IsSessionLive => _tasks.IsLive;
@@ -202,40 +302,58 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     /// <summary>The view should put the keyboard in a box of the detail card: "title" or "step".</summary>
     public event EventHandler<string>? FocusRequested;
 
-    partial void OnIsArchiveOpenChanged(bool value) => OnPropertyChanged(nameof(ShowsArchive));
-
-    partial void OnSearchTextChanged(string value)
+    partial void OnIsArchiveOpenChanged(bool value)
     {
-        Archive.Search = value;
-        OnPropertyChanged(nameof(IsSearching));
         OnPropertyChanged(nameof(ShowsArchive));
-        Refresh();
+        Archive.ShowIfStale();
+
+        // Item 7: one Search filters panel at a time; the Archive's goes down with the sheet.
+        Shelf.IsSearchFiltersOpen = false;
+        if (!value)
+        {
+            Archive.IsSearchFiltersOpen = false;
+        }
+        else
+        {
+            // The Shelf's selection goes: the keys (Del, F2, H) must never act on rows hidden under the sheet.
+            ClearSelection();
+        }
     }
 
     public void Dispose()
     {
-        Filter.Changed -= OnFilterChanged;
         _tasks.Changed -= OnStoreChanged;
         _comebacks.Changed -= OnStoreChanged;
         _autoSaved.Changed -= OnStoreChanged;
+        _later.Changed -= OnStoreChanged;
+        Shelf.Changed -= OnStoreChanged;
+        _layout.Changed -= OnLayoutChanged;
+        if (_store is not null)
+        {
+            _store.Changed -= OnStoreChanged;
+        }
+
+        if (_reminders is not null)
+        {
+            _reminders.PendingChanged -= OnStoreChanged;
+        }
+
         _session.PropertyChanged -= OnSessionPropertyChanged;
         if (_session.Focus is not null)
         {
             _session.Focus.PropertyChanged -= OnFocusPropertyChanged;
         }
 
-        Undo.Dispose();
-        Detail?.Dispose();
-    }
-
-    [RelayCommand]
-    private void ToggleSearch()
-    {
-        IsSearchOpen = !IsSearchOpen;
-        if (!IsSearchOpen)
+        if (_actions is not null)
         {
-            SearchText = string.Empty;
+            _actions.Undone -= OnActionUndone;
         }
+
+        Shelf.Detach();
+        Toasts.Dispose();
+        Detail?.Dispose();
+        MoveAndLabel?.Dispose();
+        MoveAndLabel = null;
     }
 
     [RelayCommand]
@@ -245,112 +363,61 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     private void ToggleManageCategories() => IsManagingCategories = !IsManagingCategories;
 
     [RelayCommand]
-    private void ToggleSelectMode() => IsSelectMode = !IsSelectMode;
-
-    /// <summary>The page was left (another tab): select mode ends, so it is not found half-done on return.</summary>
-    public void LeaveSelectMode() => IsSelectMode = false;
-
-    /// <summary>Esc or Cancel in the select bar: back to the normal list, nothing changed.</summary>
-    [RelayCommand]
-    private void CancelSelect() => IsSelectMode = false;
-
-    // Entering or leaving select mode starts from nothing picked.
-    partial void OnIsSelectModeChanged(bool value)
-    {
-        _picked.Clear();
-        PickedCount = 0;
-        foreach (TaskListRowViewModel row in SessionRows.Concat(OtherRows))
-        {
-            row.InSelectMode = value;
-            row.IsPicked = false;
-        }
-    }
-
-    /// <summary>The choices of the select bar's "Set category…": every category and "No category", applied to all the picked rows.</summary>
-    internal IReadOnlyList<TaskMenuEntry> PickedCategoryEntries()
-    {
-        return CategoryChoices(null, markCurrent: false, SetCategoryOfPickedAsync);
-    }
-
-    private bool IsPickedKey(TaskRowKey key) => IsSelectMode && _picked.Contains(key);
-
-    // A click on a row in select mode picks it or lets it go; the row's selection circle follows.
-    private void TogglePick(TaskListRowViewModel row)
-    {
-        if (!row.CanLabel)
-        {
-            return;
-        }
-
-        if (!_picked.Remove(row.Key))
-        {
-            _picked.Add(row.Key);
-        }
-
-        row.IsPicked = _picked.Contains(row.Key);
-        PickedCount = _picked.Count;
-    }
-
-    // The same relabel a single row's picker does, once per picked row; then select mode ends and a notice says how many.
-    private async Task SetCategoryOfPickedAsync(Guid? categoryId)
-    {
-        List<TaskRowKey> keys = SessionRows.Concat(OtherRows).Select(row => row.Key).Where(_picked.Contains).ToList();
-        if (keys.Count == 0)
-        {
-            return;
-        }
-
-        string? name = _tasks.Categories.FirstOrDefault(item => item.Id == categoryId)?.Name;
-        foreach (TaskRowKey key in keys)
-        {
-            await SetCategoryAsync(key, categoryId);
-        }
-
-        IsSelectMode = false;
-        string things = keys.Count == 1 ? "1 item" : $"{keys.Count} items";
-        Notice = name is null ? $"Category cleared on {things}." : $"Category set to {name} on {things}.";
-    }
-
-    [RelayCommand]
     private void DismissNotice() => Notice = string.Empty;
 
-    /// <summary>
-    /// The add row's Enter: a task of this session while it has fewer than three (the filter's category if one is chosen),
-    /// else a Later item. A running session never gets a 4th task this way.
-    /// </summary>
-    [RelayCommand]
-    private async Task AddTaskAsync()
+    // "New category…" in a picker: the name box takes the keyboard; Enter makes the category and applies it to what the picker was for.
+    private void AskNewCategory(Func<Guid?, Task> apply)
     {
-        string title = NewTaskText.Trim();
-        if (title.Length == 0)
+        _applyNewCategory = apply;
+        NewCategoryName = string.Empty;
+        IsNamingCategory = true;
+        FocusRequested?.Invoke(this, "newCategory");
+    }
+
+    /// <summary>Enter in the name box: a new category in the next colour no category has (the same name in any case is the one that exists), then applied.</summary>
+    [RelayCommand]
+    private async Task SaveNewCategoryAsync()
+    {
+        string name = NewCategoryName.Trim();
+        Func<Guid?, Task>? apply = _applyNewCategory;
+        Func<string, Task>? applyLabel = _applyNewLabel;
+        bool onlyHere = NewOnlyHere && CanChooseScope;
+        CancelNewCategory();
+        if (applyLabel is not null)
+        {
+            _applyNewLabel = applyLabel;
+            await SaveNewLabelAsync(name, onlyHere);
+            return;
+        }
+
+        if (name.Length == 0 || apply is null)
         {
             return;
         }
 
-        NewTaskText = string.Empty;
-        if (!SessionIsFull)
+        TypedNameScopes.NameState state = LabelNameState(name);
+        if (state == TypedNameScopes.NameState.Hidden)
         {
-            await _tasks.AddAsync(title, null, Filter.SingleCategoryId);
-            return;
+            await JoinHiddenLabelAsync(name);
         }
 
-        TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == Filter.SingleCategoryId);
-        SyncLaterItem? added = await _later.AddAsync(title, null, category?.Name, category?.Color, null, null, null);
-        if (added is not null)
+        if (await _tasks.AdoptCategoryAsync(name, null) is Guid id)
         {
-            Select(new TaskRowKey(TaskRowKind.Later, added.Id));
+            await ScopeNewLabelAsync(id, onlyHere, state);
+            await apply(id);
         }
     }
 
-    /// <summary>Moves every unfinished task of the past sessions listed to Later; nothing moves by itself.</summary>
+    /// <summary>Esc or the ✕ in the name box: nothing is added.</summary>
     [RelayCommand]
-    private async Task MoveAllUnfinishedToLaterAsync()
+    private void CancelNewCategory()
     {
-        IReadOnlySet<Guid> ids = _unfinishedIds.ToHashSet();
-        if (ids.Count > 0)
-        {
-            await _tasks.MovePastToLaterAsync(ids);
-        }
+        _applyNewCategory = null;
+        _applyNewLabel = null;
+        OnPropertyChanged(nameof(NamePrompt));
+        NewCategoryName = string.Empty;
+        NewOnlyHere = false;
+        IsNamingCategory = false;
     }
 
     /// <summary>A row clicked: it shows in the detail card.</summary>
@@ -366,17 +433,12 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         ShowSelected();
     }
 
-    // A click on a row: it shows in the detail card, or (select mode) it is picked for the bulk category change.
+    // Opens a row's task in the editor popup (a plain click on a closed row, Enter, a row opened on Today: the popup opens there).
     private void SelectRow(TaskListRowViewModel row)
     {
-        if (IsSelectMode)
-        {
-            TogglePick(row);
-            return;
-        }
-
         IsDetailOpen = true;
         Select(row.Key);
+        ShowEditorWhereOpened();
     }
 
     /// <summary>A This-session row dropped by its handle: before or after another task (taking that task's category, as on Today).</summary>
@@ -394,6 +456,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             TaskRowKind.Session => _tasks.RenameAsync(key.Id, title),
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { Title = title }),
             TaskRowKind.ComeBack => _comebacks.EditAsync(key.Id, title),
+            TaskRowKind.Queued => ActAsync(actions => actions.RenameAsync(key.Id, title)),
             TaskRowKind.AutoSaved => Task.CompletedTask, // an Auto-saved row has no editor
             _ => _tasks.IsInChecklist(key.Id) ? _tasks.RenameAsync(key.Id, title) : _tasks.EditHistoryAsync(key.Id, title),
         };
@@ -405,6 +468,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         {
             TaskRowKind.Session => _tasks.SetNoteAsync(key.Id, note),
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { Note = SessionChecklist.CleanNote(note) }),
+            TaskRowKind.Queued => ActAsync(actions => actions.SetNoteAsync(key.Id, note)),
             _ => Task.CompletedTask,
         };
     }
@@ -415,6 +479,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         {
             TaskRowKind.Session => _tasks.SetEstimateAsync(key.Id, minutes),
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { EstimateMinutes = SessionChecklist.CleanEstimate(minutes) }),
+            TaskRowKind.Queued => ActAsync(actions => actions.SetTimeLimitAsync([key.Id], minutes)),
             _ => Task.CompletedTask,
         };
     }
@@ -436,6 +501,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             TaskRowKind.Session => _tasks.AddAsync(title, key.Id),
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { Subtasks = [.. item.Subtasks ?? [], new SessionSubtask(Guid.NewGuid(), title, null)] }),
             TaskRowKind.Done or TaskRowKind.Past => _tasks.IsInChecklist(key.Id) ? _tasks.AddAsync(title, key.Id) : _tasks.AddHistoryStepAsync(key.Id, title),
+            TaskRowKind.Queued => ActAsync(actions => actions.AddStepAsync(key.Id, title)),
             _ => Task.CompletedTask,
         };
     }
@@ -450,6 +516,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             {
                 Subtasks = (item.Subtasks ?? []).Select(step => step.Id == stepId ? step with { DoneAt = step.IsDone ? null : now } : step).ToList(),
             }),
+            TaskRowKind.Queued => ActAsync(actions => actions.TickStepAsync(key.Id, stepId)),
             _ => Task.CompletedTask,
         };
     }
@@ -459,6 +526,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         return key.Kind switch
         {
             TaskRowKind.Later => _tasks.DeleteLaterStepAsync(key.Id, stepId),
+            TaskRowKind.Queued => ActAsync(actions => actions.RemoveStepAsync(key.Id, stepId)),
             _ => _tasks.IsInChecklist(stepId) ? _tasks.RemoveAsync(stepId) : _tasks.EditHistoryAsync(stepId, null),
         };
     }
@@ -471,6 +539,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             {
                 Subtasks = (item.Subtasks ?? []).Select(step => step.Id == stepId ? step with { Title = title } : step).ToList(),
             }),
+            TaskRowKind.Queued => ActAsync(actions => actions.RenameStepAsync(key.Id, stepId, title)),
             _ => _tasks.IsInChecklist(stepId) ? _tasks.RenameAsync(stepId, title) : _tasks.EditHistoryAsync(stepId, title),
         };
     }
@@ -480,6 +549,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         return key.Kind switch
         {
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { Subtasks = InsertAfter(item.Subtasks ?? [], stepId, new SessionSubtask(Guid.NewGuid(), title, null)) }),
+            TaskRowKind.Queued => ActAsync(actions => actions.AddStepAsync(key.Id, title, stepId)),
             _ => _tasks.IsInChecklist(stepId) ? _tasks.AddSubtaskAfterAsync(stepId, title) : _tasks.AddHistoryStepAsync(key.Id, title, stepId),
         };
     }
@@ -505,6 +575,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         {
             TaskRowKind.Later => EditLaterAsync(key.Id, item => item with { Category = category?.Name, CategoryColor = category?.Color }),
             TaskRowKind.ComeBack => _comebacks.SetCategoryAsync(key.Id, category?.Name, category?.Color),
+            TaskRowKind.Queued => ActAsync(actions => actions.SetLabelAsync([key.Id], LabelIdOf(categoryId))),
             TaskRowKind.AutoSaved => Task.CompletedTask, // an Auto-saved row has no category
             _ => _tasks.IsInChecklist(key.Id) ? _tasks.SetCategoryAsync(key.Id, categoryId) : _tasks.SetHistoryCategoryAsync(key.Id, categoryId),
         };
@@ -518,6 +589,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             TaskRowKind.Session => await _tasks.MoveToLaterAsync(key.Id),
             TaskRowKind.ComeBack => await _tasks.MoveComebackToLaterAsync(key.Id),
             TaskRowKind.Done or TaskRowKind.Past => await _tasks.MoveHistoryTaskToLaterAsync(key.Id),
+            TaskRowKind.Queued => await MoveQueuedAsync(key.Id, TaskBin.Later),
             _ => null,
         };
         if (laterId is Guid id)
@@ -539,6 +611,9 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
                 break;
             case TaskRowKind.Done or TaskRowKind.Past:
                 await _tasks.ParkHistoryTaskAsync(key.Id);
+                break;
+            case TaskRowKind.Queued:
+                await MoveQueuedAsync(key.Id, TaskBin.Sort);
                 break;
         }
     }
@@ -636,13 +711,26 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     /// <summary>An Auto-saved row's ⋯ menu: Add to Today (the three-task rule applies), Later, Delete.</summary>
     private IReadOnlyList<TaskMenuEntry> AutoSavedMenu(Guid id, string title)
     {
-        return
-        [
+        var key = new TaskRowKey(TaskRowKind.AutoSaved, id);
+        var entries = new List<TaskMenuEntry>
+        {
             TaskMenuEntry.Async("Add to Today", () => AddAutoSavedToTodayAsync(id, title), MaterialIconKind.CalendarToday),
             TaskMenuEntry.Async("Later", () => MoveAutoSavedToLaterAsync(id, title), MaterialIconKind.ClockOutline),
-            TaskMenuEntry.Separator,
-            TaskMenuEntry.Async("Delete", () => _tasks.DeleteAutoSavedAsync(id), MaterialIconKind.DeleteOutline),
-        ];
+        };
+        // ADR 72: tags and where it is kept, like every other row.
+        if (LabelsEntries(key) is { } labels)
+        {
+            entries.Add(TaskMenuEntry.Group("Tags", labels, MaterialIconKind.Pound));
+        }
+
+        if (KeepOnEntries(key) is { } keepOn)
+        {
+            entries.Add(TaskMenuEntry.Group("Keep on…", keepOn, MaterialIconKind.Devices));
+        }
+
+        entries.Add(TaskMenuEntry.Separator);
+        entries.Add(TaskMenuEntry.Async("Delete", () => _tasks.DeleteAutoSavedAsync(id), MaterialIconKind.DeleteOutline));
+        return entries;
     }
 
     private async Task MoveAutoSavedToLaterAsync(Guid id, string title)
@@ -731,6 +819,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             TaskRowKind.ComeBack => _tasks.DeleteComebackAsync(key.Id),
             TaskRowKind.Session => _tasks.RemoveAsync(key.Id),
             TaskRowKind.AutoSaved => _tasks.DeleteAutoSavedAsync(key.Id),
+            TaskRowKind.Queued => ActAsync(actions => actions.DeleteAsync([key.Id])),
             _ => _tasks.IsInChecklist(key.Id) ? _tasks.RemoveAsync(key.Id) : _tasks.EditHistoryAsync(key.Id, null),
         };
     }
@@ -740,25 +829,49 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     // ---- The ⋯ menu ----
 
     /// <summary>
-    /// The entries of a task's ⋯ menu: Add to Today (first, where it applies), Rename, Add subtask, Label (a category or none),
-    /// Move to… (Later, Come back to, Put in plan: only the moves that make sense for that row) and Delete. <paramref name="rename"/> and <paramref name="addStep"/> say how the place the row is shown
-    /// edits in place (the Archive); without them the detail card's boxes take the keyboard.
+    /// The entries of a task's ⋯ menu and right-click menu. A task the task list holds gets the redesign's menu
+    /// (<see cref="TaskListMenu"/>); the other rows (the Archive's records, Auto-saved before the task list, a running session's own
+    /// tasks) keep theirs: Add to Today (first, where it applies), Rename, Add subtask, Label (or none), Tags, Keep on…, Move to… (Later,
+    /// To sort, Put in plan: only the moves that make sense for that row) and Delete. <paramref name="rename"/> and
+    /// <paramref name="addStep"/> say how the place the row is shown edits in place (the Archive); without them the detail card's boxes
+    /// take the keyboard.
     /// </summary>
     internal IReadOnlyList<TaskMenuEntry> MenuFor(TaskRowKey key, Action? rename = null, Action? addStep = null)
     {
+        if (rename is null && addStep is null && MenuTask(key) is TaskItem item)
+        {
+            return TaskListMenu(key, item);
+        }
+
         var entries = new List<TaskMenuEntry>();
         if (CanAddToToday(key))
         {
             entries.Add(TaskMenuEntry.Async("Add to Today", () => AddToTodayAsync(key), MaterialIconKind.CalendarToday));
         }
 
-        entries.Add(TaskMenuEntry.Do("Rename", rename ?? (() => BeginDetailEdit(key, "title")), MaterialIconKind.PencilOutline));
-        if (key.Kind != TaskRowKind.ComeBack)
+        // A Queued task while a session runs joins it only through the session's cap.
+        if (key.Kind == TaskRowKind.Queued && StoredTask(key.Id)?.Bin == TaskBin.Queued)
+        {
+            entries.Add(TaskMenuEntry.Async("Move to This session", () => MoveQueuedToSessionAsync(key.Id), MaterialIconKind.ArrowLeftBoldOutline));
+        }
+
+        entries.Add(new TaskMenuEntry("Rename", new RelayCommand(rename ?? (() => BeginDetailEdit(key, "title"))), Icon: MaterialIconKind.PencilOutline, Id: "rename"));
+        if (key.Kind is not (TaskRowKind.ComeBack or TaskRowKind.Queued))
         {
             entries.Add(TaskMenuEntry.Do("Add subtask", addStep ?? (() => BeginDetailEdit(key, "step")), MaterialIconKind.PlaylistPlus));
         }
 
-        entries.Add(TaskMenuEntry.Group("Label", LabelEntries(key), MaterialIconKind.TagMultipleOutline));
+        entries.Add(TaskMenuEntry.Group("Label", LabelEntries(key), MaterialIconKind.CircleSlice8));
+        // ADR 72: tags (several, plain names) and where the item is kept.
+        if (LabelsEntries(key) is { } labels)
+        {
+            entries.Add(TaskMenuEntry.Group("Tags", labels, MaterialIconKind.Pound));
+        }
+
+        if (KeepOnEntries(key) is { } keepOn)
+        {
+            entries.Add(TaskMenuEntry.Group("Keep on…", keepOn, MaterialIconKind.Devices));
+        }
 
         List<TaskMenuEntry> moves = MoveEntries(key);
         if (moves.Count > 0)
@@ -767,14 +880,16 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         }
 
         entries.Add(TaskMenuEntry.Separator);
-        entries.Add(TaskMenuEntry.Async("Delete", () => DeleteAsync(key), MaterialIconKind.DeleteOutline));
+        entries.Add(new TaskMenuEntry("Delete", new AsyncRelayCommand(() => DeleteAsync(key)), Icon: MaterialIconKind.DeleteOutline, IsDanger: true, Shortcut: "Del", Id: "delete"));
         return entries;
     }
 
     private void BeginDetailEdit(TaskRowKey key, string target)
     {
+        _editorOnToday = IsTodayOnScreen && !IsOnScreen;
         IsDetailOpen = true;
         Select(key);
+        RaiseEditor();
         FocusRequested?.Invoke(this, target);
     }
 
@@ -808,7 +923,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
         if (key.Kind != TaskRowKind.ComeBack)
         {
-            moves.Add(TaskMenuEntry.Async("Come back to", () => MoveToComebackAsync(key), MaterialIconKind.FlagOutline));
+            moves.Add(TaskMenuEntry.Async("To sort", () => MoveToComebackAsync(key), MaterialIconKind.FlagOutline));
         }
 
         // Put in plan is for the next session's tasks and Later; a running session's task can't be planned for later.
@@ -859,23 +974,23 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             return GroupedCategoryChoices(others, current, markCurrent, apply);
         }
 
-        var entries = new List<TaskMenuEntry>();
+        var items = new List<(bool Shared, TaskMenuEntry Entry)>();
         foreach (TaskCategory category in _tasks.Categories)
         {
             Guid id = category.Id;
-            entries.Add(new TaskMenuEntry(
+            items.Add((IsSharedCategory(id), new TaskMenuEntry(
                 category.Name,
                 new AsyncRelayCommand(() => apply(id)),
                 IsChecked: markCurrent && string.Equals(current, category.Name, StringComparison.OrdinalIgnoreCase),
-                Dot: TaskCategoryBrushes.Of(category.Color)));
+                Dot: TaskCategoryBrushes.Of(category.Color))));
         }
 
-        entries.Add(new TaskMenuEntry("No category", new AsyncRelayCommand(() => apply(null)), IsChecked: markCurrent && current is null));
-        if (_tasks.Categories.Count == 0)
+        var entries = new List<TaskMenuEntry>
         {
-            entries.Add(new TaskMenuEntry("Add categories with the Categories button above"));
-        }
-
+            new("No label", new AsyncRelayCommand(() => apply(null)), IsChecked: markCurrent && current is null),
+        };
+        entries.AddRange(ScopeGrouped(items));
+        entries.Add(NewCategoryEntry(apply));
         return entries;
     }
 
@@ -886,7 +1001,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     {
         var entries = new List<TaskMenuEntry>
         {
-            new("No category", new AsyncRelayCommand(() => apply(null)), IsChecked: markCurrent && current is null),
+            new("No label", new AsyncRelayCommand(() => apply(null)), IsChecked: markCurrent && current is null),
         };
         if (_tasks.Categories.Count > 0)
         {
@@ -921,7 +1036,13 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             }
         }
 
+        entries.Add(NewCategoryEntry(apply));
         return entries;
+    }
+
+    private TaskMenuEntry NewCategoryEntry(Func<Guid?, Task> apply)
+    {
+        return TaskMenuEntry.Do("New label…", () => AskNewCategory(apply), MaterialIconKind.Plus);
     }
 
     private string? CategoryNameOf(TaskRowKey key)
@@ -932,9 +1053,11 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
                 return _later.Items.FirstOrDefault(item => item.Id == key.Id)?.Category;
             case TaskRowKind.ComeBack:
                 return _comebacks.All.FirstOrDefault(item => item.Id == key.Id)?.Category;
+            case TaskRowKind.Queued:
+                return LabelOf(StoredTask(key.Id)?.LabelId)?.Name;
             default:
                 SessionTask? task = FindTask(key.Id);
-                return task is null ? null : task.Category ?? _tasks.Categories.FirstOrDefault(category => category.Id == task.CategoryId)?.Name;
+                return task is null ? null : _tasks.ShownCategory(task.CategoryId, task.Category, task.CategoryColor).Name;
         }
     }
 
@@ -982,16 +1105,31 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
     // ---- Reading the stores ----
 
     // Three tasks (more only where the session was allowed them), never in a test session: the same rule as adding one on Today.
-    private bool SessionIsFull => _tasks.IsAtTaskLimit && _tasks.Current.Tasks.Count >= _tasks.TaskAllowance;
+    private bool SessionIsFull => _tasks.IsAtActionLimit && _tasks.ActionsUsed >= _tasks.ActionAllowance;
+
+    // A tick changes several stores one after another (the record, then the list): the page is rebuilt once, after the tick has
+    // drawn, not once per store. Background priority lets the check box and the input go first.
+    private bool _refreshQueued;
 
     private void OnStoreChanged(object? sender, EventArgs e)
     {
-        Refresh();
+        QueueRefresh();
     }
 
-    private void OnFilterChanged(object? sender, EventArgs e)
+    private void QueueRefresh()
     {
-        Refresh();
+        if (_refreshQueued)
+        {
+            return;
+        }
+
+        _refreshQueued = true;
+        TickDiag.Count("queue refresh");
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _refreshQueued = false;
+            Refresh();
+        }, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     private void OnSessionPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -1001,6 +1139,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         {
             OnPropertyChanged(nameof(IsSessionLive));
             OnPropertyChanged(nameof(CanStartSession));
+            AddBox.FollowSession();
             Refresh();
         }
     }
@@ -1023,6 +1162,9 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Midnight (<see cref="Services.DayTurnWatch"/>): the page date and today's lists move to the new day.</summary>
+    public void OnDayTurned() => Refresh();
+
     private void Refresh()
     {
         if (_refreshing)
@@ -1031,10 +1173,13 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         }
 
         _refreshing = true;
+        TickDiag.Count("tasks refresh");
         try
         {
+            using IDisposable timing = TickDiag.Measure("tasks page rebuild");
             RebuildLists();
             ShowSelected();
+            MoveAndLabel?.Refresh();
         }
         finally
         {
@@ -1047,189 +1192,601 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
         SessionChecklist current = _tasks.Current;
         bool live = _tasks.IsLive;
         Guid? runningId = live ? current.Shown?.Task.Id : null;
-        string search = SearchText.Trim();
-        DateOnly today = DateOnly.FromDateTime(LocalNow());
-        Filter.SetCategories(_tasks.Categories);
-        CategoryEditor.Refresh(_tasks.Categories);
-        TaskDueFilter dueFilter = Filter.Due;
+        DateTime now = LocalNow();
+        DateOnly today = DateOnly.FromDateTime(now);
+        Dictionary<Guid, TaskItem> stored = StoredTasks();
+        _rebuildStored = stored;
+        RememberNumbers(stored.Values);
+        _nextReminders = NextReminders();
 
-        // This session: the open tasks, numbered as the session runs them (the numbers don't change with a filter), in session order.
+        // This session: the open tasks, numbered as the session runs them. With no session running the next session's list also
+        // holds Queued's tasks (the task list says which); during one, Queued is read from the task list.
         var sessionRows = new List<TaskListRowViewModel>();
-        List<SessionTask> open = current.Tasks.Where(task => !task.IsDone).ToList();
-        int total = open.Count;
-        for (int index = 0; index < open.Count; index++)
+        var queuedRows = new List<TaskListRowViewModel>();
+        int readyActions = 0;
+        if (live)
         {
-            SessionTask task = open[index];
-            if (!InFilter(task.CategoryId, null) || !Matches(search, task.Title, task.Note, task.Subtasks.Select(step => step.Title)))
+            // The running session: one row per place (Quiet) or each task with its steps (Grouped), numbered by its places.
+            sessionRows.AddRange(LiveSessionRows(current, stored, runningId));
+        }
+
+        // Before a session (round 2 board B-PC-Idle, Q517): This session lists what a session started now would focus, one row per
+        // place: a task with open steps shows its next steps (letter chip, "↳ task · ● label · 142b"), the rule the start itself uses
+        // (SessionActions.StartFocus), so starting focuses exactly these rows. Queued tasks stay whole rows.
+        if (!live)
+        {
+            SessionChecklist preview = _tasks.StartPreview() ?? current;
+            foreach (SessionSlot slot in SessionActions.Slots(preview))
             {
-                continue;
+                SessionTask task = preview.Tasks.First(candidate => candidate.Id == slot.TaskId);
+                if (slot.StepId is Guid stepId)
+                {
+                    sessionRows.Add(StepRow(preview, task, stepId, slot.Number, stored));
+                    continue;
+                }
+
+                TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
+                Guid id = task.Id;
+                sessionRows.Add(MakeRow(
+                    new TaskRowKey(TaskRowKind.Session, id), task.Title, SessionLine(task), category?.Name, category?.Color,
+                    number: slot.Number, isNow: id == runningId, categoryId: task.CategoryId, toggle: () => _tasks.SetTickedAsync(id, true),
+                    checklistMinutes: task.EstimateMinutes));
             }
 
-            TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
-            sessionRows.Add(MakeRow(
-                new TaskRowKey(TaskRowKind.Session, task.Id), task.Title, SessionLine(task), category?.Name, category?.Color,
-                number: index + 1, isNow: task.Id == runningId, categoryId: task.CategoryId, toggle: () => _tasks.SetTickedAsync(task.Id, true)));
-        }
-
-        _sessionRowCount = sessionRows.Count;
-        Replace(SessionRows, sessionRows);
-
-        // Everything else in one flat list. Come back to: open come-backs; a come-back's category is its own name and colour, like a Later item's.
-        var otherRows = new List<TaskListRowViewModel>();
-        if (Filter.ShowsStatus(TaskStatusKind.ComeBack) && dueFilter == TaskDueFilter.Any)
-        {
-            foreach (Comeback comeback in _comebacks.Open.Where(item => InFilter(null, item.Category) && Matches(search, item.Text, null, [])))
+            readyActions = sessionRows.Count;
+            HashSet<Guid> inPreview = preview.Tasks.Select(task => task.Id).ToHashSet();
+            foreach (SessionTask task in current.Tasks.Where(task => !task.IsDone && !inPreview.Contains(task.Id)))
             {
-                Guid id = comeback.Id;
-                otherRows.Add(MakeRow(
-                    new TaskRowKey(TaskRowKind.ComeBack, id), comeback.Text, $"Parked {When(comeback.CreatedAt, today)}", comeback.Category, LocalColor(comeback.Category, comeback.CategoryColor),
-                    toggle: () => _comebacks.TickAsync(id), statusTag: "Come back", sortTime: comeback.CreatedAt));
+                TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
+                Guid id = task.Id;
+                queuedRows.Add(MakeRow(
+                    new TaskRowKey(TaskRowKind.Session, id), task.Title, SessionLine(task), category?.Name, category?.Color,
+                    categoryId: task.CategoryId, toggle: () => _tasks.SetTickedAsync(id, true), isQueued: true));
             }
         }
 
-        // Later: due date first (soonest), then the list's own order (the sort is stable).
-        IReadOnlyList<SyncLaterItem> laterItems = _later.Items;
-        IEnumerable<SyncLaterItem> laterShown = !Filter.ShowsStatus(TaskStatusKind.Later) ? [] : laterItems
-            .Where(item => InFilter(null, item.Category) && DueAllows(item.DueOn, today) && Matches(search, item.Title, item.Note, (item.Subtasks ?? []).Select(step => step.Title)))
-            .OrderBy(item => item.DueOn is null ? 1 : 0)
-            .ThenBy(item => item.DueOn);
-        foreach (SyncLaterItem item in laterShown)
+        if (live)
         {
-            Guid id = item.Id;
-            string tag = item.DueOn is DateOnly due ? $"Later · {DayLabel(due, today)}" : "Later";
-            otherRows.Add(MakeRow(
-                new TaskRowKey(TaskRowKind.Later, id), item.Title, LaterLine(item, today), item.Category, LocalColor(item.Category, item.CategoryColor),
-                toggle: () => _tasks.CompleteLaterAsync(id), statusTag: tag,
-                sortTime: item.EditedAt, dueOn: item.DueOn));
+            queuedRows.AddRange(stored.Values.Where(item => item.Bin == TaskBin.Queued).OrderBy(item => item.Position).Select(QueuedRow));
         }
 
-        // Unfinished from past sessions, newest first: offered to Later or Today, never moved on their own.
-        DateTimeOffset from = _time.GetUtcNow() - PastShown;
-        List<PastTask> past = _tasks.PastUnfinished().Where(item => item.SessionStart >= from).OrderByDescending(item => item.SessionStart).ToList();
-        // "Move all to Later" and its count follow what is shown (the category filter and the search), never rows that are hidden.
-        bool showsPast = Filter.ShowsStatus(TaskStatusKind.Unfinished) && dueFilter == TaskDueFilter.Any;
-        List<PastTask> shownPast = past.Where(item => showsPast && InFilter(item.Task.CategoryId, item.Task.Category) && Matches(search, item.Task.Title, item.Task.Note, [])).ToList();
-        _unfinishedIds = shownPast.Select(item => item.Task.Id).ToList();
-        foreach (PastTask item in shownPast)
-        {
-            Guid id = item.Task.Id;
-            TaskCategory? category = _tasks.Categories.FirstOrDefault(c => c.Id == item.Task.CategoryId);
-            otherRows.Add(MakeRow(
-                new TaskRowKey(TaskRowKind.Past, id), item.Task.Title, $"Session of {When(item.SessionStart, today)}",
-                item.Task.Category ?? category?.Name, item.Task.CategoryColor ?? category?.Color, categoryId: item.Task.CategoryId,
-                toggle: () => _tasks.SetTickedAsync(id, true), statusTag: "Unfinished", sortTime: item.SessionStart));
-        }
+        Replace(_sessionRows, sessionRows);
+        Replace(_queuedRows, queuedRows);
 
-        // Auto-saved: a shutdown card's tomorrow task, kept when the card closed by itself; never moved on its own. A plain row: no check
-        // box and no detail card; its ⋯ menu is Add to Today, Later, Delete.
-        // They have no category, so a category filter leaves them out (like Come back rows).
-        bool showsAutoSaved = Filter.ShowsStatus(TaskStatusKind.AutoSaved) && dueFilter == TaskDueFilter.Any && Filter.ShowsNoCategory;
-        IEnumerable<AutoSavedTask> autoSavedShown = showsAutoSaved ? _autoSaved.Items.Where(item => Matches(search, item.Title, null, [])) : [];
-        foreach (AutoSavedTask item in autoSavedShown)
-        {
-            Guid id = item.Id;
-            string title = item.Title;
-            otherRows.Add(MakeRow(
-                new TaskRowKey(TaskRowKind.AutoSaved, id), title, $"Saved {When(item.SavedAt, today)}", null, null, statusTag: "Auto-saved",
-                menu: () => AutoSavedMenu(id, title), selectable: false, sortTime: item.SavedAt));
-        }
-
-        // Done today, at the bottom: ticked tasks of the running checklist and of sessions that ended today (and Later tasks ticked off).
-        bool showsDone = Filter.ShowsStatus(TaskStatusKind.Done) && dueFilter == TaskDueFilter.Any;
-        foreach (SessionTask task in DoneToday(today).Where(task => showsDone && InFilter(task.CategoryId, task.Category) && Matches(search, task.Title, task.Note, task.Subtasks.Select(step => step.Title))))
+        // Finished today: ticked tasks of the running checklist and of sessions that ended today (and Later tasks ticked off).
+        var doneRows = new List<TaskListRowViewModel>();
+        foreach (SessionTask task in DoneToday(today))
         {
             Guid id = task.Id;
-            TaskCategory? category = _tasks.Categories.FirstOrDefault(item => item.Id == task.CategoryId);
-            otherRows.Add(MakeRow(
-                new TaskRowKey(TaskRowKind.Done, id), task.Title, $"Finished {Clock(Local(task.DoneAt!.Value))}", task.Category ?? category?.Name,
-                task.CategoryColor ?? category?.Color, categoryId: task.CategoryId, isTicked: true, toggle: () => _tasks.SetTickedAsync(id, false),
-                statusTag: "Done", sortTime: task.DoneAt!.Value));
+            (string? categoryName, string? categoryColor) = _tasks.ShownCategory(task.CategoryId, task.Category, task.CategoryColor);
+            doneRows.Add(MakeRow(
+                new TaskRowKey(TaskRowKind.Done, id), task.Title, $"Finished {Clock(Local(task.DoneAt!.Value))}", categoryName,
+                categoryColor, categoryId: task.CategoryId, isTicked: true, toggle: () => _tasks.SetTickedAsync(id, false),
+                sortTime: task.DoneAt!.Value));
         }
 
-        Replace(OtherRows, Sorted(otherRows));
+        // During a session, a Queued task ticked today sits in the task list's Finished today, outside the checklist: listed here too,
+        // and unticking it puts it back in Queued (the task list's reopen).
+        if (live)
+        {
+            HashSet<Guid> listed = doneRows.Select(row => row.Id).ToHashSet();
+            IEnumerable<TaskItem> finishedInList = stored.Values
+                .Where(item => item.Bin == TaskBin.Done && item.DoneAt is DateTimeOffset at && DateOnly.FromDateTime(Local(at)) == today)
+                .Where(item => !listed.Contains(item.Id) && !_tasks.IsInChecklist(item.Id))
+                .OrderByDescending(item => item.DoneAt);
+            foreach (TaskItem item in finishedInList)
+            {
+                Guid id = item.Id;
+                TaskLabel? label = LabelOf(item.LabelId);
+                doneRows.Add(MakeRow(
+                    new TaskRowKey(TaskRowKind.Queued, id), item.Title, $"Finished {Clock(Local(item.DoneAt!.Value))}", label?.Name,
+                    label is null ? null : TaskLabelColors.Opaque(label.Color), categoryId: CategoryIdOf(item.LabelId), isTicked: true,
+                    toggle: () => ActAsync(actions => actions.ReopenAsync([id])), sortTime: item.DoneAt!.Value));
+            }
+        }
 
-        // A row picked in select mode that left the list (deleted, ticked, hidden by a filter) is no longer picked.
+        Replace(_doneRows, doneRows);
+
+        List<TaskListRowViewModel> shelfRows = RebuildShelf(today);
+        RebuildReminders(today, sessionRows.Concat(queuedRows).Concat(doneRows).Concat(shelfRows));
+
+        // A selected row that left the lists is no longer selected.
         if (_picked.Count > 0)
         {
-            HashSet<TaskRowKey> present = SessionRows.Concat(OtherRows).Select(row => row.Key).ToHashSet();
+            HashSet<TaskRowKey> present = AllRows().Select(row => row.Key).ToHashSet();
             _picked.RemoveWhere(key => !present.Contains(key));
             PickedCount = _picked.Count;
         }
 
-        int comeBacks = _comebacks.Open.Count;
-        string estimate = EstimateText.Total(open.Select(task => task.EstimateMinutes));
-        CountsText = string.Join(" · ", new[]
-        {
-            $"{total} for this session",
-            estimate.Length > 0 ? estimate : string.Empty,
-            $"{comeBacks} to come back to",
-            $"{laterItems.Count} later",
-        }.Where(part => part.Length > 0));
-        UnfinishedText = $"{_unfinishedIds.Count} unfinished from past sessions";
-        AddPlaceholder = SessionIsFull
-            ? "This session is full: Enter adds it to Later"
-            : "Add a task · Ctrl+Alt+N from anywhere";
-        RebuildCategoryChips();
+        // "3 ready · 60 min" / "1/3 · 75 min" (round 2 boards): the open tasks' time limits added up, the queued ones left out.
+        int sessionMinutes = current.Tasks
+            .Where(task => !task.IsDone && (live || !queuedRows.Any(row => row.Id == task.Id)))
+            .Sum(task => task.EstimateMinutes ?? 0);
+        string sessionHint = TodaySessionHint.Of(live, _tasks.ActionsUsed, _tasks.ActionCap, readyActions, sessionMinutes);
+        ShowTodaySections(TodayTabPanel, sessionHint, withReminders: true, live, withDone: ShowsFinishedOnToday);
+        // The Tasks page's Today strip: counts only, no timer (change note §2).
+        string stripSession = live ? $"{_tasks.ActionsUsed}/{_tasks.ActionCap}" : readyActions > 0 ? $"{readyActions} ready" : "empty";
+        TodayStrip.Update(stripSession, _queuedRows.Count, _reminderRows.Count, _doneRows.Count);
+        TodayDateText = PageDateText.Of(now);
+        Jot.IsQuiet = live;
+        NotifySessionViewChanged();
 
-        OnPropertyChanged(nameof(HasSessionRows));
-        OnPropertyChanged(nameof(HasOtherRows));
-        OnPropertyChanged(nameof(ShowsNoMatches));
-        OnPropertyChanged(nameof(HasUnfinished));
         OnPropertyChanged(nameof(IsSessionLive));
         OnPropertyChanged(nameof(CanStartSession));
     }
 
-    // A Later item or come-back carries its category's name and the colour it had when it was set; this PC's own colour for that name
-    // wins when it has one (a recolour here changes only this PC's list), else the item's own shows.
-    private string? LocalColor(string? categoryName, string? storedColor)
+    // This session, Queued, (Reminders due today,) Finished today, with their hints; This session is pinned open by default, the others are quieter and start folded.
+    private void ShowTodaySections(TaskSectionsPanelViewModel panel, string sessionHint, bool withReminders, bool live, bool withDone = true)
     {
-        if (categoryName is null)
+        TaskSectionViewModel session = panel.Section("session", _sessionRows, canPin: true);
+        session.Title = "This session";
+        session.Hint = sessionHint;
+        session.Bin = TaskBin.Session;
+        // Owner (AB-Improvements #35): a "+" on This session adds a task without going to the Tasks page (through the session's cap;
+        // a full session leaves it in Queued, as every add to This session does).
+        session.UseAdd(this, TaskBin.Session, "Add to This session");
+        TaskSectionViewModel queued = panel.Section("queued", _queuedRows, quiet: true, canPin: true, opensByDefault: false);
+        queued.Title = "Queued";
+        queued.Bin = TaskBin.Queued;
+        queued.Hint = CountText(_queuedRows.Count);
+        TaskSectionViewModel done = panel.Section("done", _doneRows, quiet: true, canPin: true, opensByDefault: false);
+        done.Title = "Finished today";
+        done.Bin = TaskBin.Done;
+        done.Hint = CountText(_doneRows.Count);
+        var sections = new List<TaskSectionViewModel> { session, queued };
+        if (withReminders)
         {
-            return storedColor;
+            TaskSectionViewModel reminders = panel.Section("reminders", _reminderRows, quiet: true, canPin: true, opensByDefault: false);
+            reminders.Title = "Reminders due today";
+            reminders.Icon = MaterialIconKind.BellOutline;
+            reminders.Hint = CountText(_reminderRows.Count);
+            sections.Add(reminders);
         }
 
-        return _tasks.Categories.FirstOrDefault(item => string.Equals(item.Name, categoryName, StringComparison.OrdinalIgnoreCase))?.Color ?? storedColor;
+        if (withDone)
+        {
+            sections.Add(done);
+        }
+
+        panel.InSession = live;
+        panel.Show(sections);
+    }
+
+    private static string CountText(int count) => count > 0 ? count.ToString(CultureInfo.InvariantCulture) : string.Empty;
+
+    // Reminders due today (the Today page only): one row per task with a reminder due today, soonest first, "3:00 PM · 10 min before".
+    private void RebuildReminders(DateOnly today, IEnumerable<TaskListRowViewModel> shown)
+    {
+        var rows = new List<TaskListRowViewModel>();
+        if (_reminders is not null)
+        {
+            Dictionary<Guid, TaskListRowViewModel> byId = [];
+            foreach (TaskListRowViewModel row in shown)
+            {
+                byId.TryAdd(row.Id, row);
+            }
+
+            IEnumerable<TaskReminderEntry> dueToday = _reminders.Entries
+                .Where(entry => DateOnly.FromDateTime(Local(entry.Due)) == today)
+                .OrderBy(entry => entry.Due)
+                .DistinctBy(entry => entry.TaskId);
+            foreach (TaskReminderEntry entry in dueToday)
+            {
+                if (byId.TryGetValue(entry.TaskId, out TaskListRowViewModel? row))
+                {
+                    rows.Add(row.WithSubText($"{Clock(Local(entry.Due))} · {TaskReminderText.Rule(entry, _time.LocalTimeZone)}"));
+                }
+            }
+        }
+
+        Replace(_reminderRows, rows);
+    }
+
+    // The Shelf: its rows come from the old lists' views of the task list (come-backs and Auto-saved = To sort, Later = Next and Later),
+    // shown as the active view groups them; before the task list exists, by bins with the search only. Returns every Shelf row built.
+    private List<TaskListRowViewModel> RebuildShelf(DateOnly today)
+    {
+        var rows = new Dictionary<Guid, (TaskListRowViewModel Row, TaskBin Bin)>();
+        foreach (Comeback comeback in _comebacks.Open)
+        {
+            Guid id = comeback.Id;
+            rows.TryAdd(id, (MakeRow(
+                new TaskRowKey(TaskRowKind.ComeBack, id), comeback.Text, $"Parked {When(comeback.CreatedAt, today)}", comeback.Category,
+                LocalColor(comeback.Category, comeback.CategoryColor), toggle: () => _comebacks.TickAsync(id), sortTime: comeback.CreatedAt, shelfBin: TaskBin.Sort), TaskBin.Sort));
+        }
+
+        foreach (AutoSavedTask item in _autoSaved.Items)
+        {
+            Guid id = item.Id;
+            string title = item.Title;
+            rows.TryAdd(id, (MakeRow(
+                new TaskRowKey(TaskRowKind.AutoSaved, id), title, $"Saved {When(item.SavedAt, today)}", null, null,
+                menu: () => AutoSavedMenu(id, title), selectable: false, sortTime: item.SavedAt, shelfBin: TaskBin.Sort), TaskBin.Sort));
+        }
+
+        foreach (SyncLaterItem item in _later.Items)
+        {
+            Guid id = item.Id;
+            string line = string.Join(" · ", new[] { item.DueOn is DateOnly due ? $"due {DayLabel(due, today)}" : string.Empty, LaterLine(item, today) }.Where(part => part.Length > 0));
+            TaskBin bin = item.Bin == SyncLaterItem.NextBin ? TaskBin.Next : TaskBin.Later;
+            rows.TryAdd(id, (MakeRow(
+                new TaskRowKey(TaskRowKind.Later, id), item.Title, line, item.Category, LocalColor(item.Category, item.CategoryColor),
+                toggle: () => _tasks.CompleteLaterAsync(id), sortTime: item.EditedAt, dueOn: item.DueOn, shelfBin: bin), bin));
+        }
+
+        var groups = new List<(string Key, string Title, TaskBin? Bin, Guid? LabelId, List<TaskListRowViewModel> Rows)>();
+        TaskViewResult? queried = Shelf.Query();
+        ViewFallbackNote = Shelf.FallbackNote ?? string.Empty;
+        IReadOnlyList<LabelColumnSpec> labelColumns = [];
+        if (queried is TaskViewResult result)
+        {
+            foreach (TaskViewGroup group in result.Groups)
+            {
+                // Tasks redesign 4c.53: Group by None lists every task newest first, whatever the view's sort.
+                IEnumerable<TaskItem> tasks = Shelf.IsGroupedByNone ? group.Tasks.OrderByDescending(task => task.CreatedAt) : group.Tasks;
+                List<TaskListRowViewModel> groupRows = tasks
+                    .Select(task => rows.TryGetValue(task.Id, out var found) ? found.Row : null)
+                    .OfType<TaskListRowViewModel>()
+                    .ToList();
+                groups.Add((group.Key, group.Title, group.Bin, group.LabelId, groupRows));
+            }
+
+            if (Shelf.IsGroupedByLabels)
+            {
+                // Tasks redesign 4c.40: one column per label (empty ones too) and No label; 0.1.154: in this PC's own order (below), new
+                // labels at the right, starting from category order.
+                labelColumns = Shelf.LabelColumns();
+                groups = LabelGroups(labelColumns, groups);
+            }
+            else if (Shelf.IsGroupedByBins)
+            {
+                // Tasks redesign 4c.02: Next first, To sort beside it, Later last (this PC's own order, if any, still applies after).
+                groups = groups.OrderBy(group => BinPlace(group.Bin)).ToList();
+            }
+        }
+        else
+        {
+            string search = Shelf.Search;
+            foreach (TaskBin bin in ShelfViewModel.Bins.OrderBy(shelfBin => BinPlace(shelfBin)))
+            {
+                List<TaskListRowViewModel> groupRows = rows.Values
+                    .Where(entry => entry.Bin == bin && (search.Length == 0 || entry.Row.Title.Contains(search, StringComparison.OrdinalIgnoreCase)))
+                    .Select(entry => entry.Row)
+                    .ToList();
+                groups.Add(("bin:" + bin.ToString().ToLowerInvariant(), TaskBins.Name(bin), bin, null, groupRows));
+            }
+        }
+
+        // Round 2 R3: the columns in this PC's order for the grouping (Group by None is one list: nothing to order). 0.1.154: Group by
+        // Labels uses this PC's order too; Group by Bins draws its open columns first and its rails (folded, the empty Later) at the right,
+        // each in the stored order (Group by Labels does that within each page: TaskColumnsPanel). Perf (2026-11-27): the sections stay in
+        // the stored order and the rails' places are their slots (SlotShelfColumns), so a fold never reorders the ItemsControl's items: a
+        // reorder makes the moved columns' views and all their rows again, which took seconds with a big Shelf.
+        string? grouping = Shelf.HasViews ? TaskColumnOrder.GroupingOf(Shelf.Grouping) : TaskViewConfig.GroupBins;
+        _laterTotal = rows.Values.Count(entry => entry.Bin == TaskBin.Later);
+        if (grouping is not null)
+        {
+            groups = TaskColumnOrder.Apply(groups, group => group.Key, _layout.Current.ColumnOrderOf(grouping));
+        }
+
+        bool canMoveColumns = grouping is not null && groups.Count > 1;
+        Dictionary<string, LabelColumnSpec> labelSpecs = labelColumns.ToDictionary(column => column.Key, StringComparer.Ordinal);
+        var sections = new List<TaskSectionViewModel>();
+        foreach ((string key, string title, TaskBin? bin, Guid? labelId, List<TaskListRowViewModel> groupRows) in groups)
+        {
+            if (!_shelfRows.TryGetValue(key, out ObservableCollection<TaskListRowViewModel>? list))
+            {
+                list = new ObservableCollection<TaskListRowViewModel>();
+                _shelfRows[key] = list;
+            }
+
+            Replace(list, groupRows);
+            TaskSectionViewModel section = Shelf.Panel.Section(key, list);
+            section.Title = title;
+            section.Bin = bin;
+            section.Hint = CountText(groupRows.Count);
+            section.StarCount = groupRows.Count(row => row.IsHighlighted);
+            section.EmptyText = EmptyTextOf(key, labelSpecs);
+            section.CanMoveColumn = canMoveColumns;
+            section.CanDragColumn = canMoveColumns && grouping != TaskViewConfig.GroupLabel;
+            TaskLabel? label = LabelOf(labelId);
+            section.Dot = label is null ? null : TaskCategoryBrushes.Of(TaskLabelColors.Opaque(label.Color));
+            section.Icon = bin is TaskBin binIcon ? TaskBinIcons.Redesigned(binIcon) : null;
+            ShapeColumn(section, bin, groupRows.Count, labelSpecs.GetValueOrDefault(key));
+            if (bin is TaskBin shelfBin)
+            {
+                section.UseAdd(this, shelfBin, $"Add a task to {title}");
+            }
+            else
+            {
+                section.UseAdd(null, TaskBin.Sort, string.Empty);
+            }
+
+            sections.Add(section);
+        }
+
+        // Groups no longer shown (a view or grouping changed) let their rows go, so nothing deleted stays selectable.
+        HashSet<string> shown = groups.Select(group => group.Key).ToHashSet();
+        foreach (string gone in _shelfRows.Keys.Where(key => !shown.Contains(key)).ToList())
+        {
+            _shelfRows[gone].Clear();
+            _shelfRows.Remove(gone);
+        }
+
+        Shelf.Panel.Show(sections);
+        SlotShelfColumns();
+
+        // A refresh mid-drag (a sync) may bring a new column: it lights like the others (nothing while no stack is dragged).
+        LightStackColumns(sections);
+        OfferArchiveSearch(sections);
+        Shelf.Pager.Use(grouping ?? "none", sections.Select(section => section.Key).ToList());
+        Shelf.UseLabelBands(labelColumns);
+        Shelf.CountText = rows.Count == 1 ? "1 task" : $"{rows.Count} tasks";
+        Shelf.Refresh();
+        ShelfHiddenText = HiddenShelfText(rows.Count, sections.Select(section => section.Title).ToList());
+        return rows.Values.Select(entry => entry.Row).ToList();
+    }
+
+    // ---- Queued while a session runs: a task of the task list only ----
+
+    private TaskListRowViewModel QueuedRow(TaskItem item)
+    {
+        TaskLabel? label = LabelOf(item.LabelId);
+        Guid id = item.Id;
+        var parts = new List<string>();
+        if (item.Steps is { Count: > 0 } steps)
+        {
+            parts.Add($"{steps.Count(step => !step.IsDone)} of {steps.Count} steps left");
+        }
+
+        if (item.EstimateMinutes is int minutes)
+        {
+            parts.Add(EstimateText.Of(minutes));
+        }
+
+        return MakeRow(
+            new TaskRowKey(TaskRowKind.Queued, id), item.Title, string.Join(" · ", parts), label?.Name,
+            label is null ? null : TaskLabelColors.Opaque(label.Color), categoryId: CategoryIdOf(item.LabelId),
+            toggle: () => ActAsync(actions => actions.FinishAsync([id])));
+    }
+
+    // "Move to This session": the session's cap decides (a full session says so; nothing is added around it).
+    private async Task MoveQueuedToSessionAsync(Guid id)
+    {
+        Notice = string.Empty;
+        if (_actions is null)
+        {
+            return;
+        }
+
+        TaskMoveOutcome outcome = await _actions.MoveToSessionAsync([id]);
+        if (outcome.NeedsRoom.Count > 0)
+        {
+            OfferSwap(outcome.NeedsRoom);
+        }
+    }
+
+    // A Queued task moved to a Shelf bin; the Later move answers with its id (the same task, so the detail card can follow it).
+    private async Task<Guid?> MoveQueuedAsync(Guid id, TaskBin bin)
+    {
+        if (_actions is null)
+        {
+            return null;
+        }
+
+        TaskMoveOutcome outcome = await _actions.MoveAsync([id], bin);
+        return outcome.Moved > 0 && bin == TaskBin.Later ? id : null;
+    }
+
+    private Task ActAsync(Func<TaskActionsService, Task> run)
+    {
+        return _actions is null ? Task.CompletedTask : run(_actions);
+    }
+
+    // The task list's live tasks by id; none before the task list exists.
+    private Dictionary<Guid, TaskItem> StoredTasks()
+    {
+        if (_store is not { IsActive: true } store)
+        {
+            return [];
+        }
+
+        var tasks = new Dictionary<Guid, TaskItem>();
+        foreach (SyncTaskItem item in store.Lists.Tasks.Where(item => item.Task.IsLive))
+        {
+            tasks.TryAdd(item.Id, item.Task);
+        }
+
+        return tasks;
+    }
+
+    private TaskItem? StoredTask(Guid id)
+    {
+        return _store?.Lists.Tasks.FirstOrDefault(item => item.Id == id && item.Task.IsLive)?.Task;
+    }
+
+    private TaskLabel? LabelOf(Guid? labelId)
+    {
+        // A label this device doesn't show (ADR 89) reads as No label.
+        return labelId is Guid id ? _store?.Lists.Labels.Select(item => item.Label).FirstOrDefault(label => label.IsLive && label.Id == id && _store.LabelShown(label)) : null;
+    }
+
+    // A label's id as the PC's categories know it (a label keeps the id its category had here), and back.
+    private Guid? CategoryIdOf(Guid? labelId)
+    {
+        return labelId is Guid id && _store is not null && _store.CategoryIds.TryGetValue(id, out Guid categoryId) ? categoryId : labelId;
+    }
+
+    private Guid? LabelIdOf(Guid? categoryId)
+    {
+        if (categoryId is not Guid id || _store is null)
+        {
+            return categoryId;
+        }
+
+        foreach ((Guid labelId, Guid mapped) in _store.CategoryIds)
+        {
+            if (mapped == id)
+            {
+                return labelId;
+            }
+        }
+
+        return id;
+    }
+
+    // Every row the page shows (a row in two sections, once per section).
+    private IEnumerable<TaskListRowViewModel> AllRows()
+    {
+        return _sessionRows.Concat(_queuedRows).Concat(_doneRows).Concat(_reminderRows).Concat(_shelfRows.Values.SelectMany(list => list));
+    }
+
+    // A Later item or come-back carries its category's name and the colour it had when it was set; this PC's own colour for that name
+    // wins when it has one, else the item's own shows.
+    private string? LocalColor(string? categoryName, string? storedColor)
+    {
+        return _tasks.ShownCategory(null, categoryName, storedColor).Color;
     }
 
     private TaskListRowViewModel MakeRow(
         TaskRowKey key, string title, string subText, string? categoryName, string? categoryColor, int number = 0, bool isNow = false,
         bool isTicked = false, Guid? categoryId = null, Func<Task>? toggle = null, string statusTag = "",
-        Func<IReadOnlyList<TaskMenuEntry>>? menu = null, bool selectable = true, DateTimeOffset sortTime = default, DateOnly? dueOn = null)
+        Func<IReadOnlyList<TaskMenuEntry>>? menu = null, bool selectable = true, DateTimeOffset sortTime = default, DateOnly? dueOn = null,
+        bool isQueued = false, IReadOnlyList<SessionStepLineViewModel>? stepLines = null, IReadOnlyList<TodayNowStepViewModel>? nowSteps = null,
+        int? checklistMinutes = null, TaskBin? shelfBin = null)
     {
-        Action<TaskListRowViewModel> select = selectable ? SelectRow : _ => { };
+        Action<TaskListRowViewModel, TaskRowClick> select = selectable ? OnRowClick : (_, _) => { };
         // Every kind of row but Auto-saved can have a category: its chip, or the quiet "+ category" spot, opens the picker.
         Func<IReadOnlyList<TaskMenuEntry>>? labelMenu = key.Kind == TaskRowKind.AutoSaved ? null : () => LabelEntries(key);
+        // ADR 72: the row's labels and, for an item kept on this PC only, a quiet mark, after its own line (rows the task list
+        // doesn't hold; the others show the detail line's pieces, tags included).
+        TaskItem? item = _rebuildStored is not null && _rebuildStored.TryGetValue(key.Id, out TaskItem? held) ? held : null;
+        string labels = LabelsText(ShownTagsOf(LabelsOf(key)));
+        string kept = LocalToOf(key) is Guid keeper && keeper == SelfId?.Invoke() ? "only on this PC" : string.Empty;
+        subText = string.Join(" · ", new[] { subText, labels, kept }.Where(part => part.Length > 0));
+        RowExtras extras = ExtrasOf(key, item, isQueued, isTicked, selectable, checklistMinutes);
+        // DIAG (slow tick, remove): the whole tick, from the click to the last store change it awaited.
+        Func<Task>? original = toggle;
+        Func<Task>? timedToggle = original is null ? null : async () =>
+        {
+            TickDiag.Mark($"tick {key.Kind}");
+            using IDisposable timing = TickDiag.Measure("tick total");
+            await original();
+        };
+        toggle = timedToggle;
+        ShelfLine shelfLine = ShelfLineOf(shelfBin, extras.Left);
         return new TaskListRowViewModel(key, title, subText, select, number, isNow, toggle, isTicked, menu ?? (() => MenuFor(key)), labelMenu)
         {
-            IsPicked = IsPickedKey(key),
-            InSelectMode = IsSelectMode,
+            SearchTag = shelfBin is null ? null : SearchForTag,
+            BinLineName = shelfLine.BinName,
+            BinLineIcon = shelfLine.BinIcon,
+            HidesLabelOnLine = shelfLine.HidesLabel,
+            AddToToday = shelfLine.AddToToday,
+            IsPicked = _picked.Contains(key),
+            IsDragSource = IsStackDragging && _stackKeys.Contains(key),
+            Finishes = _finishes,
+            SelectionMenu = selectable ? SelectionMenu : null,
+            ReminderMenu = item is null ? null : () => ReminderMenuFor(key),
+            OpenConflict = item?.Conflicts is { Count: > 0 } ? () => RequestConflict(key.Id) : null,
+            IsFinishing = _finishes.IsPending(key),
+            IsCollapsing = _finishes.IsFolding(key),
+            NumberText = extras.NumberText,
+            Bits = extras.Bits,
+            IsHighlighted = extras.IsHighlighted,
+            TimeText = extras.TimeText,
+            LeftAction = shelfLine.AddToToday is null ? extras.Left : null,
+            RightAction = extras.Right,
+            // Group by None is always newest first, so a position reorder there would not show: no drag, no Alt+↑/↓.
+            CanDrag = extras.CanDrag && !(shelfBin is not null && Shelf.IsGroupedByNone),
             CategoryId = categoryId,
             CategoryName = categoryName,
             CategoryColor = categoryColor,
             CategoryBrush = TaskCategoryBrushes.Of(categoryColor),
+            LabelStyle = TaskSettings?.Current.LabelStyle ?? TaskLabelStyle.UnderTask,
             StatusTag = statusTag,
+            StepLines = stepLines ?? [],
+            NowSteps = nowSteps ?? [],
             SortTime = sortTime,
             DueOn = dueOn,
+            IsQueued = isQueued,
         };
     }
 
+    // Only what changed goes through to the screen: a row that shows the same as before keeps its object (and so its drawn
+    // control), rows are moved, inserted or removed one by one, never the whole list cleared and drawn again.
     private static void Replace(ObservableCollection<TaskListRowViewModel> target, IReadOnlyList<TaskListRowViewModel> rows)
     {
-        target.Clear();
+        var held = target.ToDictionary(row => row.Key);
+        var wanted = new List<TaskListRowViewModel>(rows.Count);
         foreach (TaskListRowViewModel row in rows)
         {
-            target.Add(row);
+            if (held.TryGetValue(row.Key, out TaskListRowViewModel? old) && old.ShowsSameAs(row))
+            {
+                old.IsPicked = row.IsPicked;
+                wanted.Add(old);
+            }
+            else
+            {
+                wanted.Add(row);
+            }
+        }
+
+        for (int index = 0; index < wanted.Count; index++)
+        {
+            TaskListRowViewModel row = wanted[index];
+            if (index < target.Count && ReferenceEquals(target[index], row))
+            {
+                continue;
+            }
+
+            int at = -1;
+            for (int search = index + 1; search < target.Count; search++)
+            {
+                if (ReferenceEquals(target[search], row))
+                {
+                    at = search;
+                    break;
+                }
+            }
+
+            if (at >= 0)
+            {
+                target.Move(at, index);
+            }
+            else
+            {
+                target.Insert(index, row);
+            }
+        }
+
+        while (target.Count > wanted.Count)
+        {
+            target.RemoveAt(target.Count - 1);
         }
     }
 
     // The detail card follows the selected key; nothing selected (or gone) falls back to the first task of the session.
     private void ShowSelected()
     {
-        TaskSnapshot? snapshot = _selectedKey is TaskRowKey key ? Read(key) : null;
-        if (snapshot is null && SessionRows.Count > 0)
+        TaskSnapshot? snapshot = _selectedKey is TaskRowKey key ? Enrich(Read(key)) : null;
+        if (snapshot is null && IsDetailOpen && _selectedKey is TaskRowKey moved
+            && AllRows().FirstOrDefault(row => row.Id == moved.Id && row.OwnerKey is null && row.Key != moved) is { } follow)
         {
-            _selectedKey = SessionRows[0].Key;
-            snapshot = Read(_selectedKey.Value);
+            // The open task moved to another list (the editor's bin pill, Add to Today): the popup follows it there.
+            _selectedKey = follow.Key;
+            snapshot = Enrich(Read(follow.Key));
+        }
+
+        if (snapshot is null && IsDetailOpen && _selectedKey is not null)
+        {
+            // The open task is gone (deleted, finished elsewhere): the popup closes rather than show another task.
+            IsDetailOpen = false;
+        }
+
+        if (snapshot is null && _sessionRows.Count > 0)
+        {
+            _selectedKey = _sessionRows[0].Key;
+            snapshot = Enrich(Read(_selectedKey.Value));
         }
 
         if (snapshot is null)
@@ -1251,11 +1808,7 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
 
         TaskRowKey? selected = Detail?.Key;
         _selectedKey = selected ?? _selectedKey;
-        IEnumerable<TaskListRowViewModel> rows = SessionRows.Concat(OtherRows);
-        foreach (TaskListRowViewModel row in rows)
-        {
-            row.IsSelected = selected == row.Key;
-        }
+        MarkOpenRow();
     }
 
     private TaskSnapshot? Read(TaskRowKey key)
@@ -1305,6 +1858,18 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             case TaskRowKind.AutoSaved:
                 return null; // not selectable: its menu is all it has
 
+            case TaskRowKind.Queued:
+            {
+                // The task list's own task: its steps, time limit and note change through the task actions.
+                TaskItem? item = StoredTask(key.Id);
+                // A Queued task ticked during the session shows (read only) from Finished today.
+                return item is null || item.Bin is not (TaskBin.Queued or TaskBin.Done)
+                    ? null
+                    : new TaskSnapshot(
+                        key, item.Bin == TaskBin.Done ? "Finished today" : "Queued", item.Title, (item.Steps ?? []).Select(step => step.ToSubtask()).ToList(), item.EstimateMinutes, item.Note,
+                        item.DueOn, item.PlannedFor, false, item.Bin == TaskBin.Done, null);
+            }
+
             default:
             {
                 // Done today, or left open by an ended session: shown, not edited (its title, steps and category change from the menu).
@@ -1339,77 +1904,6 @@ public sealed partial class TasksViewModel : ObservableObject, IDisposable
             .OrderByDescending(task => task.DoneAt)
             .GroupBy(task => task.Id)
             .Select(group => group.First());
-    }
-
-    private void RebuildCategoryChips()
-    {
-        // The chips are a shortcut for the filter's Category section: "All" = no restriction, a chip = exactly that one category.
-        var chips = new List<TaskChipViewModel> { new("All", !Filter.HasCategoryRestriction, () => PickCategoryAsync(null)) };
-        foreach (TaskCategory category in _tasks.Categories)
-        {
-            Guid id = category.Id;
-            chips.Add(new TaskChipViewModel(category.Name, Filter.IsOnlyCategory(id), () => PickCategoryAsync(id), TaskCategoryBrushes.Of(category.Color)));
-        }
-
-        CategoryChips = chips;
-    }
-
-    private Task PickCategoryAsync(Guid? id)
-    {
-        Filter.ShowOnlyCategory(id);
-        return Task.CompletedTask;
-    }
-
-    // The chosen categories (by id for tasks, by name for Later items, which carry only the name); no restriction lets everything
-    // through, and a row without a category passes only with "No category".
-    private bool InFilter(Guid? categoryId, string? categoryName)
-    {
-        if (!Filter.HasCategoryRestriction)
-        {
-            return true;
-        }
-
-        // The id first (it survives a rename), then the name (Later items carry only the name); a category that no longer exists counts as none.
-        Guid? resolved = categoryId is Guid byId && _tasks.Categories.Any(item => item.Id == byId)
-            ? byId
-            : categoryName is null
-                ? null
-                : _tasks.Categories.FirstOrDefault(item => string.Equals(item.Name, categoryName, StringComparison.OrdinalIgnoreCase))?.Id;
-        return resolved is Guid id ? Filter.ShowsCategory(id) : Filter.ShowsNoCategory;
-    }
-
-    // The Due section applies to Later items; the other kinds are built only while it is "Any".
-    private bool DueAllows(DateOnly? dueOn, DateOnly today)
-    {
-        return Filter.Due switch
-        {
-            TaskDueFilter.Overdue => dueOn is DateOnly due && due < today,
-            TaskDueFilter.Today => dueOn == today,
-            TaskDueFilter.ThisWeek => dueOn is DateOnly due && due >= today && due < today.AddDays(7),
-            TaskDueFilter.NoDate => dueOn is null,
-            _ => true,
-        };
-    }
-
-    // The Sort section: Default keeps the order the list was built in; the others are stable, so ties keep it too.
-    private IReadOnlyList<TaskListRowViewModel> Sorted(List<TaskListRowViewModel> rows)
-    {
-        return Filter.Sort switch
-        {
-            TaskSortMode.DueAscending => rows.OrderBy(row => row.DueOn is null ? 1 : 0).ThenBy(row => row.DueOn).ToList(),
-            TaskSortMode.DueDescending => rows.OrderBy(row => row.DueOn is null ? 1 : 0).ThenByDescending(row => row.DueOn).ToList(),
-            TaskSortMode.MostRecent => rows.OrderByDescending(row => row.SortTime).ToList(),
-            TaskSortMode.Oldest => rows.OrderBy(row => row.SortTime).ToList(),
-            _ => rows,
-        };
-    }
-
-    private static bool Matches(string search, string title, string? note, IEnumerable<string> steps)
-    {
-        return search.Length == 0
-            || title.Contains(search, StringComparison.OrdinalIgnoreCase)
-            || (note?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
-            || steps.Any(step => step.Contains(search, StringComparison.OrdinalIgnoreCase));
     }
 
     private string SessionLine(SessionTask task)

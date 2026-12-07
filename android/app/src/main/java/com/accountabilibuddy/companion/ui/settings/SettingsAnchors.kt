@@ -11,6 +11,21 @@ object SettingsAnchors {
     const val WORK_HOURS = "work-hours"
     const val CALENDAR_EVENTS = "calendar-events"
 
+    // Goals (round 2 R6b2)
+    const val GOALS_REVIEW = "goals-review"
+    const val GOALS_REMINDERS = "goals-reminders"
+    const val GOALS_CHARTS = "goals-charts"
+    const val GOALS_AREAS = "goals-areas"
+    const val GOALS_PAUSING = "goals-pausing"
+
+    // Tasks (round 2 R7.4)
+    const val TASKS_REMINDERS = "tasks-reminders"
+    const val TASKS_LABELS = "tasks-labels"
+    const val TASKS_SESSION = "tasks-session"
+    const val TASKS_NEW = "tasks-new"
+    const val TASKS_RESET = "tasks-reset"
+    const val TASK_REMINDERS = "task-reminders"
+
     // Sleep
     const val SLEEP_TIMES = "sleep-times"
     const val WAKE_ALARM = "wake-alarm"
@@ -26,6 +41,15 @@ object SettingsAnchors {
 
     // Guards: the list, then the Phone guard page (PHONE_GUARD to ADVANCED and what is inside it), Essentials and Curbox setup
     const val PHONE_GUARD = "phone-guard"
+
+    /** ADR 68, 69: App mode (AccountabiliBuddy or ProductaBuddy), first on App & data, with the differences between the modes. */
+    const val GUIDANCE = "guidance"
+
+    /**
+     * ADR 69: AccountabiliBuddy-only rows, hidden from every page while ProductaBuddy is in effect. Bedtime essentials
+     * stay: ProductaBuddy may keep the night as an opt-in (ADR 75).
+     */
+    val AB_ONLY: Set<String> by lazy { setOf(BEDTIME_REMINDERS, START_NUDGE, EMERGENCY) }
     const val PHONE_DOWN = "phone-down"
     const val ESSENTIALS = "essentials"
     const val PLACEMENT = "placement"
@@ -48,10 +72,14 @@ object SettingsAnchors {
     const val FOLDER = "folder"
     const val RELAY = "relay"
     const val BY_HAND = "by-hand"
+    const val TROUBLESHOOT = "troubleshoot-sync"
     const val LINK = "link"
     const val RESTORE = "restore"
     const val WATCH = "watch"
     const val SYNC_LIGHT = "sync-light"
+
+    /** ADR 71: share this phone's task lists. */
+    const val TASK_LISTS_SYNC = "task-lists-sync"
 
     // Connections
     const val BEEMINDER = "beeminder"

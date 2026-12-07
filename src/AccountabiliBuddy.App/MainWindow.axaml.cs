@@ -1,4 +1,6 @@
 using AccountabiliBuddy.App.Controls;
+using AccountabiliBuddy.App.Services;
+using AccountabiliBuddy.App.Services.Navigation;
 using AccountabiliBuddy.App.Services.Search;
 using AccountabiliBuddy.App.ViewModels;
 using AccountabiliBuddy.App.Views;
@@ -23,34 +25,43 @@ public partial class MainWindow : Window
     private static readonly TimeSpan FlashTime = TimeSpan.FromMilliseconds(1400);
     private static readonly IBrush FoundBrush = new SolidColorBrush(Color.FromRgb(250, 204, 21));
 
-    // The pointer rests on the sync light this long before its popover opens (a click opens it at once).
-    private static readonly TimeSpan SyncHoverDelay = TimeSpan.FromMilliseconds(350);
-
     // The pages the search reads, by MainTab (the dev Activity page is left out).
     private static readonly string[] SearchedPageNames = ["Today", "Tasks", "Plan", "Stats", "Settings"];
 
-    // After the pointer leaves both the sync light and its popover, the popover closes this long after (long enough to
-    // cross the gap between them).
-    private static readonly TimeSpan SyncLeaveGrace = TimeSpan.FromMilliseconds(300);
+    // The Tasks keyboard map's window keys (Ctrl+G, Ctrl+Z, Del, F2, H, Esc's last steps).
+    private readonly TaskShortcuts _taskShortcuts;
 
-    private readonly DispatcherTimer _syncHoverTimer = new() { Interval = SyncHoverDelay };
-    private readonly DispatcherTimer _syncLeaveTimer = new() { Interval = SyncLeaveGrace };
-
-    // A click on the sync light pins its popover open until a click elsewhere; hovering alone leaves it to close on leave.
-    private bool _syncPinned;
-    private bool _syncWasPinnedOnPress;
-    private bool _pointerOnSyncLight;
-    private bool _pointerOnSyncPopover;
-    private Control? _syncPresenter;
+    private void OnLunchChipPromptClosed(object? sender, EventArgs e) => LunchChipEndButton.Flyout?.Hide();
 
     private bool _warmedUp;
     private bool _hookedWindowMessages;
 
-    // The popover is attached rather than the button's own Flyout: a Button toggles its Flyout on every click, which would
-    // fight the hover-open / click-to-pin rules here.
-    private FlyoutBase? SyncFlyout => FlyoutBase.GetAttachedFlyout(SyncLightButton);
+    // Back / forward's page slide (NAV2): the run in flight, and true while it puts the place back (the tab's own fade is then skipped).
+    private HistorySlideRun? _historySlide;
+    private bool _historyMoving;
+
+    // The two-finger swipe (NAV2): its tracker, a clock for it, the pause timer that ends a swipe, and whether this swipe is off
+    // (it began over something that scrolls sideways, or while a dialog was open).
+    private static readonly TimeSpan SwipeBubbleHold = TimeSpan.FromMilliseconds(160);
+    private readonly SwipeTracker _swipe = new();
+    private readonly System.Diagnostics.Stopwatch _swipeClock = System.Diagnostics.Stopwatch.StartNew();
+    private readonly DispatcherTimer _swipeTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private readonly DispatcherTimer _swipeBubbleHide = new() { Interval = SwipeBubbleHold };
+    private TimeSpan _lastWheelAt;
+    private bool _swipeOff;
+
+    // The title bar's pop-ups (volume, session menu, lunch prompt, and the title-bar menu): opening one closes the others (round 2, brief
+    // §4.2; Tasks redesign 9.06). The menu is a panel in the window rather than a flyout, so it joins the rule by hand: it closes when one
+    // of these opens, and opening it hides them.
+    private readonly OnePopupAtATime _titleBarPopups = new();
+    private readonly List<FlyoutBase> _titleBarFlyouts = [];
+
+    // The title-bar menu's view model (Tasks redesign 9), made when the window gets its view model.
+    private TitleMenuViewModel? _titleMenu;
 
     private int _shownTab;
+
+    private PageTitleSwap? _titleSwap;
 
     /// <summary>Files dropped on the window (sync files or pictures of sync codes, ADR 22), by their local paths.</summary>
     public event EventHandler<IReadOnlyList<string>>? FilesDropped;
@@ -58,9 +69,30 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Styles that move only while Animations is on (the sync spin, Tasks' reset fade) look for .motionOn on the window.
+        Classes.Set("motionOn", Services.Motion.Current is not { IsOn: false });
+        Services.Motion.SpeedChanged += (_, _) => Classes.Set("motionOn", Services.Motion.Current is not { IsOn: false });
+        // Ctrl+G's prompt opens under the title-bar menu's button (where the search lives).
+        _taskShortcuts = new TaskShortcuts(tasks => GoToTaskPopover.ShowAt(TitleMenuButton, tasks.GoToTask));
+        // Del's key repeats are ignored until it comes up (seen even when something handled it), or the window loses the keyboard.
+        AddHandler(KeyUpEvent, (_, e) => _taskShortcuts.KeyReleased(e.Key), Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => _taskShortcuts.Reset();
         AddHandler(DragDrop.DropEvent, OnDrop);
-        // A click away from the search flyout closes it, whatever it holds.
+        // A click away from the title-bar menu closes it, whatever it holds.
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        // The mouse's back / forward buttons, anywhere in the window (owner 2026-11-14).
+        AddHandler(PointerPressedEvent, OnNavigationPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        // A touchpad's two-finger swipe arrives as horizontal wheel events (NAV2). Handled ones too: a page that scrolls up and down
+        // takes the swipe's small vertical part and marks the event handled, and the swipe must still count; sideways scrollers
+        // are left to themselves by HorizontalScrollGuard instead.
+        AddHandler(PointerWheelChangedEvent, OnSwipeWheel, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        _swipeTimer.Tick += (_, _) => OnSwipeTick();
+        _swipeBubbleHide.Tick += (_, _) =>
+        {
+            _swipeBubbleHide.Stop();
+            SwipeLayer.IsVisible = false;
+        };
+        Deactivated += (_, _) => ResetSwipe();
         // The maximize button shows "restore" while the window is maximized.
         PropertyChanged += (_, e) =>
         {
@@ -74,66 +106,43 @@ public partial class MainWindow : Window
         MinimizeButton.Click += (_, _) => WindowState = WindowState.Minimized;
         MaximizeButton.Click += (_, _) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
         CloseButton.Click += (_, _) => Close(); // OnClosing hides to the tray unless AllowClose is set.
-        SyncLightButton.PointerEntered += (_, _) =>
+        TitleMenuButton.Click += (_, _) => ToggleTitleMenu();
+        TitleMenu.CloseRequested += (_, _) => CloseTitleMenu();
+        // The dropdown stays right-aligned to its button as the window is resized.
+        Root.SizeChanged += (_, _) =>
         {
-            _pointerOnSyncLight = true;
-            _syncLeaveTimer.Stop();
-            _syncHoverTimer.Start();
-        };
-        SyncLightButton.PointerExited += (_, _) =>
-        {
-            _pointerOnSyncLight = false;
-            _syncHoverTimer.Stop();
-            StartSyncLeaveTimer();
-        };
-        SyncLightButton.AddHandler(
-            PointerPressedEvent,
-            (_, _) =>
+            if (TitleMenu.IsVisible)
             {
-                _syncWasPinnedOnPress = _syncPinned;
-                _syncHoverTimer.Stop(); // The click decides now; a hover still ticking must not reopen what it closes.
-            },
-            Avalonia.Interactivity.RoutingStrategies.Tunnel,
-            handledEventsToo: true);
-        SyncLightButton.Click += OnSyncLightClick;
-        if (SyncFlyout is { } syncPopover)
-        {
-            syncPopover.Opened += OnSyncPopoverOpened;
-            syncPopover.Closed += OnSyncPopoverClosed;
-            // An open flyout lays a click-catching layer over the window, which would cover the sync light itself (the
-            // pointer "leaves" it as the popover opens, and a click on it never arrives). Let input through to the window;
-            // clicks away from the popover close it here (OnWindowPointerPressed, OnWindowMessage).
-            if (syncPopover is PopupFlyoutBase popupFlyout)
-            {
-                popupFlyout.OverlayInputPassThroughElement = this;
+                PlaceTitleMenu();
             }
+        };
+
+        AddTitleBarPopup(SessionControl.SessionMenu);
+        AddTitleBarPopup(NoiseControl.VolumeFlyout);
+        // The lunch chip's "End lunch?" pop-up (LU1b): it reads lunch fresh when it opens and closes itself when answered.
+        if (LunchChipEndButton.Flyout is FlyoutBase lunchFlyout)
+        {
+            AddTitleBarPopup(lunchFlyout);
+            lunchFlyout.Opened += (_, _) =>
+            {
+                if (DataContext is MainWindowViewModel { Session.Lunch: { } card })
+                {
+                    card.TitleBarPrompt.Closed -= OnLunchChipPromptClosed;
+                    card.TitleBarPrompt.Closed += OnLunchChipPromptClosed;
+                    card.TitleBarPrompt.Open();
+                }
+            };
+            lunchFlyout.Closed += (_, _) =>
+            {
+                if (DataContext is MainWindowViewModel { Session.Lunch: { } card })
+                {
+                    card.TitleBarPrompt.IsOpen = false;
+                }
+            };
         }
 
-        _syncHoverTimer.Tick += (_, _) =>
-        {
-            _syncHoverTimer.Stop();
-            if (SyncFlyout is { IsOpen: false } popover)
-            {
-                popover.ShowAt(SyncLightButton);
-            }
-        };
-        _syncLeaveTimer.Tick += (_, _) =>
-        {
-            _syncLeaveTimer.Stop();
-            if (!_syncPinned && !_pointerOnSyncLight && !_pointerOnSyncPopover)
-            {
-                SyncFlyout?.Hide();
-            }
-        };
-        Search.CloseRequested += (_, _) =>
-        {
-            if (DataContext is MainWindowViewModel viewModel)
-            {
-                viewModel.IsSearchOpen = false;
-            }
-        };
         Opened += (_, _) => WarmUpPages();
-        Deactivated += (_, _) => CloseSearch(); // A click in another app is a click away too.
+        Deactivated += (_, _) => CloseTitleMenu(); // A click in another app is a click away too.
         Opened += (_, _) =>
         {
             if (!_hookedWindowMessages)
@@ -153,78 +162,125 @@ public partial class MainWindow : Window
                     {
                         OnSelectedTabChanged(viewModel);
                     }
-                    else if (e.PropertyName == nameof(MainWindowViewModel.IsSearchOpen) && viewModel.IsSearchOpen)
+                    else if (e.PropertyName == nameof(MainWindowViewModel.IsSearchOpen))
                     {
-                        Dispatcher.UIThread.Post(Search.FocusBox, DispatcherPriority.Loaded);
+                        ShowTitleMenu(viewModel.IsSearchOpen);
                     }
                 };
-                // The sync light's popover is its own little tree; it reads the window's view model.
-                SyncPopover.DataContext = viewModel;
+                // The title-bar menu reads the window's search, sync light, refresh and theme; its folds are this PC's (document "syncLight").
+                _titleMenu = new TitleMenuViewModel(viewModel, viewModel.Devices?.SyncLightSetting);
+                TitleMenu.DataContext = _titleMenu;
+                TitleMenuButton.DataContext = _titleMenu;
                 ConnectSearch(viewModel);
+                // Back / forward: no move while a dialog this window owns is open (the unsaved-settings prompt is checked by the view model).
+                viewModel.IsModalOpen = () => OwnedWindows.Any(window => window.IsVisible);
+                // Back / forward play the page slide (NAV2); a press during a slide ends it at once first.
+                viewModel.HistoryNavigating += OnHistoryNavigating;
+                viewModel.FinishHistoryMove = () => _historySlide?.FinishNow();
+                viewModel.ConnectNavigation();
             }
         };
     }
 
-    // Hovering opens the popover and leaving closes it again; a click pins it open (a click on a pinned one lets it go).
-    private void OnSyncLightClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    // ---- The title-bar menu (Tasks redesign 9) ----
+
+    // A pop-up of the title bar's group: it closes the menu when it opens (the menu hides it when the menu opens).
+    private void AddTitleBarPopup(FlyoutBase? popup)
     {
-        if (_syncWasPinnedOnPress)
+        if (popup is null)
         {
-            CloseSyncPopover();
             return;
         }
 
-        if (SyncFlyout is { IsOpen: false } popover)
-        {
-            popover.ShowAt(SyncLightButton);
-        }
-
-        _syncPinned = true;
+        _titleBarPopups.Add(popup);
+        _titleBarFlyouts.Add(popup);
+        popup.Opened += (_, _) => CloseTitleMenu();
     }
 
-    private void OnSyncPopoverOpened(object? sender, EventArgs e)
+    private void ToggleTitleMenu()
     {
-        _syncPresenter = SyncPopover.FindAncestorOfType<FlyoutPresenter>();
-        if (_syncPresenter is not null)
+        if (DataContext is MainWindowViewModel viewModel)
         {
-            _syncPresenter.PointerEntered += OnSyncPopoverEntered;
-            _syncPresenter.PointerExited += OnSyncPopoverExited;
+            viewModel.IsSearchOpen = !viewModel.IsSearchOpen;
         }
     }
 
-    private void OnSyncPopoverClosed(object? sender, EventArgs e)
+    /// <summary>Opens the title-bar menu with the caret in its search (a click on its button, or Ctrl+F off the Tasks page).</summary>
+    private void OpenTitleMenu()
     {
-        if (_syncPresenter is not null)
+        if (DataContext is not MainWindowViewModel viewModel)
         {
-            _syncPresenter.PointerEntered -= OnSyncPopoverEntered;
-            _syncPresenter.PointerExited -= OnSyncPopoverExited;
-            _syncPresenter = null;
+            return;
         }
 
-        _syncLeaveTimer.Stop();
-        _syncPinned = false;
-        _pointerOnSyncPopover = false;
-    }
-
-    private void OnSyncPopoverEntered(object? sender, PointerEventArgs e)
-    {
-        _pointerOnSyncPopover = true;
-        _syncLeaveTimer.Stop();
-    }
-
-    private void OnSyncPopoverExited(object? sender, PointerEventArgs e)
-    {
-        _pointerOnSyncPopover = false;
-        StartSyncLeaveTimer();
-    }
-
-    private void StartSyncLeaveTimer()
-    {
-        if (!_syncPinned && SyncFlyout is { IsOpen: true })
+        if (viewModel.IsSearchOpen)
         {
-            _syncLeaveTimer.Stop();
-            _syncLeaveTimer.Start();
+            TitleMenu.FocusSearch();
+            return;
         }
+
+        viewModel.IsSearchOpen = true;
+    }
+
+    private void CloseTitleMenu()
+    {
+        if (DataContext is MainWindowViewModel { IsSearchOpen: true } viewModel)
+        {
+            viewModel.IsSearchOpen = false;
+        }
+    }
+
+    // The window's view model says open or closed: the dropdown shows (fading and dropping in over 0.16 s while Animations is on) or hides.
+    private void ShowTitleMenu(bool open)
+    {
+        TitleMenuButton.Classes.Set("open", open);
+        if (!open)
+        {
+            TitleMenu.IsVisible = false;
+            if (TitleMenu.IsKeyboardFocusWithin)
+            {
+                TitleMenuButton.Focus();
+            }
+
+            return;
+        }
+
+        foreach (FlyoutBase popup in _titleBarFlyouts.Where(popup => popup.IsOpen))
+        {
+            popup.Hide();
+        }
+
+        PlaceTitleMenu();
+        TitleMenu.Prepare();
+        Avalonia.Animation.Transitions? transitions = TitleMenu.Transitions;
+        TitleMenu.Transitions = null;
+        TitleMenu.Opacity = transitions is null ? 1 : 0;
+        TitleMenu.RenderTransform = Avalonia.Media.Transformation.TransformOperations.Parse(transitions is null ? "translateY(0px)" : "translateY(-6px)");
+        TitleMenu.IsVisible = true;
+        TitleMenu.Transitions = transitions;
+        if (transitions is not null)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                TitleMenu.Opacity = 1;
+                TitleMenu.RenderTransform = Avalonia.Media.Transformation.TransformOperations.Parse("translateY(0px)");
+            }, DispatcherPriority.Render);
+        }
+
+        Dispatcher.UIThread.Post(TitleMenu.FocusSearch, DispatcherPriority.Loaded);
+    }
+
+    // 8 under the button, its right edge on the button's (9.04); its height up to the window's bottom less 12, where it scrolls.
+    private void PlaceTitleMenu()
+    {
+        Point? buttonRight = TitleMenuButton.TranslatePoint(new Point(TitleMenuButton.Bounds.Width, TitleMenuButton.Bounds.Height), Root);
+        if (buttonRight is not Point corner)
+        {
+            return;
+        }
+
+        double right = Math.Max(0, Root.Bounds.Width - corner.X);
+        TitleMenu.Margin = new Thickness(0, corner.Y + 8, right, 12);
     }
 
     private void OnDrop(object? sender, DragEventArgs e)
@@ -240,35 +296,17 @@ public partial class MainWindow : Window
         }
     }
 
+    // A click away from the title-bar menu closes it, with or without a search typed (the words stay for next time). A click on its
+    // button is left to the button, which toggles it.
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         Visual? clickedVisual = e.Source as Visual;
-        if (clickedVisual is null || !(IsInside(SyncLightButton, clickedVisual) || IsInside(SyncPopover, clickedVisual)))
+        if (clickedVisual is not null && (IsInside(TitleMenu, clickedVisual) || IsInside(TitleMenuButton, clickedVisual)))
         {
-            CloseSyncPopover();
+            return;
         }
 
-        if (clickedVisual is not null && (IsInside(SearchFlyout, clickedVisual) || IsInside(SearchButton, clickedVisual) || Search.IsPartOf(clickedVisual)))
-        {
-            return; // In the box or its results dropdown (a popup of its own), or the magnifier that toggles it.
-        }
-
-        CloseSearch();
-    }
-
-    // The search closes on any click away from it, with or without a search typed (Esc also clears it; this leaves it).
-    private void CloseSearch()
-    {
-        if (DataContext is MainWindowViewModel { IsSearchOpen: true } viewModel)
-        {
-            viewModel.IsSearchOpen = false;
-        }
-    }
-
-    private void CloseSyncPopover()
-    {
-        _syncPinned = false;
-        SyncFlyout?.Hide();
+        CloseTitleMenu();
     }
 
     // A press on the title bar's empty part (or its edge) is a non-client click: Windows takes it for a drag and Avalonia
@@ -278,11 +316,170 @@ public partial class MainWindow : Window
         const uint WmNcLButtonDown = 0x00A1;
         if (msg == WmNcLButtonDown)
         {
-            CloseSyncPopover();
-            CloseSearch();
+            CloseTitleMenu();
         }
 
         return IntPtr.Zero;
+    }
+
+    // XButton1 / XButton2 go back / forward wherever the pointer is; the press is taken so nothing under it also acts on it.
+    private void OnNavigationPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (NavigationKeys.FromPointer(e.GetCurrentPoint(this).Properties.PointerUpdateKind) is HistoryDirection direction
+            && DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.Go(direction);
+            e.Handled = true;
+        }
+    }
+
+    // ---- Back / forward's page slide ----
+
+    // The old page slides out, the place is put back, the page now showing slides in. Animations Off: not handled, so the view model
+    // shows the place at once (the tab's own fade is a no-op then too).
+    private void OnHistoryNavigating(object? sender, HistoryNavigatingEventArgs e)
+    {
+        _historySlide?.FinishNow();
+        if (Services.Motion.Current is not { IsOn: true } motion)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        _historySlide = motion.HistorySlide(Pages.Children[_shownTab], () =>
+        {
+            _historyMoving = true;
+            try
+            {
+                e.Apply();
+            }
+            finally
+            {
+                _historyMoving = false;
+            }
+
+            return Pages.Children[_shownTab];
+        }, e.Direction);
+    }
+
+    // ---- The two-finger swipe ----
+
+    // True while something else owns the pointer or the page must not move: a dialog, the unsaved-settings prompt, the title-bar menu.
+    private bool IsSwipeBlocked(MainWindowViewModel viewModel)
+    {
+        return viewModel.IsModalOpen?.Invoke() == true || viewModel.ShowsLeavePrompt || viewModel.IsSearchOpen;
+    }
+
+    private void OnSwipeWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel)
+        {
+            return;
+        }
+
+        TimeSpan now = _swipeClock.Elapsed;
+        if (now - _lastWheelAt >= SwipeTracker.IdleReset)
+        {
+            // A pause: a new swipe, with a fresh decision on whether it is allowed.
+            _swipeOff = false;
+        }
+
+        _lastWheelAt = now;
+        if (_swipeOff)
+        {
+            return;
+        }
+
+        bool horizontal = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y);
+        if (horizontal && (IsSwipeBlocked(viewModel) || HorizontalScrollGuard.IsInHorizontalScroller(e.Source as Visual)))
+        {
+            // Over something that scrolls sideways (or with a dialog up) the swipe is off until the pause: the scrolling wins.
+            _swipeOff = true;
+            ResetSwipe();
+            return;
+        }
+
+        // Settings › Touchpad swipe applies at once.
+        _swipe.Style = Services.Motion.Current?.Settings.Swipe ?? SwipeStyle.Default;
+        ShowSwipe(viewModel, _swipe.Feed(e.Delta.X, e.Delta.Y, now));
+    }
+
+    private void OnSwipeTick()
+    {
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            ShowSwipe(viewModel, _swipe.Tick(_swipeClock.Elapsed));
+        }
+    }
+
+    private void ShowSwipe(MainWindowViewModel viewModel, SwipeState state)
+    {
+        switch (state.Phase)
+        {
+            case SwipePhase.Tracking:
+                _swipeBubbleHide.Stop();
+                _swipeTimer.Start();
+                DrawBubble(state, viewModel);
+                break;
+            case SwipePhase.Commit:
+                // One move per swipe: the bubble shows full for a moment while the page slides.
+                _swipeTimer.Stop();
+                DrawBubble(state, viewModel);
+                _swipeBubbleHide.Stop();
+                _swipeBubbleHide.Start();
+                viewModel.Go(state.Direction);
+                break;
+            case SwipePhase.Cancelled:
+                _swipeTimer.Stop();
+                SwipeLayer.IsVisible = false;
+                break;
+            default:
+                _swipeTimer.Stop();
+                break;
+        }
+    }
+
+    private void ResetSwipe()
+    {
+        _swipe.Reset();
+        _swipeTimer.Stop();
+        _swipeBubbleHide.Stop();
+        SwipeLayer.IsVisible = false;
+    }
+
+    // The bubble follows the swipe: out of the left edge going back, the right going forward; the accent at the threshold, greyed with nowhere to go.
+    private void DrawBubble(SwipeState state, MainWindowViewModel viewModel)
+    {
+        bool available = state.Direction == HistoryDirection.Back ? viewModel.CanGoBack : viewModel.CanGoForward;
+        SwipeBubblePlan plan = SwipeBubblePlan.For(state, available);
+        bool back = plan.Direction == HistoryDirection.Back;
+        SwipeBubble.HorizontalAlignment = back ? Avalonia.Layout.HorizontalAlignment.Left : Avalonia.Layout.HorizontalAlignment.Right;
+        SwipeIcon.Kind = back ? Material.Icons.MaterialIconKind.ChevronLeft : Material.Icons.MaterialIconKind.ChevronRight;
+        SwipeBubble.Classes.Set("filled", plan.Filled);
+        SwipeBubble.Classes.Set("greyed", plan.Greyed);
+        SwipeBubble.Opacity = plan.Opacity;
+        if (SwipeBubble.RenderTransform is TranslateTransform shift)
+        {
+            shift.X = back ? plan.Offset : -plan.Offset;
+        }
+
+        SwipeLayer.IsVisible = true;
+    }
+
+    // What has the keyboard, as far as Alt+← / Alt+→ go: a text box keeps those keys (the Tasks column header moves its column with Ctrl+Alt+← / →).
+    private NavigationFocus FocusForNavigation()
+    {
+        if (FocusManager?.GetFocusedElement() is not Visual focused)
+        {
+            return NavigationFocus.Other;
+        }
+
+        if (focused is TextBox || focused.FindAncestorOfType<TextBox>() is not null)
+        {
+            return NavigationFocus.TextInput;
+        }
+
+        return NavigationFocus.Other;
     }
 
     private static bool IsInside(Visual container, Visual visual)
@@ -293,13 +490,6 @@ public partial class MainWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.Key == Key.Escape && SyncFlyout is { IsOpen: true })
-        {
-            CloseSyncPopover();
-            e.Handled = true;
-            return;
-        }
-
         if (DataContext is not MainWindowViewModel viewModel)
         {
             return;
@@ -307,13 +497,38 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.F && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
-            viewModel.IsSearchOpen = true;
-            Search.FocusBox();
+            // Tasks redesign 7.06, 9.10: on the Tasks page Ctrl+F puts the caret in the page's own search; elsewhere the title-bar menu opens
+            // with the caret in its search.
+            // With the Archive sheet open it is the Archive's search; with the editor popup or Move and label open, nothing.
+            if (viewModel.IsTasksSelected && ShownTasksView() is { } tasksView)
+            {
+                if (tasksView.TakesFindKey)
+                {
+                    CloseTitleMenu();
+                    tasksView.FocusSearch();
+                }
+            }
+            else
+            {
+                OpenTitleMenu();
+            }
+
+            e.Handled = true;
+        }
+        else if (e.Key == Key.S && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
+        {
+            // The title bar's "Start session": the app's start controls, only with no session running here (while another device's
+            // session is live they open too, and say so: Start is greyed there).
+            if (viewModel.SessionControl is { } control && (control.IsIdle || control.IsEnded || control.IsElsewhere))
+            {
+                control.StartCommand.Execute(null);
+            }
+
             e.Handled = true;
         }
         else if (e.Key == Key.R && e.KeyModifiers == KeyModifiers.Control)
         {
-            // The same as the title bar's sync button.
+            // The same as the title-bar menu's Sync now, from anywhere (9.18).
             if (viewModel.RefreshNowCommand.CanExecute(null))
             {
                 viewModel.RefreshNowCommand.Execute(null);
@@ -321,12 +536,56 @@ public partial class MainWindow : Window
 
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape && viewModel.IsSearchOpen)
+        else if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.OemPipe or Key.OemBackslash && viewModel.IsTasksSelected && viewModel.Tasks is { } tasks)
         {
-            viewModel.Search?.ClearCommand.Execute(null);
-            viewModel.IsSearchOpen = false;
+            // Ctrl+\ on the Tasks page: show the Shelf hidden during a session, or hide it again (round 2 R3; nothing while planning).
+            tasks.ToggleShelfCommand.Execute(null);
             e.Handled = true;
         }
+        else if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.OemPipe or Key.OemBackslash && viewModel.IsTodaySelected
+                 && viewModel.Session.Sidebar is { } sidebar)
+        {
+            // Ctrl+\ on Today (round 2): slide the Today sidebar over the list, or hide it to its rail.
+            sidebar.ToggleCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.J && e.KeyModifiers == KeyModifiers.Control && viewModel.Tasks is { } jotPage)
+        {
+            // Ctrl+J: Jot it down, on the Today page (round 2 R3: the Tasks page has no Today column, so no Jot of its own).
+            viewModel.SelectedTab = MainWindowViewModel.TodayTab;
+
+            jotPage.OpenJot();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && viewModel.IsSearchOpen)
+        {
+            // Esc closes the title-bar menu (in its search, Esc first clears a typed search: TitleMenuView).
+            CloseTitleMenu();
+            e.Handled = true;
+        }
+        else if (NavigationKeys.FromKey(e.Key, e.KeyModifiers, e.Handled, FocusForNavigation()) is HistoryDirection direction)
+        {
+            // Alt+← / Alt+→ (owner 2026-11-14): back / forward, unless what has the keyboard uses them.
+            viewModel.Go(direction);
+            e.Handled = true;
+        }
+        else if (_taskShortcuts.Handle(e, viewModel, FocusManager?.GetFocusedElement(), PanelOverPage(viewModel)))
+        {
+            e.Handled = true;
+        }
+    }
+
+    // The Tasks page while it is on screen, else null.
+    private TasksView? ShownTasksView()
+    {
+        return Pages.Children[(int)MainTab.Tasks] is TasksView { IsEffectivelyVisible: true } tasksView ? tasksView : null;
+    }
+
+    // A panel of the window's own (not in the overlay) is over the page: the title-bar menu, or the Tasks page's right-click menu. The page's
+    // keys (Del, F2, H, Ctrl+E, Ctrl+U, Ctrl+G, Esc's steps) must not act on the selection behind it (TaskShortcuts).
+    private bool PanelOverPage(MainWindowViewModel viewModel)
+    {
+        return viewModel.IsSearchOpen || (viewModel.IsTasksSelected && ShownTasksView() is { IsContextMenuOpen: true });
     }
 
     /// <summary>
@@ -342,16 +601,28 @@ public partial class MainWindow : Window
 
         Highlights.Page = Pages.Children[Math.Max(0, _shownTab)];
         search.UiEntries = SearchPages;
+        // Tasks redesign 9.09: the labels this device shows and their categories, from the Tasks page's label row.
+        search.LabelEntries = () => viewModel.Tasks is { } tasks ? LabelSearchSource.Entries(tasks.Shelf.MenuGroups) : [];
         // Settings' own Search field finds rows by the same words.
         viewModel.Settings.RowsMatching = query => SearchPages()
             .Where(entry => entry.Target is { Tab: SearchTabs.Settings, SettingsGroup: not null } && TextMatcher.Find(entry.Text, query).Count > 0)
             .Select(entry => entry.Target.SettingsGroup!.Value)
             .ToHashSet();
+        // Highlights show only while the search is open (owner, AB-Improvements #25): closing it by clicking away keeps the typed
+        // words for next time, but the page shows no highlights until it opens again.
+        void ShowHighlights() => Highlights.Query = viewModel.IsSearchOpen ? search.Query : null;
         search.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(SearchViewModel.Query))
             {
-                Highlights.Query = search.Query;
+                ShowHighlights();
+            }
+        };
+        viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainWindowViewModel.IsSearchOpen))
+            {
+                ShowHighlights();
             }
         };
         Highlights.PropertyChanged += (_, e) =>
@@ -372,12 +643,20 @@ public partial class MainWindow : Window
             tab => viewModel.SelectedTab = tab,
             profileId => viewModel.Profiles.Select(profileId),
             date => viewModel.Plan?.OpenChangeADay(date),
-            row => viewModel.Settings.SelectedRowIndex = row,
+            section => viewModel.Settings.Select(section),
             template => viewModel.Plan?.OpenDayTypes(template),
-            control => Dispatcher.UIThread.Post(() => RevealFound(control as Control), DispatcherPriority.Background));
+            control => Dispatcher.UIThread.Post(() => RevealFound(control as Control), DispatcherPriority.Background),
+            labels => viewModel.Tasks?.Shelf.ShowOnlyLabels(labels));
         search.OpenRequested += (_, target) =>
         {
             navigator.Open(target);
+            // A label or category: the Tasks page is now filtered to it, so the menu gets out of the way. Other results keep it open, so the
+            // page's highlights and ▲ ▼ stay at hand (as the old search box did).
+            if (target.Labels is not null)
+            {
+                CloseTitleMenu();
+            }
+
             // Words inside the Plan page's sheets: open the sheet that holds them, then the reveal below finds them on screen.
             if (target.Control is Control found && Pages.Children[(int)MainTab.Plan] is PlanView plan)
             {
@@ -440,6 +719,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        // A rail click or search result during a back / forward slide: the slide ends at once (its place is applied), then the click goes on.
+        if (!_historyMoving && _historySlide is { IsDone: false } slide)
+        {
+            slide.FinishNow();
+            if (viewModel.SelectedTab != selected)
+            {
+                viewModel.SelectedTab = selected;
+                return;
+            }
+
+            if (selected == _shownTab)
+            {
+                return;
+            }
+        }
+
         // Settings with unsaved changes: stay there while it asks Save / Discard / Stay.
         if (!viewModel.MayLeaveTab(_shownTab, selected))
         {
@@ -448,20 +743,41 @@ public partial class MainWindow : Window
             return;
         }
 
+        PageHeader? outgoing = HeaderOn(_shownTab);
         _shownTab = selected;
+        // Back / forward: the tab really shown is where the user went (a back / forward move isn't recorded again).
+        viewModel.RecordPlace();
 
-        for (int i = 0; i < Pages.Children.Count; i++)
+        void ShowSelected()
         {
-            Pages.Children[i].IsVisible = i == selected;
+            for (int i = 0; i < Pages.Children.Count; i++)
+            {
+                Pages.Children[i].IsVisible = i == selected;
+            }
         }
 
-        // The page coming into view fades and lifts in (Settings → Animations).
-        AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab]);
+        // The page coming into view fades and lifts in (Settings → Animations); a back / forward move slides it in itself. Its header
+        // stays in place: the old title and date fade out, then the new ones fade in (owner 2026-11-29).
+        if (!_historyMoving)
+        {
+            PageHeader? incoming = HeaderOn(selected);
+            _titleSwap ??= new PageTitleSwap(TitleSwapLayer, TitleSwapTitle, TitleSwapDate);
+            _titleSwap.Switch(outgoing, incoming, ShowSelected);
+            AccountabiliBuddy.App.Services.Motion.Current?.Enter(Pages.Children[_shownTab], incoming);
+        }
+        else
+        {
+            ShowSelected();
+        }
 
         // Search highlights follow the page showing.
         Highlights.Page = Pages.Children[_shownTab];
         Dispatcher.UIThread.Post(Highlights.RecountNow, DispatcherPriority.Background);
     }
+
+    // The shared header of the page at this tab, if it has one (Today, Tasks, Goals).
+    private PageHeader? HeaderOn(int tab) =>
+        tab >= 0 && tab < Pages.Children.Count && Pages.Children[tab] is IHasPageHeader page ? page.Header : null;
 
     /// <summary>
     /// Lays out each hidden page once (and each Settings row), one at a time while the app is idle, so even the first

@@ -1,7 +1,10 @@
 using System.Text.Json;
+using AccountabiliBuddy.App.Services.Tasks;
+using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Ports;
 using AccountabiliBuddy.Core.Storage;
 using AccountabiliBuddy.Core.Sync;
+using AccountabiliBuddy.Core.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace AccountabiliBuddy.App.Services;
@@ -12,6 +15,8 @@ namespace AccountabiliBuddy.App.Services;
 /// list is shared with the user's other devices through the sealed sync files (ADR 30, 48): each item has an edit time and
 /// a deleted one stays as a tombstone for 30 days, so <see cref="MergeAsync"/> can take another device's list item by item.
 /// Only the sealed files carry it between devices; at rest here it stays encrypted. Use from the UI thread only.
+/// Since ADR 76 (<see cref="UseTaskStore"/>) the list is a view of the one task list (To sort, except Auto-saved's, with History's
+/// finished ones ticked): every change goes there as an edit; "capture.comebacks" stays as it was, the way back.
 /// </summary>
 public sealed class ComebackStore
 {
@@ -29,6 +34,10 @@ public sealed class ComebackStore
     // Saves run one after another, so an older list never overwrites a newer one.
     private Task _saving = Task.CompletedTask;
 
+    // ADR 76: the task list this list is a view of (null before the migration), and the items as last read from it.
+    private TaskStore? _tasks;
+    private Dictionary<Guid, string> _shown = [];
+
     public ComebackStore(SqliteJsonDocumentStore store, IDataProtector protector, TimeProvider time)
     {
         _store = store;
@@ -44,6 +53,18 @@ public sealed class ComebackStore
 
     public event EventHandler? Changed;
 
+    /// <summary>
+    /// ADR 94: true only while <see cref="Changed"/> is raised for a task list change that must not ask for a sync write by itself (session
+    /// notes turned into To sort tasks, <see cref="TaskStoreChangedEventArgs.WritesNothing"/>); the app's sync listener skips it.
+    /// </summary>
+    public bool ChangeWritesNothing { get; private set; }
+
+    /// <summary>An add was refused because the task list this is a view of can't be opened (ADR 76's unreadable state).</summary>
+    public event EventHandler? AddRefused;
+
+    /// <summary>This device's id in its sync group (ADR 72's keeper rule); null while it isn't in one. Set by the app.</summary>
+    public Func<Guid?> SelfId { get; set; } = () => null;
+
     public void LoadBlocking()
     {
         try
@@ -58,21 +79,173 @@ public sealed class ComebackStore
         }
     }
 
-    /// <summary>Adds one, in a category (its name and colour) or none; a blank line adds nothing.</summary>
-    public Task AddAsync(string text, string? category = null, string? categoryColor = null)
+    /// <summary>Every come-back kept (tombstones, ticked and local ones included) in its shared form, for the task migration (ADR 76).</summary>
+    public IReadOnlyList<SyncParked> StoredItems => _all.Select(ToShared).ToList();
+
+    /// <summary>
+    /// From now on the list is a view of <paramref name="tasks"/> (ADR 76): read from it, its changes sent to it, its other changes
+    /// (another device, another list) shown as they come.
+    /// </summary>
+    public void UseTaskStore(TaskStore tasks)
     {
-        string trimmed = text.Trim();
+        _tasks = tasks;
+        ReadFromTasks();
+        tasks.Changed += OnTasksChanged;
+    }
+
+    private void OnTasksChanged(object? sender, TaskStoreChangedEventArgs e)
+    {
+        if (e.Source == this)
+        {
+            return;
+        }
+
+        string before = string.Join("\n", _shown.OrderBy(pair => pair.Key).Select(pair => pair.Value));
+        ReadFromTasks();
+        if (string.Join("\n", _shown.OrderBy(pair => pair.Key).Select(pair => pair.Value)) != before)
+        {
+            ChangeWritesNothing = e.WritesNothing;
+            try
+            {
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
+            finally
+            {
+                ChangeWritesNothing = false;
+            }
+        }
+    }
+
+    private void ReadFromTasks()
+    {
+        _all = TaskFacadeLists.Parked(_tasks!.Lists, _time.GetUtcNow(), _tasks.LabelShown, _tasks.TagShown).Select(FromShared).ToList();
+        _shown = _all.ToDictionary(comeback => comeback.Id, comeback => ToShared(comeback).TieBreak);
+    }
+
+    // The come-backs this list changed since it last read the task list (tombstones for the ones it deleted), sent there as edits.
+    private Task SendToTasks()
+    {
+        List<SyncParked> changed = _all.Select(ToShared).Where(item => !_shown.TryGetValue(item.Id, out string? shown) || shown != item.TieBreak).ToList();
+        Task saved = _tasks!.ApplyLocal(this, OldTaskFields.Empty with { Parked = changed });
+        ReadFromTasks();
+        Changed?.Invoke(this, EventArgs.Empty);
+        return saved;
+    }
+
+    /// <summary>
+    /// Adds one, in a category (its name and colour) or none; a blank line adds nothing. With <paramref name="id"/> (a task moved here
+    /// from another list of the task list, ADR 76) it keeps that id, so the move is a bin change of the same task.
+    /// </summary>
+    public Task AddAsync(string text, string? category = null, string? categoryColor = null, IReadOnlyList<string>? labels = null, Guid? id = null)
+    {
+        // ADR 72: "##word" in the typed text is a label.
+        (string typedText, IReadOnlyList<string>? typedLabels) = TaskLabels.Parse(text.Trim());
+        string trimmed = typedText.Trim();
+        labels = TaskLabels.With(labels, typedLabels ?? []);
         if (trimmed.Length == 0)
         {
+            return Task.CompletedTask;
+        }
+
+        if (_tasks is { IsActive: false })
+        {
+            // The task list can't be opened (nothing is saved): say so rather than drop the text unseen.
+            AddRefused?.Invoke(this, EventArgs.Empty);
             return Task.CompletedTask;
         }
 
         DateTimeOffset now = _time.GetUtcNow();
         double last = _all.Count == 0 ? 0 : _all.Max(comeback => comeback.Position);
         string? name = CleanCategory(category);
+        if (id is Guid kept)
+        {
+            _all.RemoveAll(other => other.Id == kept);
+        }
+
         _all.Add(new Comeback(
-            Guid.NewGuid(), trimmed, now, EditedAt: now, Position: SharedListMerge.PositionBetween(last, null),
-            Category: name, CategoryColor: name is null ? null : categoryColor));
+            id is Guid given && given != Guid.Empty ? given : Guid.NewGuid(), trimmed, now, EditedAt: now, Position: SharedListMerge.PositionBetween(last, null),
+            Category: name, CategoryColor: name is null ? null : categoryColor, Labels: labels));
+        return SaveAsync();
+    }
+
+    /// <summary>The list for a task-list backup (ADR 71): as <see cref="ForSync"/>, but the local come-backs kept here keep their text (ADR 72).</summary>
+    public IReadOnlyList<SyncParked> ForBackup()
+    {
+        DateTimeOffset from = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
+        return _all
+            .Where(comeback => comeback.DeletedAt is DateTimeOffset deletedAt ? deletedAt > from || comeback.LocalTo is not null : comeback.DoneAt is not DateTimeOffset doneAt || doneAt > from)
+            .Select(ToShared)
+            .OrderBy(item => item.Position)
+            .ToList();
+    }
+
+    /// <summary>The come-back <paramref name="id"/> while it is shown here; null otherwise.</summary>
+    public Comeback? Find(Guid id)
+    {
+        return _all.FirstOrDefault(comeback => comeback.Id == id && comeback.DeletedAt is null);
+    }
+
+    /// <summary>Sets the labels of come-back <paramref name="id"/> (ADR 72; null or none clears them).</summary>
+    public Task SetLabelsAsync(Guid id, IReadOnlyList<string>? labels)
+    {
+        int index = IndexOfLive(id);
+        if (index < 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        _all[index] = _all[index] with { Labels = TaskLabels.Clean(labels), EditedAt = EditStamp(_time.GetUtcNow(), _all[index]) };
+        return SaveAsync();
+    }
+
+    /// <summary>Renames (blank <paramref name="to"/>: deletes) label <paramref name="from"/> on every come-back that has it.</summary>
+    public Task RenameLabelAsync(string from, string to)
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        bool changed = false;
+        for (int index = 0; index < _all.Count; index++)
+        {
+            Comeback held = _all[index];
+            if (held.DeletedAt is null && TaskLabels.Has(held.Labels, from))
+            {
+                _all[index] = held with { Labels = TaskLabels.Renamed(held.Labels, from, to), EditedAt = EditStamp(now, held) };
+                changed = true;
+            }
+        }
+
+        return changed ? SaveAsync() : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Makes come-back <paramref name="id"/> local to <paramref name="keeper"/> (ADR 72), or synced again with null; kept on
+    /// another device, only its stub stays here (the caller hands the item over first).
+    /// </summary>
+    /// <returns>The come-back as it now is, for the handover; null when it isn't shown here.</returns>
+    public async Task<SyncParked?> SetLocalAsync(Guid id, Guid? keeper, Guid? self)
+    {
+        int index = IndexOfLive(id);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        Comeback changed = _all[index] with { LocalTo = keeper, EditedAt = EditStamp(_time.GetUtcNow(), _all[index]) };
+        SyncParked shared = ToShared(changed);
+        _all[index] = keeper is Guid other && other != self ? FromShared((SyncParked)shared.AsLocalStub()) : changed;
+        await SaveAsync();
+        return shared;
+    }
+
+    /// <summary>Takes in a come-back handed over to this device to keep (ADR 72): it replaces any stub or older copy.</summary>
+    public Task AdoptAsync(SyncParked item)
+    {
+        Comeback? held = _all.FirstOrDefault(comeback => comeback.Id == item.Id);
+        if (held is not null && held.DeletedAt is null && held.EditedAt > item.EditedAt)
+        {
+            return Task.CompletedTask;
+        }
+
+        _all = _all.Where(comeback => comeback.Id != item.Id).Append(FromShared(item with { DeletedAt = null })).ToList();
         return SaveAsync();
     }
 
@@ -215,7 +388,7 @@ public sealed class ComebackStore
         }
 
         DateTimeOffset stamp = EditStamp(_time.GetUtcNow(), _all[index]);
-        _all[index] = _all[index] with { Text = string.Empty, DoneAt = null, Category = null, CategoryColor = null, EditedAt = stamp, DeletedAt = stamp };
+        _all[index] = _all[index] with { Text = string.Empty, DoneAt = null, Category = null, CategoryColor = null, Labels = null, LocalTo = null, EditedAt = stamp, DeletedAt = stamp };
         return SaveAsync();
     }
 
@@ -235,9 +408,10 @@ public sealed class ComebackStore
         DateTimeOffset from = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
         return _all
             .Where(comeback => comeback.DeletedAt is DateTimeOffset deletedAt
-                ? deletedAt > from
+                ? deletedAt > from || comeback.LocalTo is not null
                 : comeback.DoneAt is not DateTimeOffset doneAt || doneAt > from)
-            .Select(ToShared)
+            .Select(comeback => ToShared(comeback))
+            .Select(item => item.LocalTo is not null && item.DeletedAt is null ? (SyncParked)item.AsLocalStub() : item)
             .OrderBy(item => item.Position)
             .ToList();
     }
@@ -250,8 +424,8 @@ public sealed class ComebackStore
     public async Task<bool> MergeAsync(IReadOnlyList<SyncParked> incoming)
     {
         List<SyncParked> local = _all.Select(ToShared).ToList();
-        List<SyncParked> merged = SharedListMerge.Merge(local, incoming, _time.GetUtcNow());
-        List<SyncParked> before = SharedListMerge.Merge(local, [], _time.GetUtcNow());
+        List<SyncParked> merged = SharedListMerge.Merge(local, incoming, _time.GetUtcNow(), SelfId());
+        List<SyncParked> before = SharedListMerge.Merge(local, [], _time.GetUtcNow(), SelfId());
         if (merged.SequenceEqual(before))
         {
             return false;
@@ -287,7 +461,7 @@ public sealed class ComebackStore
     {
         return new SyncParked(
             comeback.Id, comeback.Text, comeback.CreatedAt, comeback.DoneAt, comeback.EditedAt, comeback.DeletedAt, comeback.Position,
-            comeback.Category, comeback.CategoryColor);
+            comeback.Category, comeback.CategoryColor, TaskLabels.Clean(comeback.Labels), comeback.LocalTo);
     }
 
     private static Comeback FromShared(SyncParked item)
@@ -295,17 +469,22 @@ public sealed class ComebackStore
         // A malformed file's null text becomes empty rather than throwing.
         return new Comeback(
             item.Id, item.Text ?? string.Empty, item.CreatedAt, item.DoneAt, item.EditedAt, item.DeletedAt, item.Position,
-            item.Category, item.CategoryColor);
+            item.Category, item.CategoryColor, TaskLabels.Clean(item.Labels), item.LocalTo);
     }
 
     private Task SaveAsync()
     {
+        if (_tasks is not null)
+        {
+            return SendToTasks();
+        }
+
         DateTimeOffset now = _time.GetUtcNow();
         DateTimeOffset cutoff = now.AddDays(-KeepDoneDays);
         DateTimeOffset tombstonesFrom = now - SharedListMerge.TombstonesKept;
         _all = _all
             .Where(comeback => comeback.DeletedAt is DateTimeOffset deletedAt
-                ? deletedAt > tombstonesFrom
+                ? deletedAt > tombstonesFrom || comeback.LocalTo is not null
                 : comeback.DoneAt is null || comeback.DoneAt > cutoff)
             .ToList();
         Changed?.Invoke(this, EventArgs.Empty);

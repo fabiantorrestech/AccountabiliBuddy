@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.Button
@@ -65,7 +64,7 @@ fun UnlinkedScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.error)
@@ -112,7 +111,7 @@ private fun Choices(lockedReason: String?, onChoose: (UnlinkedMode) -> Unit, onC
     )
     Choice(
         "Start from scratch",
-        "Clear everything AccountabiliBuddy keeps on this phone and set it up again as new.",
+        "Clear everything ${com.accountabilibuddy.companion.guidance.appBrandName()} keeps on this phone and set it up again as new.",
         enabled = lockedReason == null,
     ) { onChoose(UnlinkedMode.StartOver) }
     lockedReason?.let {
@@ -164,7 +163,7 @@ private fun AddAgain(lockedReason: String?, onJoin: (String) -> Boolean, onJoinL
 private fun StartOverPage(lockedReason: String?, onStartFromScratch: (String) -> Unit, onBack: () -> Unit) {
     var typed by rememberSaveable { mutableStateOf("") }
 
-    Text("This clears everything AccountabiliBuddy keeps on this phone: settings, timers, the link to your other devices and what it received from them. Setup then opens as on a first run.")
+    Text("This clears everything ${com.accountabilibuddy.companion.guidance.appBrandName()} keeps on this phone: settings, timers, the link to your other devices and what it received from them. Setup then opens as on a first run.")
     Text(
         "A copy of the app's files is kept first, in the app's own private storage on this phone (the three newest copies stay; " +
             "uninstalling the app removes them). It is never sent anywhere.",

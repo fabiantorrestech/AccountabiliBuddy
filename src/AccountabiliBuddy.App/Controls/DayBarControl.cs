@@ -79,6 +79,9 @@ public sealed class DayBarControl : Control
     // Marks at rest when they're dulled too (QuietMarks): same colours, mostly see-through.
     private const double QuietMarkOpacity = 0.35;
 
+    // How strongly a stretch of work ended early (ADR 65) is drawn.
+    private const double EndedOpacity = 0.25;
+
     private static readonly IBrush AwayBrush = new SolidColorBrush(Color.FromRgb(100, 116, 139));
     private static readonly IPen AwayStripePen = new Pen(new SolidColorBrush(Color.FromRgb(21, 25, 30), 0.7), 2);
 
@@ -285,6 +288,23 @@ public sealed class DayBarControl : Control
         SetHovered(null);
     }
 
+    /// <summary>A calendar event on the Calendar row was right-clicked (ADR 64).</summary>
+    public event EventHandler<AccountabiliBuddy.Core.Domain.CalendarEvent>? EventRequested;
+
+    // Right-click (or the menu key at the pointer), the same event the Plan rows answer: the menu opens as the button is let go, so nothing closes it again.
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        ContextRequested += (_, e) =>
+        {
+            if (e.TryGetPosition(this, out Point at) && EventAt(at) is { } calendarEvent)
+            {
+                EventRequested?.Invoke(this, calendarEvent);
+                e.Handled = true;
+            }
+        };
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -324,6 +344,7 @@ public sealed class DayBarControl : Control
             Rect box = SpanRect(size, span, top);
             IBrush brush = span.IsAway ? BrushFor(span.Color) ?? AwayBrush
                 : span.IsOverlap ? SeeThrough(span.Color)
+                : span.IsEnded ? Faded(span.Color)
                 : Quiet ? QuietBrush
                 : span.Hatched ? AddedBrush
                 : BrushFor(span.Color) ?? DefaultBrush(row.Kind);
@@ -341,6 +362,11 @@ public sealed class DayBarControl : Control
                 // Pre-Work over Sleep: stripes in its own colour over the see-through fill.
                 DrawStripes(context, box, new Pen(BrushFor(span.Color) ?? DefaultBrush(row.Kind), 1.5));
                 continue;
+            }
+
+            if (span.IsEnded)
+            {
+                continue; // Work ended early (ADR 65): its own colour, faded, with no name.
             }
 
             if (Quiet)
@@ -445,6 +471,17 @@ public sealed class DayBarControl : Control
     }
 
     /// <summary>A session (Focus row, with a profile) or a plan part under the pointer: the things a click opens.</summary>
+    // The event under the pointer on the Calendar row; of a timed event and an all-day sliver, the timed one (it is drawn on top).
+    private AccountabiliBuddy.Core.Domain.CalendarEvent? EventAt(Point position)
+    {
+        if (RowAt(position) is not { Kind: TimelineRow.Calendar } row || FractionAt(position) is not double at)
+        {
+            return null;
+        }
+
+        return row.Spans.LastOrDefault(candidate => candidate.Event is not null && at >= candidate.Start && at <= candidate.End)?.Event;
+    }
+
     private (DayBarRow Row, DayBarSpan Span)? ClickableAt(Point position)
     {
         if (RowAt(position) is not DayBarRow row || FractionAt(position) is not double at)
@@ -579,6 +616,10 @@ public sealed class DayBarControl : Control
     }
 
     // A part's colour, mostly see-through (Pre-Work over Sleep).
+    // Work ended early (ADR 65): the part's own colour, much lighter.
+    private static IBrush Faded(string? hex) =>
+        hex is not null && Color.TryParse(hex, out Color color) ? new SolidColorBrush(color, EndedOpacity) : QuietBrush;
+
     private static IBrush SeeThrough(string? hex) =>
         hex is not null && Color.TryParse(hex, out Color color) ? new SolidColorBrush(color, 0.35) : QuietBrush;
 

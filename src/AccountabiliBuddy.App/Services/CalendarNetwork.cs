@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -12,22 +13,25 @@ namespace AccountabiliBuddy.App.Services;
 
 /// <summary>
 /// The only place the app talks to the internet (ADR 9, ADR 26): read-only downloads of iCal addresses the user added,
-/// Google sign-in plus read-only Calendar API calls for accounts the user connected, and Google Drive calls for the
+/// Google sign-in plus read-only Calendar API calls for accounts the user connected (ADR 78 adds one write path: the user's
+/// opted-in tasks' title and times as events in the app's own "AB Reminders" calendar, see <see cref="GoogleCalendarWriter"/>),
+/// and Google Drive calls for the
 /// user's own sealed sync files (scope drive.file: only files the app made), and read-only GETs of the user's Beeminder
-/// goals with the personal auth token they pasted (ADR 43), and the user's own sealed relay (ADR 46): HTTPS only, to
+/// goals and datapoints with the personal auth token they pasted (ADR 43, 84), and the user's own sealed relay (ADR 46): HTTPS only, to
 /// the one address the user typed, with either that address's certificate pinned by its SHA-256 fingerprint (a
 /// mismatch fails the call; there is never a fallback to an unpinned connection) or a normal certificate check when no
 /// pin is set. Relay calls carry the bearer token in the Authorization header only and never follow a redirect.
 /// Requests carry nothing beyond what the protocol needs: no activity data in the clear (sync files are sealed), no
 /// identifying headers, no cookies.
 /// </summary>
-public sealed class CalendarNetwork : IDisposable
+public class CalendarNetwork : IDisposable
 {
     // A calendar file larger than this is not a calendar anyone plans with; refuse rather than fill memory.
     private const long MaxResponseBytes = 20 * 1024 * 1024;
 
-    // ADR 43: the one Beeminder address the app ever calls.
+    // ADR 43: the Beeminder goals address; ADR 84 adds one more, a goal's datapoints (see GetBeeminderDatapointsAsync).
     private const string BeeminderGoalsAddress = "https://www.beeminder.com/api/v1/users/me/goals.json";
+    private const string BeeminderGoalsPrefix = "https://www.beeminder.com/api/v1/users/me/goals/";
 
     // A sealed sync file is at most 4 MiB on the relay; its listing and answers are far smaller than this.
     private const long MaxRelayResponseBytes = 5 * 1024 * 1024;
@@ -64,6 +68,46 @@ public sealed class CalendarNetwork : IDisposable
             Timeout = TimeSpan.FromSeconds(30),
             MaxResponseContentBufferSize = MaxResponseBytes,
         };
+    }
+
+    /// <summary>The public time servers asked for network time (ADR 70), in order.</summary>
+    public static IReadOnlyList<string> TimeServers { get; } = ["time.google.com", "time.cloudflare.com"];
+
+    private static readonly TimeSpan TimeServerTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Asks the time servers for network time over SNTP (UDP 123, ADR 70): the standard 48-byte request and nothing else. Returns how
+    /// far network time is ahead of <paramref name="clock"/>, from the first server that answers in time with a trustworthy packet;
+    /// null when none does (offline, UDP blocked).
+    /// </summary>
+    public async Task<TimeSpan?> QueryNetworkTimeOffsetAsync(Func<DateTimeOffset> clock, CancellationToken cancellationToken)
+    {
+        foreach (string server in TimeServers)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeServerTimeout);
+                IPAddress[] addresses = await Dns.GetHostAddressesAsync(server, timeout.Token);
+                IPAddress address = addresses.FirstOrDefault(candidate => candidate.AddressFamily == AddressFamily.InterNetwork) ?? addresses[0];
+                using var udp = new UdpClient(address.AddressFamily);
+                udp.Connect(address, 123);
+                DateTimeOffset sentAt = clock();
+                await udp.SendAsync(Core.Engine.SntpPacket.Request(), timeout.Token);
+                UdpReceiveResult answer = await udp.ReceiveAsync(timeout.Token);
+                DateTimeOffset receivedAt = clock();
+                if (Core.Engine.SntpPacket.Offset(answer.Buffer, sentAt, receivedAt) is TimeSpan offset)
+                {
+                    return offset;
+                }
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException or IndexOutOfRangeException && !cancellationToken.IsCancellationRequested)
+            {
+                // Try the next server.
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Downloads an .ics file, asking the server to skip it when unchanged.</summary>
@@ -146,7 +190,9 @@ public sealed class CalendarNetwork : IDisposable
         using HttpResponseMessage response = await _http.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound)
         {
-            throw new HttpRequestException($"{(int)response.StatusCode} {response.ReasonPhrase}", null, response.StatusCode);
+            string body = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw GoogleErrorReason.With(
+                new HttpRequestException($"{(int)response.StatusCode} {response.ReasonPhrase}", null, response.StatusCode), body);
         }
     }
 
@@ -164,10 +210,35 @@ public sealed class CalendarNetwork : IDisposable
         return await ReadJsonAsync(response, cancellationToken);
     }
 
+    /// <summary>
+    /// Reads the newest datapoints of one of the user's Beeminder goals (ADR 84): one GET, nothing written. The slug must be letters,
+    /// digits, "_" or "-" (anything else is refused before a request is made) and is escaped; the token travels as in
+    /// <see cref="GetBeeminderGoalsAsync"/>. Errors carry only the status code; the address and the answer are never logged.
+    /// </summary>
+    /// <param name="count">How many of the newest datapoints to ask for (Beeminder's "count", with "sort=daystamp"); with a page, how many per page.</param>
+    /// <param name="page">Null: the newest <paramref name="count"/>. 2 and up: that page of <paramref name="count"/> ("page" and "per"; Beeminder ignores "count" with a page).</param>
+    /// <exception cref="ArgumentException">The slug is not a Beeminder slug (no request was made).</exception>
+    /// <exception cref="HttpRequestException">Network error or an unsuccessful status code (status in the exception).</exception>
+    public async Task<JsonDocument> GetBeeminderDatapointsAsync(string authToken, string slug, int count, CancellationToken cancellationToken, int? page = null)
+    {
+        if (!Beeminder.BeeminderEntries.IsValidSlug(slug))
+        {
+            throw new ArgumentException("Not a Beeminder goal slug.", nameof(slug));
+        }
+
+        var uri = new Uri(
+            BeeminderGoalsPrefix + Uri.EscapeDataString(slug) + "/datapoints.json?sort=daystamp&"
+            + (page is int pageNumber ? "page=" + Math.Clamp(pageNumber, 1, 100) + "&per=" : "count=") + Math.Clamp(count, 1, 1000)
+            + "&auth_token=" + Uri.EscapeDataString(authToken));
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        using HttpResponseMessage response = await _http.SendAsync(request, cancellationToken);
+        return await ReadJsonAsync(response, cancellationToken);
+    }
+
     /// <summary>Stores this device's sealed file on the relay (PUT). The first PUT for a new group makes the group.</summary>
     /// <returns>The etag the relay gives the stored bytes (unquoted base64url SHA-256).</returns>
     /// <exception cref="HttpRequestException">Network or TLS error (a pin mismatch has an AuthenticationException inside), or a status code that isn't a success (in the exception).</exception>
-    public async Task<string> PutRelayFileAsync(RelayAccess access, string name, byte[] sealedBytes, CancellationToken cancellationToken)
+    public virtual async Task<string> PutRelayFileAsync(RelayAccess access, string name, byte[] sealedBytes, CancellationToken cancellationToken)
     {
         // The admission key is sent only when the relay asks for it (428: the group doesn't exist there yet), so it isn't in
         // a proxy's request log on every heartbeat.
@@ -195,7 +266,7 @@ public sealed class CalendarNetwork : IDisposable
 
     /// <summary>The group's files on the relay. A group nobody has written to yet (404) has none.</summary>
     /// <exception cref="HttpRequestException">As for <see cref="PutRelayFileAsync"/>.</exception>
-    public async Task<IReadOnlyList<RelayFileInfo>> ListRelayFilesAsync(RelayAccess access, CancellationToken cancellationToken)
+    public virtual async Task<IReadOnlyList<RelayFileInfo>> ListRelayFilesAsync(RelayAccess access, CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await SendRelayAsync(
             access, HttpMethod.Get, $"v1/groups/{access.GroupId}/files", null, HttpCompletionOption.ResponseContentRead, false, cancellationToken);
@@ -226,7 +297,7 @@ public sealed class CalendarNetwork : IDisposable
 
     /// <summary>One sealed file from the relay; null when it isn't there (404).</summary>
     /// <exception cref="HttpRequestException">As for <see cref="PutRelayFileAsync"/>.</exception>
-    public async Task<RelayDownload?> GetRelayFileAsync(RelayAccess access, string name, CancellationToken cancellationToken)
+    public virtual async Task<RelayDownload?> GetRelayFileAsync(RelayAccess access, string name, CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await SendRelayAsync(
             access, HttpMethod.Get, RelayFilePath(access, name), null, HttpCompletionOption.ResponseContentRead, false, cancellationToken);
@@ -254,7 +325,7 @@ public sealed class CalendarNetwork : IDisposable
 
     /// <summary>Removes this device's file from the relay (when it leaves the group). A file that is already gone is fine.</summary>
     /// <exception cref="HttpRequestException">As for <see cref="PutRelayFileAsync"/>.</exception>
-    public async Task DeleteRelayFileAsync(RelayAccess access, string name, CancellationToken cancellationToken)
+    public virtual async Task DeleteRelayFileAsync(RelayAccess access, string name, CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await SendRelayAsync(
             access, HttpMethod.Delete, RelayFilePath(access, name), null, HttpCompletionOption.ResponseContentRead, false, cancellationToken);
@@ -543,7 +614,9 @@ public sealed class CalendarNetwork : IDisposable
         string body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"{(int)response.StatusCode} {response.ReasonPhrase}", null, response.StatusCode);
+            // Google's reason (e.g. rateLimitExceeded) rides along for ADR 78's calendar writes; the body is never logged.
+            throw GoogleErrorReason.With(
+                new HttpRequestException($"{(int)response.StatusCode} {response.ReasonPhrase}", null, response.StatusCode), body);
         }
 
         return JsonDocument.Parse(body.Length == 0 ? "{}" : body);

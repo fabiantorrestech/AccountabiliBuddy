@@ -25,6 +25,7 @@ public sealed class WorkHoursGuard : IDisposable
     private readonly Action<string, string> _notify;
     private DateTimeOffset _lastNotice = DateTimeOffset.MinValue;
     private bool _wasGuarding;
+    private bool _wasSweeping;
     private DateOnly? _goalToldOn;
 
     /// <param name="currentWindows">The window in front on each monitor (swept when work hours start).</param>
@@ -56,6 +57,12 @@ public sealed class WorkHoursGuard : IDisposable
     public Func<bool>? OpenGate { get; set; }
 
     /// <summary>
+    /// ProductaBuddy is in effect (ADR 68): no window waits and no notice. <see cref="IsGuarding"/> keeps its meaning, since the Cold
+    /// Turkey blocks held during work hours stay. Set by the app.
+    /// </summary>
+    public Func<bool> IsCompanion { get; set; } = () => false;
+
+    /// <summary>
     /// Today's deep work against the goal, across the user's devices (earned time, design K): once met, this computer is
     /// open for the rest of the day (it only relaxes the guard). Null: no goal unlock.
     /// </summary>
@@ -69,6 +76,9 @@ public sealed class WorkHoursGuard : IDisposable
 
     /// <summary>The night before a date from the sleep settings, for a Budget day whose plan has no Sleep part. Set by the app.</summary>
     public Func<DateOnly, SleepTimes?>? NightFallback { get; set; }
+
+    /// <summary>Work ended early (ADR 65), cut out of the work windows: that time counts as not work. Set by the app; null = none.</summary>
+    public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
 
     /// <summary>The night fallback once a given plan is saved (saving re-derives the sleep settings' nights from the plan); for the hold's "after" side. Set by the app.</summary>
     public Func<DayPlan, Func<DateOnly, SleepTimes?>>? NightFallbackFor { get; set; }
@@ -100,7 +110,7 @@ public sealed class WorkHoursGuard : IDisposable
 
         DateTime now = LocalNow();
         DateTime endOfDay = now.Date.AddDays(1);
-        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, FocusedOn, NightFallback)
+        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2)), now, FocusedOn, NightFallback, WorkEnded?.Invoke())
             .Any(focus => focus.Window.End > now && focus.Window.Start < endOfDay);
     }
 
@@ -115,6 +125,9 @@ public sealed class WorkHoursGuard : IDisposable
 
     /// <summary>How long stopping for today waits (the end-early wait).</summary>
     public TimeSpan StopWait => _configuration.Current.Bypass.WaitDuration;
+
+    /// <summary>The shortest reason stopping for today takes (the end-early reason).</summary>
+    public int StopMinReasonLength => _configuration.Current.Bypass.MinReasonLength;
 
     /// <summary>True while the listed apps wait.</summary>
     public bool IsGuarding => GuardingUntil() is not null;
@@ -196,7 +209,7 @@ public sealed class WorkHoursGuard : IDisposable
     /// <summary>A window came to the front: a listed app waits while guarding.</summary>
     public void OnActivity(ActivitySnapshot snapshot)
     {
-        if (!IsGuarding || snapshot.IsEmptyDesktop || !Settings.Apps.Contains(snapshot.ProcessName.ToLowerInvariant()))
+        if (!IsGuarding || IsCompanion() || snapshot.IsEmptyDesktop || !Settings.Apps.Contains(snapshot.ProcessName.ToLowerInvariant()))
         {
             return;
         }
@@ -220,13 +233,10 @@ public sealed class WorkHoursGuard : IDisposable
     {
         TellGoalMet();
         bool guarding = IsGuarding;
-        if (guarding == _wasGuarding)
-        {
-            return;
-        }
-
-        _wasGuarding = guarding;
-        if (guarding)
+        // The windows in front wait as soon as listed apps do: when guarding starts, and when AccountabiliBuddy comes back
+        // during work hours (ADR 68: ProductaBuddy lets them be).
+        bool sweeping = guarding && !IsCompanion();
+        if (sweeping && !_wasSweeping)
         {
             foreach (ActivitySnapshot snapshot in _currentWindows())
             {
@@ -234,6 +244,20 @@ public sealed class WorkHoursGuard : IDisposable
             }
         }
 
+        _wasSweeping = sweeping;
+        if (guarding == _wasGuarding)
+        {
+            return;
+        }
+
+        _wasGuarding = guarding;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The guidance mode changed (ADR 68): the status line follows, and a return to AccountabiliBuddy sweeps at once.</summary>
+    public void OnModeChanged()
+    {
+        CheckNow();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -266,6 +290,29 @@ public sealed class WorkHoursGuard : IDisposable
             : $"Day plan: frees {length} of today's work hours: {reasons} (work hours on this computer)";
     }
 
+    /// <summary>
+    /// For <see cref="ConfigurationService.DayPlanHold"/>, on any computer: a day plan change that makes some of what is left of today less
+    /// strict waits (ADR 63), such as Comms laid over Work or Rest over Pre-Work, with or without the work-hours guard. The line describing it, or null.
+    /// </summary>
+    public string? DescribeWeakening(DayPlan before, DayPlan after)
+    {
+        DayPlan beforeInForce = WithCalendarEvents?.Invoke(before) ?? before;
+        DayPlan afterInForce = WithCalendarEvents?.Invoke(after) ?? after;
+        TimeSpan onStored = DayPlanCut.WeakenedToday(before, after, LocalNow(), FocusedOn, NightFallback);
+        TimeSpan inForce = DayPlanCut.WeakenedToday(beforeInForce, afterInForce, LocalNow(), FocusedOn, NightFallback);
+        TimeSpan weakened = inForce > onStored ? inForce : onStored;
+        if (weakened <= TimeSpan.Zero)
+        {
+            return null;
+        }
+
+        string length = $"{(int)weakened.TotalHours}h {weakened.Minutes:00}m";
+        string reasons = string.Join("; ", DayPlanChanges.DescribeToday(before, after, Today()));
+        return reasons.Length == 0
+            ? $"Day plan: makes {length} of today less strict"
+            : $"Day plan: makes {length} of today less strict: {reasons}";
+    }
+
     public void Dispose()
     {
         _sessions.Ticked -= OnTicked;
@@ -283,7 +330,7 @@ public sealed class WorkHoursGuard : IDisposable
         DateTime now = LocalNow();
         var around = new LocalWindow(now.Date.AddDays(-1), now.Date.AddDays(2));
         // Work parts that touch (Work, then Comms, then Work) are one stretch of work hours.
-        LocalWindow? stretch = DayTimeline.Union(DayWorkWindows.WorkWindows(PlanInForce, around, now, FocusedOn, NightFallback).Select(focus => focus.Window))
+        LocalWindow? stretch = DayTimeline.Union(DayWorkWindows.WorkWindows(PlanInForce, around, now, FocusedOn, NightFallback, WorkEnded?.Invoke()).Select(focus => focus.Window))
             .Where(window => window.Start <= now && now < window.End)
             .Select(window => (LocalWindow?)window)
             .FirstOrDefault();

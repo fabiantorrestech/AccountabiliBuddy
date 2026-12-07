@@ -34,6 +34,10 @@ object PhoneBackup {
     val PREFS = listOf(
         "ui", "emergency", "essentials", "bedtimeEssentials", "headphones", "noise", "pause", "startup", "nudges", "takeover", "smartBedtime", "lunchSettings", "stepsSettings",
         "timers", "curbox", "blockGuard", "lunchLockLift", "phoneDown",
+        // Round 2 R6: how the Goals screen shows goals (view, folded areas, week start, heatmap labels, extra tiles); no goal text.
+        com.accountabilibuddy.companion.goals.GoalDisplayPrefs.FILE,
+        // ADR 69: the other mode's copies of the per-mode settings, and which mode the live values belong to.
+        com.accountabilibuddy.companion.guidance.PhoneModeSettings.PREFS,
     )
 
     /** The preference files whose changes start an auto-backup. Not the ones the app writes on its own while running. */
@@ -43,9 +47,11 @@ object PhoneBackup {
     private val SKIPPED_KEYS = mapOf(
         // The After sunset place is private (ADR 49): sealed to this phone's Keystore, never in a backup file.
         "ui" to setOf("place"),
-        "takeover" to setOf("lastShown", "snoozedUntil", "startingUntil", "snoozeDay", "snoozes", "dayOffAskedAt", "dayOff", "unanswered"),
+        "takeover" to setOf("lastShown", "snoozedUntil", "startingUntil", "snoozeDay", "snoozes", "dayOffAskedAt", "dayOff", "unanswered", "finishedAskedAt"),
         "nudges" to setOf("lastNudge"),
         "emergency" to setOf("uses"),
+        // A switch caught half-way is this phone's running state; the next start finishes it.
+        com.accountabilibuddy.companion.guidance.PhoneModeSettings.PREFS to setOf(com.accountabilibuddy.companion.guidance.PhoneModeSettings.KEY_SWITCHING),
     )
 
     // Files where only these keys are settings; the rest is the app's running state or sealed.
@@ -62,10 +68,12 @@ object PhoneBackup {
     /** Settings files under files/companion backed up (the phone's own; the PC's data and secrets aren't). */
     val FILES = listOf("phone.json", "sleep.json", "sync-settings.json", "watch.json")
     private const val SYNC_SETTINGS = "sync-settings.json"
+    private val SYNCED_FILES = setOf("sleep.json")
     private const val HISTORY = "history"
     private const val NOT_A_BACKUP = "That isn't an AccountabiliBuddy phone settings file."
 
-    fun export(context: Context, appVersion: String): String {
+    /** @param forDeviceKind ADR 71's "This phone's settings": sleep is left out (it is in the synced settings backup). */
+    fun export(context: Context, appVersion: String, forDeviceKind: Boolean = false): String {
         val json = buildJsonObject {
             put("format", FORMAT)
             put("app", "AccountabiliBuddy phone settings")
@@ -80,7 +88,7 @@ object PhoneBackup {
                 }
             })
             put("files", buildJsonObject {
-                FILES.forEach { name ->
+                FILES.filterNot { forDeviceKind && it in SYNCED_FILES }.forEach { name ->
                     val file = File(context.filesDir, "companion/$name")
                     if (file.exists()) {
                         runCatching { Json.parseToJsonElement(file.readText()) }.getOrNull()?.let { put(name, it) }
@@ -147,7 +155,13 @@ object PhoneBackup {
                 val turnsPenaltyOff = name == "phoneDown" && (value as? JsonObject)?.get("bool")?.jsonPrimitive?.booleanOrNull == false
                 // Whether first setup was finished belongs to this phone, not to the file.
                 val isSetupState = name == "ui" && key == "setupShown"
-                if (backedUp(name, key) && !turnsPenaltyOff && !isSetupState) decode(editor, key, value)
+                // The lunch discard setting only ever comes back off, and a waiting change in the file is dropped (ADR 88): no way round the wait.
+                val flag = (value as? JsonObject)?.get("bool")?.jsonPrimitive?.booleanOrNull
+                val lunchKeyLeftOut = name == "lunchSettings" && !com.accountabilibuddy.shared.sync.LunchDiscardSetting.restoreTakesKey(key, flag)
+                if (backedUp(name, key) && !turnsPenaltyOff && !isSetupState && !lunchKeyLeftOut) {
+                    decode(editor, key, value)
+                    if (name == "lunchSettings") com.accountabilibuddy.shared.sync.LunchDiscardSetting.restoreClears(key, flag).forEach { editor.remove(it) }
+                }
             }
             editor.commit()
         }

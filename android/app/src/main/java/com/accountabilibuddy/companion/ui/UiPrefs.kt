@@ -6,6 +6,8 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.accountabilibuddy.companion.today.StepsMovedNote
+import com.accountabilibuddy.companion.today.StepsMovedRules
 import com.accountabilibuddy.companion.today.TodayLayout
 import com.accountabilibuddy.companion.ui.theme.AppearancePlace
 import com.accountabilibuddy.companion.ui.theme.ColourMode
@@ -47,15 +49,44 @@ object UiPrefs {
     private val _barLook = MutableStateFlow(BarLook.Color)
     private val _syncLight = MutableStateFlow(SyncLightSetting.On)
     private val _todayLayout = MutableStateFlow(TodayLayout())
+    private val _todaySessionLayout = MutableStateFlow<TodayLayout?>(null)
+    private val _moreTodayBar = MutableStateFlow(true)
+    private val _stepsMoved = MutableStateFlow(StepsMovedNote.NotChecked)
+    private val _stepScroll = MutableStateFlow(false)
+    private val _noiseDevicesOpen = MutableStateFlow(false)
 
     val barLook: StateFlow<BarLook> = _barLook.asStateFlow()
 
     /** The order of Today's parts and where each sits (Settings › Appearance › Today layout); this phone only, never synced. */
     val todayLayout: StateFlow<TodayLayout> = _todayLayout.asStateFlow()
 
+    /**
+     * Today's own layout while a session runs (round 2, Settings › Today: "In a session"); null until the person sets one, and then
+     * a session uses [todayLayout] as it always did. This phone only, never synced.
+     */
+    val todaySessionLayout: StateFlow<TodayLayout?> = _todaySessionLayout.asStateFlow()
+
+    /**
+     * Whether Today shows the "More today" bar and its chips (TD1; Today's options and Settings › Today). Hidden: no bar, no chips, and
+     * nothing else moves; a part that can't be hidden and sat in the bar is drawn above instead. This phone only, never synced.
+     */
+    val moreTodayBar: StateFlow<Boolean> = _moreTodayBar.asStateFlow()
+
+    /** The one-time "Steps now live in Goals" card ([StepsMovedRules]); this phone only. */
+    val stepsMoved: StateFlow<StepsMovedNote> = _stepsMoved.asStateFlow()
+
     /** Whether Today shows the sync light (Settings › Devices & sync). It only hides the light: syncing itself is never touched. */
     val syncLight: StateFlow<SyncLightSetting> = _syncLight.asStateFlow()
     val motion: StateFlow<MotionSpeed> = _motion.asStateFlow()
+
+    /**
+     * Step scrolling (Settings › Appearance › Animations, for e-ink screens): lists jump in steps of about a third of their height
+     * as the finger moves, instead of following it, and never glide after a flick ([stepScroll]). This phone only, never synced.
+     */
+    val stepScroll: StateFlow<Boolean> = _stepScroll.asStateFlow()
+
+    /** Whether the volume popover shows the other devices' noise rows (ADR 92); hidden until opened, then remembered. This phone only. */
+    val noiseDevicesOpen: StateFlow<Boolean> = _noiseDevicesOpen.asStateFlow()
     val themeName: StateFlow<ThemeName> = _themeName.asStateFlow()
     val mode: StateFlow<LightDarkMode> = _mode.asStateFlow()
     val colour: StateFlow<ColourMode> = _colour.asStateFlow()
@@ -72,6 +103,21 @@ object UiPrefs {
         _motion.value = runCatching { MotionSpeed.valueOf(prefs.getString("motion", null) ?: "") }.getOrDefault(MotionSpeed.Normal)
         _barLook.value = runCatching { BarLook.valueOf(prefs.getString("barLook", null) ?: "") }.getOrDefault(BarLook.Color)
         _todayLayout.value = TodayLayout.parse(prefs.getString("todayOrder", null), prefs.getString("todayPlacements", null))
+        _todaySessionLayout.value = if (prefs.getBoolean("todaySessionOwn", false)) {
+            TodayLayout.parse(prefs.getString("todaySessionOrder", null), prefs.getString("todaySessionPlacements", null), session = true)
+        } else {
+            null
+        }
+        _moreTodayBar.value = prefs.getBoolean("moreTodayBar", true)
+        _stepScroll.value = prefs.getBoolean("stepScroll", false)
+        _noiseDevicesOpen.value = prefs.getBoolean("noiseDevicesOpen", false)
+        // Decided once, from the layout this phone saved before Daily steps left Today.
+        val moved = StepsMovedNote.fromCode(prefs.getInt("stepsMoved", StepsMovedNote.NotChecked.code))
+        _stepsMoved.value = if (moved == StepsMovedNote.NotChecked) {
+            StepsMovedRules.initial(prefs.getString("todayPlacements", null)).also { prefs.edit().putInt("stepsMoved", it.code).apply() }
+        } else {
+            moved
+        }
         _syncLight.value = runCatching { SyncLightSetting.valueOf(prefs.getString("syncLight", null) ?: "") }.getOrDefault(SyncLightSetting.On)
         _themeName.value = runCatching { ThemeName.valueOf(prefs.getString("themeName", null) ?: "") }.getOrDefault(ThemeName.Instrument)
         _colour.value = ColourMode.fromCode(prefs.getInt("colour", ColourMode.Quiet.code))
@@ -97,11 +143,38 @@ object UiPrefs {
         prefs(context).edit().putString("syncLight", setting.name).apply()
     }
 
-    fun setTodayLayout(context: Context, layout: TodayLayout) {
+    fun setMoreTodayBar(context: Context, shown: Boolean) {
+        _moreTodayBar.value = shown
+        prefs(context).edit().putBoolean("moreTodayBar", shown).apply()
+    }
+
+    /** The "Steps now live in Goals" card is finished (a steps goal was added, or it was dismissed). */
+    fun finishStepsMoved(context: Context) {
+        _stepsMoved.value = StepsMovedNote.Done
+        prefs(context).edit().putInt("stepsMoved", StepsMovedNote.Done.code).apply()
+    }
+
+    fun setTodayLayout(context: Context, chosen: TodayLayout) {
+        val layout = chosen.forState(inSession = false)
         _todayLayout.value = layout
         val edit = prefs(context).edit()
         layout.orderText()?.let { edit.putString("todayOrder", it) } ?: edit.remove("todayOrder")
         layout.placementsText()?.let { edit.putString("todayPlacements", it) } ?: edit.remove("todayPlacements")
+        edit.apply()
+    }
+
+    /** Sets Today's in-session layout; null goes back to using [todayLayout] in a session too. */
+    fun setTodaySessionLayout(context: Context, chosen: TodayLayout?) {
+        val layout = chosen?.forState(inSession = true)
+        _todaySessionLayout.value = layout
+        val edit = prefs(context).edit()
+        if (layout == null) {
+            edit.remove("todaySessionOwn").remove("todaySessionOrder").remove("todaySessionPlacements")
+        } else {
+            edit.putBoolean("todaySessionOwn", true)
+            layout.orderText()?.let { edit.putString("todaySessionOrder", it) } ?: edit.remove("todaySessionOrder")
+            layout.placementsText()?.let { edit.putString("todaySessionPlacements", it) } ?: edit.remove("todaySessionPlacements")
+        }
         edit.apply()
     }
 
@@ -113,6 +186,16 @@ object UiPrefs {
     fun setMotion(context: Context, speed: MotionSpeed) {
         _motion.value = speed
         prefs(context).edit().putString("motion", speed.name).apply()
+    }
+
+    fun setStepScroll(context: Context, on: Boolean) {
+        _stepScroll.value = on
+        prefs(context).edit().putBoolean("stepScroll", on).apply()
+    }
+
+    fun setNoiseDevicesOpen(context: Context, open: Boolean) {
+        _noiseDevicesOpen.value = open
+        prefs(context).edit().putBoolean("noiseDevicesOpen", open).apply()
     }
 
     fun setThemeName(context: Context, theme: ThemeName) {

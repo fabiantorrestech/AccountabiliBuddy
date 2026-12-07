@@ -4,9 +4,12 @@ import com.accountabilibuddy.companion.sync.OpenComebacks
 import com.accountabilibuddy.companion.sync.ReceivedDevice
 import com.accountabilibuddy.companion.sync.TaskCategoryChoices
 import com.accountabilibuddy.companion.sync.TaskCategoryChoices.Choice
+import com.accountabilibuddy.companion.sync.TaskCategoryColors
 import com.accountabilibuddy.companion.sync.deviceIdOf
 import com.accountabilibuddy.shared.sync.SessionTaskItem
 import com.accountabilibuddy.shared.sync.SyncAction
+import com.accountabilibuddy.shared.sync.SyncCategory
+import com.accountabilibuddy.shared.tasks.OldPaneScopes
 import com.accountabilibuddy.shared.sync.SyncLaterItem
 import com.accountabilibuddy.shared.sync.SyncNextTask
 import com.accountabilibuddy.shared.sync.SyncParked
@@ -20,7 +23,8 @@ import java.time.ZoneId
  *
  * @property laterTotal How many Later items there are, whatever the chip and the search.
  * @property nextDue The Later header's "Next due: Expense report, Fri"; null when no item has a due date.
- * @property categories Every category seen on a task, come-back or Later item, for the filter chips and the category menu.
+ * @property categories Every category this phone or another device lists, or seen on a task, come-back or Later item, in its current
+ *   colour, for the filter chips and the category menu.
  * @property sessionTotal How many tasks This session holds before the chip and the search (for its empty text).
  * @property doneAllToday Every row of [doneToday] was ticked today (the group is then "Done today"; older ones make it "Done").
  */
@@ -34,6 +38,10 @@ class TasksModel(
     val categories: List<Choice>,
     val sessionTotal: Int,
     val doneAllToday: Boolean,
+    /** ADR 72: the PCs' tasks their past sessions left open, and the ones kept on this phone. */
+    val unfinished: List<TaskRowModel> = emptyList(),
+    /** ADR 72: the shared Auto-saved list. */
+    val autoSaved: List<TaskRowModel> = emptyList(),
 ) {
     companion object {
         /**
@@ -44,6 +52,7 @@ class TasksModel(
          * @param waiting Ids of Later items and come-backs whose "Add to Today" waits for the PC's answer.
          * @param category The chip picked (a category's name); null shows everything.
          * @param search What the user typed in the search; it matches titles, steps and notes.
+         * @param ownCategories This phone's own list of categories.
          */
         fun build(
             nextTasks: List<SyncNextTask>,
@@ -58,7 +67,32 @@ class TasksModel(
             search: String,
             now: Instant,
             zone: ZoneId = ZoneId.systemDefault(),
+            ownCategories: List<SyncCategory> = emptyList(),
+            /** ADR 71: false while this phone doesn't share its task lists: the other devices' categories stay out. */
+            shareCategories: Boolean = true,
+            /** ADR 72: other PCs' unfinished past tasks and the ones kept here. */
+            unfinished: List<com.accountabilibuddy.companion.sync.PastTaskRow> = emptyList(),
+            /** ADR 72: the shared Auto-saved list (live items). */
+            autoSaved: List<com.accountabilibuddy.shared.sync.SyncAutoSavedItem> = emptyList(),
+            /** ADR 89 (LB1c): what this phone shows of the labels and tags; another device's device-only ones are left out of every row and chip. Null shows everything. */
+            scope: com.accountabilibuddy.shared.tasks.TaskScopeView? = null,
         ): TasksModel {
+            if (scope == null) return assemble(nextTasks, pc, pending, comebacks, parked, later, waiting, received, category, search, now, zone, ownCategories, shareCategories, unfinished, autoSaved) { true }
+            val shownPc = pc?.let { TasksPc(it.name, it.pcId, it.checklist.copy(tasks = OldPaneScopes.checklist(it.checklist.tasks, scope)), it.canEdit, it.keepsDetails) }
+            return assemble(
+                OldPaneScopes.nextTasks(nextTasks, scope), shownPc, pending, comebacks, OldPaneScopes.parked(parked, scope), OldPaneScopes.later(later, scope), waiting, received,
+                category, search, now, zone, OldPaneScopes.categories(ownCategories, scope), shareCategories, unfinished.map { it.copy(task = OldPaneScopes.history(it.task, scope)) },
+                OldPaneScopes.autoSaved(autoSaved, scope),
+            ) { scope.categoryShown(it) }
+        }
+
+        private fun assemble(
+            nextTasks: List<SyncNextTask>, pc: TasksPc?, pending: List<SyncAction>, comebacks: OpenComebacks, parked: List<SyncParked>, later: List<SyncLaterItem>,
+            waiting: Set<String>, received: List<ReceivedDevice>, category: String?, search: String, now: Instant, zone: ZoneId, ownCategories: List<SyncCategory>,
+            shareCategories: Boolean, unfinished: List<com.accountabilibuddy.companion.sync.PastTaskRow>, autoSaved: List<com.accountabilibuddy.shared.sync.SyncAutoSavedItem>,
+            categoryShown: (String) -> Boolean,
+        ): TasksModel {
+            val colors = TaskCategoryColors(ownCategories, if (shareCategories) received else emptyList(), now)
             val today = now.atZone(zone).toLocalDate()
             val filter = TaskFilter(category, search)
             fun stepTitles(steps: List<SessionTaskItem>?) = steps.orEmpty().map { it.title }.toTypedArray()
@@ -79,7 +113,7 @@ class TasksModel(
                     if (!filter.allows(task.category, task.title, *stepTitles(task.subtasks))) return@forEachIndexed
                     val sending = id.isNotEmpty() && pending.any { it.target == pc.pcId && it.item == id && it.kind == SyncAction.TICK_TASK }
                     session += TaskRowModel(
-                        TaskRef(TaskKind.Running, id), task.title, TaskText.line(TaskText.stepsLeft(task.subtasks)), task.category, task.categoryColor,
+                        TaskRef(TaskKind.Running, id), task.title, TaskText.line(TaskText.stepsLeft(task.subtasks)), task.category, colors.of(task.category, task.categoryColor),
                         number = index + 1, done = sending, isNow = id.isNotEmpty() && id == nowId, sending = sending, readOnly = id.isEmpty(),
                     )
                 }
@@ -87,7 +121,7 @@ class TasksModel(
                     if (!filter.allows(task.category, task.title, *stepTitles(task.subtasks))) return@forEach
                     val at = task.doneAt!!
                     done += at to TaskRowModel(
-                        TaskRef(TaskKind.DoneRunning, task.id!!), task.title, finished(at), task.category, task.categoryColor, done = true,
+                        TaskRef(TaskKind.DoneRunning, task.id!!), task.title, finished(at), task.category, colors.of(task.category, task.categoryColor), done = true,
                     )
                 }
             } else {
@@ -97,8 +131,8 @@ class TasksModel(
                     if (!filter.allows(task.category, task.title, task.note, *stepTitles(task.subtasks))) return@forEachIndexed
                     session += TaskRowModel(
                         TaskRef(TaskKind.Next, task.id), task.title,
-                        TaskText.line(TaskText.stepsLeft(task.subtasks), task.estimateMinutes?.let(TaskText::estimate), TaskText.planned(task.plannedFor, today)),
-                        task.category, task.categoryColor, number = index + 1,
+                        TaskText.line(TaskText.stepsLeft(task.subtasks), task.estimateMinutes?.let(TaskText::estimate), TaskText.planned(task.plannedFor, today), com.accountabilibuddy.shared.sync.TaskLabels.text(task.labels).ifEmpty { null }),
+                        task.category, colors.of(task.category, task.categoryColor), number = index + 1,
                     )
                 }
                 // Every ticked task of the list shows, whatever its day: it still counts toward the 3 until a session takes the list.
@@ -106,7 +140,7 @@ class TasksModel(
                     if (!filter.allows(task.category, task.title, task.note, *stepTitles(task.subtasks))) return@forEach
                     val at = task.doneAt!!
                     done += at to TaskRowModel(
-                        TaskRef(TaskKind.DoneNext, task.id), task.title, finished(at), task.category, task.categoryColor, done = true,
+                        TaskRef(TaskKind.DoneNext, task.id), task.title, finished(at), task.category, colors.of(task.category, task.categoryColor), done = true,
                     )
                 }
             }
@@ -118,26 +152,29 @@ class TasksModel(
             }.map { item ->
                 val sending = item.id in waiting
                 TaskRowModel(
-                    TaskRef(TaskKind.Later, item.id), item.title, TaskText.line(if (sending) "sent to the PC, waiting for its answer" else null, laterLine(item, today)),
-                    item.category, item.categoryColor, sending = sending,
+                    TaskRef(TaskKind.Later, item.id), item.title, TaskText.line(if (sending) "sent to the PC, waiting for its answer" else null, laterLine(item, today), com.accountabilibuddy.shared.sync.TaskLabels.text(item.labels).ifEmpty { null }),
+                    item.category, colors.of(item.category, item.categoryColor), sending = sending,
                 )
             }
             later.filter { it.doneAt != null }.forEach { item ->
                 if (!filter.allows(item.category, item.title, item.note, *stepTitles(item.subtasks))) return@forEach
                 val at = item.doneAt!!
-                done += at to TaskRowModel(TaskRef(TaskKind.DoneLater, item.id), item.title, finished(at), item.category, item.categoryColor, done = true)
+                done += at to TaskRowModel(TaskRef(TaskKind.DoneLater, item.id), item.title, finished(at), item.category, colors.of(item.category, item.categoryColor), done = true)
             }
 
             val categories = (
                 TaskCategoryChoices.forNextTasks(nextTasks, received) +
                     later.mapNotNull { item -> item.category?.let { Choice(it, item.categoryColor) } } +
                     parked.mapNotNull { item -> item.category?.let { Choice(it, item.categoryColor) } } +
-                    pc?.checklist?.tasks?.let(TaskCategoryChoices::forChecklist).orEmpty()
-                ).distinctBy { it.name.lowercase() }.sortedBy { it.name.lowercase() }
+                    pc?.checklist?.tasks?.let(TaskCategoryChoices::forChecklist).orEmpty() +
+                    // Last, so a choice that knows the PC's id for it is the one kept.
+                    colors.listed.map { Choice(it.name, it.color) }
+                ).filter { categoryShown(it.name) }.distinctBy { it.name.lowercase() }.sortedBy { it.name.lowercase() }
+                .map { it.copy(color = colors.of(it.name, it.color)) }
 
             return TasksModel(
                 session = session,
-                comeBacks = comebackRows(comebacks, parked, pending, received, waiting, today, zone, filter),
+                comeBacks = comebackRows(comebacks, parked, pending, received, waiting, today, zone, filter, colors),
                 later = laterRows,
                 laterTotal = openLater.size,
                 nextDue = nextDue(openLater, today),
@@ -145,6 +182,21 @@ class TasksModel(
                 categories = categories,
                 sessionTotal = sessionTotal,
                 doneAllToday = done.all { isToday(it.first) },
+                unfinished = unfinished.filter { filter.allows(it.task.category, it.task.title, it.task.note.orEmpty()) }.map { row ->
+                    val kept = if (row.keptHere) "kept on this phone" else null
+                    TaskRowModel(
+                        TaskRef(TaskKind.Unfinished, row.task.id), row.task.title,
+                        TaskText.line("Session of ${TaskText.whenText(row.sessionStart, today, zone)} · from ${row.from}", kept, com.accountabilibuddy.shared.sync.TaskLabels.text(row.task.labels).ifEmpty { null }),
+                        row.task.category, colors.of(row.task.category, row.task.categoryColor),
+                    )
+                },
+                autoSaved = autoSaved.filter { filter.allows(it.category, it.title) }.map { item ->
+                    TaskRowModel(
+                        TaskRef(TaskKind.AutoSaved, item.id), item.title,
+                        TaskText.line("Saved ${TaskText.whenText(item.savedAt, today, zone)}", com.accountabilibuddy.shared.sync.TaskLabels.text(item.labels).ifEmpty { null }),
+                        item.category, colors.of(item.category, item.categoryColor),
+                    )
+                },
             )
         }
 
@@ -163,6 +215,7 @@ class TasksModel(
             today: LocalDate,
             zone: ZoneId,
             filter: TaskFilter,
+            colors: TaskCategoryColors,
         ): List<TaskRowModel> {
             val oldPc = comebacks.legacySource
             if (oldPc != null) {
@@ -183,8 +236,8 @@ class TasksModel(
                 val sending = item.id in waiting
                 TaskRowModel(
                     TaskRef(TaskKind.ComeBack, item.id), item.text,
-                    TaskText.line(if (sending) "sent to the PC, waiting for its answer" else null, "Parked ${TaskText.whenText(item.createdAt, today, zone)}"),
-                    item.category, item.categoryColor, sending = sending,
+                    TaskText.line(if (sending) "sent to the PC, waiting for its answer" else null, "Parked ${TaskText.whenText(item.createdAt, today, zone)}", com.accountabilibuddy.shared.sync.TaskLabels.text(item.labels).ifEmpty { null }),
+                    item.category, colors.of(item.category, item.categoryColor), sending = sending,
                 )
             }
         }

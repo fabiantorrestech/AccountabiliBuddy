@@ -1,7 +1,19 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:controls="using:AccountabiliBuddy.App.Controls">
+        xmlns:controls="using:AccountabiliBuddy.App.Controls"
+        xmlns:mi="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia">
     <!-- Shared styles over the Ab.* tokens (ADR 49). Flat: no gradients, no drop shadows. -->
+
+    <!-- Heatmap month lines (HM1): Normal = Ab.Faint (the look before), Lighter = Ab.Line, Darker = Ab.Muted; Off is the control's own switch. -->
+    <Style Selector="controls|HeatmapControl">
+        <Setter Property="DividerBrush" Value="{DynamicResource Ab.Faint}" />
+    </Style>
+    <Style Selector="controls|HeatmapControl:monthLinesLighter">
+        <Setter Property="DividerBrush" Value="{DynamicResource Ab.Line}" />
+    </Style>
+    <Style Selector="controls|HeatmapControl:monthLinesDarker">
+        <Setter Property="DividerBrush" Value="{DynamicResource Ab.Muted}" />
+    </Style>
 
     <Style Selector="Border.card">
         <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
@@ -183,7 +195,7 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- A check box drawn as a switch (Settings pages): Surface2 track, an ink fill when on, never the accent. -->
+    <!-- A check box drawn as a switch (Settings pages): Surface2 track, the accent when on (round 2 boards). -->
     <Style Selector="CheckBox.sw">
         <Setter Property="Padding" Value="0" />
         <Setter Property="MinHeight" Value="26" />
@@ -202,13 +214,13 @@
         </Setter>
     </Style>
     <Style Selector="CheckBox.sw:checked /template/ Border#SwTrack">
-        <Setter Property="Background" Value="{DynamicResource Ab.Ink}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
     </Style>
     <Style Selector="CheckBox.sw:checked /template/ Ellipse#SwKnob">
         <Setter Property="HorizontalAlignment" Value="Right" />
         <Setter Property="Margin" Value="0,0,3,0" />
-        <Setter Property="Fill" Value="{DynamicResource Ab.Bg}" />
+        <Setter Property="Fill" Value="{DynamicResource Ab.OnAccent}" />
     </Style>
     <Style Selector="CheckBox.sw:pointerover /template/ Border#SwTrack">
         <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
@@ -237,5 +249,545 @@
     </Style>
     <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
         <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRing}" />
+    </Style>
+
+    <!-- The Tasks dialogs (spec 03 §C, TaskDialogWindow): title, sub line, an outlined option row (highlighted: accent border and
+         tint), a quiet text button, a red filled button and a small filled tag. -->
+    <Style Selector="TextBlock.dlgTitle">
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.dlgSub">
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.dlgHead">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <Style Selector="Button.dlgRow">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Padding" Value="14,10" />
+        <Setter Property="MinHeight" Value="56" />
+        <Setter Property="CornerRadius" Value="{DynamicResource Ab.PopoverRadius}" />
+        <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector="Button.dlgRow /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.dlgRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.dlgRow:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.dlgRow.lit /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
+    </Style>
+    <Style Selector="Button.dlgRow.lit.deleteRow /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Drift}" />
+    </Style>
+    <Style Selector="Button.danger">
+        <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Drift}" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Drift}" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Opacity" Value="0.92" />
+    </Style>
+    <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Drift}" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <!-- A destructive button that is not the dialog's main one (board Goals-PC-Edit, "Delete goal…"): the secondary button's surface
+         and line, the text in the drift red. -->
+    <Style Selector="Button.dangerText">
+        <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.dangerText /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+    </Style>
+    <Style Selector="Button.dangerText:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Drift}" />
+    </Style>
+    <Style Selector="Button.dangerText:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Drift}" />
+    </Style>
+    <!-- Buttons that paint their own ground in a view's styles keep no line (the secondary button's 1 px line is for plain buttons). -->
+    <Style Selector="Button.current, Button.endedSwitch, Button.findArrow, Button.foot, Button.icon, Button.on, Button.remAccent, Button.row, Button.searchItem, Button.sendStep">
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Border.dlgTag">
+        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="Padding" Value="7,1" />
+        <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.dlgTag TextBlock">
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+    </Style>
+    <Style Selector="Border.dlgTag.soft">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+    </Style>
+    <Style Selector="Border.dlgTag.soft TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <!-- "Suggested" (board Goals-PC-Review): the accent tint with accent text. -->
+    <Style Selector="Border.dlgTag.accentSoft">
+        <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+    </Style>
+    <Style Selector="Border.dlgTag.accentSoft TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+    </Style>
+
+    <!-- ===== Round 2 shared chrome (brief §3.3-3.6, §3.8, §3.12; plan R1.3-R1.5). Every value is a theme token. ===== -->
+
+    <!-- Page header (§3.3, Controls/PageHeader): "<Page> · Wed 11/11", labelled primary buttons, icon-only secondary controls with
+         tooltips, then the one bordered Options (tune) button, last. No gear. -->
+    <Style Selector="TextBlock.abPageTitle">
+        <Setter Property="FontFamily" Value="{DynamicResource Ab.DisplayFont}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="LetterSpacing" Value="{DynamicResource Ab.DisplayLetterSpacing}" />
+        <Setter Property="FontSize" Value="30" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- The date after the title (Tasks redesign 4a.05-4a.07): "Tuesday · Nov 24", 16 px Ink2, 4 px in and 6 px down so it sits on the
+         title's baseline; it shortens with an ellipsis first when the header runs out of room (Controls/PageHeaderRow). -->
+    <Style Selector="TextBlock.abPageDate">
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink2}" />
+        <Setter Property="FontFeatures" Value="+tnum" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Margin" Value="4,6,0,0" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+    <!-- A new day's date, lit for a few seconds as it comes in (Controls/PageHeader, owner 2026-11-29). -->
+    <Style Selector="TextBlock.abPageDate.newDay">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+    </Style>
+    <!-- An icon-only secondary header control (Views, Expand/collapse all, History): quiet, 34 square, a tooltip and a name. -->
+    <Style Selector="Button.abHeaderIcon">
+        <Setter Property="Width" Value="34" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+    </Style>
+    <!-- The Tasks header's Views button while a view other than the default is in use: a pill, lightly tinted, with the view's name. -->
+    <Style Selector="Button.abHeaderIcon.viewOn">
+        <Setter Property="Width" Value="NaN" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="CornerRadius" Value="999" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon.viewOn /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon.viewOn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.abHeaderIcon.viewOn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+    </Style>
+    <!-- The Options (tune) button: bordered, last in the header; it stays pressed-looking while its menu is open. -->
+    <Style Selector="Button.abOptions">
+        <Setter Property="Width" Value="34" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.abOptions /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abOptions:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abOptions:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+    </Style>
+    <Style Selector="Button.abOptions.open /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
+    </Style>
+
+    <!-- Section headers (§3.4: Tasks bins, Goals areas): 16.5 px bold in ink, a 19 px icon, a grey count pill. -->
+    <Style Selector="TextBlock.abSectionTitle">
+        <Setter Property="FontSize" Value="16.5" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="mi|MaterialIcon.abSectionIcon">
+        <Setter Property="Width" Value="19" />
+        <Setter Property="Height" Value="19" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.abCountPill">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="Padding" Value="7,1" />
+        <Setter Property="MinWidth" Value="20" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.abCountPill > TextBlock">
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="FontFeatures" Value="+tnum" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+
+    <!-- Hover-only secondary actions (§3.4 edit / grip / +, §3.5 row actions, §3.12): hidden until the pointer is over the host OR the
+         keyboard is inside it, so Tab reaches them and they appear. Every hover rule here has its focus-within twin (AppChecks r1b). -->
+    <!-- Perf (2026-11-27): the selectors name the types that carry these classes (hosts: Border, Grid, Panel; hover-only: Button, Border).
+         With :is(Control) on both sides every control of the window was matched against them and watched the classes of all its
+         ancestors, so any :pointerover or :focus-within change high up re-ran tens of thousands of them (about a second in Debug). -->
+    <Style Selector=":is(Panel).abHoverHost :is(Button).abHoverOnly, :is(Panel).abHoverHost Border.abHoverOnly, Border.abHoverHost :is(Button).abHoverOnly, Border.abHoverHost Border.abHoverOnly">
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style Selector=":is(Panel).abHoverHost:pointerover :is(Button).abHoverOnly, :is(Panel).abHoverHost:pointerover Border.abHoverOnly, Border.abHoverHost:pointerover :is(Button).abHoverOnly, Border.abHoverHost:pointerover Border.abHoverOnly">
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="IsHitTestVisible" Value="True" />
+    </Style>
+    <Style Selector=":is(Panel).abHoverHost:focus-within :is(Button).abHoverOnly, :is(Panel).abHoverHost:focus-within Border.abHoverOnly, Border.abHoverHost:focus-within :is(Button).abHoverOnly, Border.abHoverHost:focus-within Border.abHoverOnly">
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="IsHitTestVisible" Value="True" />
+    </Style>
+
+    <!-- Lists (§3.5): soft rounded section blocks (no border), 18 px between blocks, no divider lines between rows (spacing only);
+         a hovered row inside a block turns lighter (Ab.RowHover: white in Instrument light; TaskRowView applies it to its rows). -->
+    <Style Selector="Border.abSoftBlock">
+        <Setter Property="Background" Value="{DynamicResource Ab.SectionBlock}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="{DynamicResource Ab.PanelRadius}" />
+        <Setter Property="Padding" Value="6" />
+    </Style>
+    <Style Selector="StackPanel.abBlocks">
+        <Setter Property="Spacing" Value="18" />
+    </Style>
+    <!-- A sub-line under a name ("↳ 2h a day", "↳ ePT · 142c"): the text starts with "↳ ". -->
+    <Style Selector="TextBlock.abSubLine">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <!-- "Built in": a small chip, not text. -->
+    <Style Selector="Border.abChip">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="6,1" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.abChip > TextBlock">
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+
+    <!-- A chip that needs a look (R8.2: a Beeminder link with no safe days left). -->
+    <Style Selector="Border.abChip.amber">
+        <Setter Property="Background" Value="{DynamicResource Ab.AmberFill}" />
+    </Style>
+    <Style Selector="Border.abChip.amber > TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.AmberInk}" />
+    </Style>
+
+    <!-- Status (§3.8): amber pills mean late or behind ("Overdue 3 d", "1 behind"). Red is only for destructive actions and the drag
+         Cancel zone. -->
+    <Style Selector="Border.abPill">
+        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="Padding" Value="7,0" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.abPill.amber">
+        <Setter Property="Background" Value="{DynamicResource Ab.AmberFill}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.AmberLine}" />
+    </Style>
+    <Style Selector="Border.abPill.amber TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.AmberInk}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Border.abPill.amber mi|MaterialIcon">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.AmberInk}" />
+    </Style>
+    <!-- The drag Cancel zone ("keeps selected"): red outline on a faint red fill; lit (thicker) while a dragged task is over it. -->
+    <Style Selector="Border.abDragCancel">
+        <Setter Property="Background" Value="{DynamicResource Ab.DragCancelFill}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.DragCancel}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource Ab.PanelRadius}" />
+    </Style>
+    <Style Selector="Border.abDragCancel.lit">
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="Border.abDragCancel TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.DragCancel}" />
+    </Style>
+    <Style Selector="Border.abDragCancel mi|MaterialIcon">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.DragCancel}" />
+    </Style>
+
+    <!-- Menus (§3.6, Views/TaskMenus): a row outlined in the accent while its menu is open; thin dividers; section heads as small muted
+         labels; values right-aligned and muted; ✓ and › muted; a destructive entry red. No shortcut letters anywhere. -->
+    <Style Selector="Border.abMenuRing">
+        <Setter Property="IsVisible" Value="False" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
+        <Setter Property="BorderThickness" Value="1.5" />
+        <Setter Property="CornerRadius" Value="{DynamicResource Ab.PanelRadius}" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style Selector=":is(Control).abMenuOpen > Border.abMenuRing">
+        <Setter Property="IsVisible" Value="True" />
+    </Style>
+    <Style Selector="Separator.abMenuDivider">
+        <Setter Property="Background" Value="{DynamicResource Ab.Line}" />
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Margin" Value="10,4" />
+    </Style>
+    <Style Selector="TextBlock.abMenuText">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="TextBlock.abMenuHead">
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <!-- A menu entry's inline choices (board Goals-PC › Options): a Surface2 track, the choice in force on the surface, semibold. -->
+    <Style Selector="Border.abMenuSegs">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+    <Style Selector="Button.abMenuSeg">
+        <Setter Property="Padding" Value="9,3" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.abMenuSeg /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.abMenuSeg:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abMenuSeg.selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.abMenuValue">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="FontFeatures" Value="+tnum" />
+        <Setter Property="MaxWidth" Value="140" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="TextBlock.abMenuCheck">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <Style Selector="TextBlock.abMenuMore">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <Style Selector="TextBlock.abMenuNote">
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="MaxWidth" Value="300" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+    </Style>
+    <Style Selector="TextBlock.abMenuDanger">
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+    </Style>
+    <!-- The Tasks redesign's panel menu (board 09, Tasks › Options; TaskMenuFlyout.PanelLook): 36 px rows in 13.5 px, Line2 dividers 6 px
+         above and below; Rows and Label dot as full-width segmented controls (a Surface track, padding 3; segments 30 high, 12.5 px
+         semibold; the one in force Line2 and Ink); a switch row (min 44) for "Fade controls you're not using". -->
+    <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem">
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="Padding" Value="10,0" />
+    </Style>
+    <!-- The template's submenu chevron is hidden here, so its column takes no room and the full-width rows reach the panel's edge;
+         Sort › and Views › draw their own › after their value (TaskMenuEntry.OpensMore). -->
+    <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem /template/ Path#PART_ChevronPath">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem /template/ TextBlock#PART_InputGestureText">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter.abPanelMenu Separator.abMenuDivider">
+        <Setter Property="Background" Value="{DynamicResource Ab.Line2}" />
+        <Setter Property="Margin" Value="2,6" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter.abPanelMenu MenuItem.abMenuWide">
+        <Setter Property="Padding" Value="8,6" />
+    </Style>
+    <Style Selector="MenuItem.abMenuWide:pointerover /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.abMenuWideSegs">
+        <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="Button.abMenuWideSeg">
+        <Setter Property="Height" Value="30" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="CornerRadius" Value="999" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.abMenuWideSeg /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.abMenuWideSeg:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="Button.abMenuWideSeg.selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Ab.Line2}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+    </Style>
+    <Style Selector="MenuItem.abMenuSwitchRow">
+        <Setter Property="MinHeight" Value="44" />
+    </Style>
+    <Style Selector="Border.abMenuSwitch">
+        <Setter Property="Width" Value="38" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="CornerRadius" Value="11" />
+        <Setter Property="Padding" Value="2" />
+        <Setter Property="Background" Value="{DynamicResource Ab.Line2}" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.2" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.abMenuSwitch.on">
+        <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+    </Style>
+    <Style Selector="Ellipse.abMenuSwitchKnob">
+        <Setter Property="Width" Value="18" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="Fill" Value="{DynamicResource Ab.Muted}" />
+        <Setter Property="RenderTransform" Value="translateX(0px)" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.abMenuSwitch.on Ellipse.abMenuSwitchKnob">
+        <Setter Property="Fill" Value="{DynamicResource Ab.OnAccent}" />
+        <Setter Property="RenderTransform" Value="translateX(16px)" />
+    </Style>
+
+    <!-- A heading is a disabled entry: the theme's disabled dimming would make it unreadable on Paper, so it keeps full opacity. -->
+    <Style Selector="MenuItem.abMenuHeading">
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <!-- ===== Tasks redesign, shared parts (plan item 3; checklist 3.42-3.47). Colours: Ab.* and the derived brushes in Themes/*.axaml. ===== -->
+
+    <!-- idleFade (plan #9; Button.quiet is a different, older class): a control not in use rests faint and lights fully on hover, press,
+         keyboard focus (focus-within, so the focus ring always shows at full strength) and while "on" (its pop-up open: class "on" or
+         :flyout-open; :checked; :selected). Icons rest at Ab.IdleFadeIcon (22%); label row chips at Ab.IdleFadeChip (30%): "fadeChip" for
+         All and +N (0.15 s), "fadeLabel" for the label chips (0.28 s). A host marked idleFadeHost lights all its chips while the pointer
+         or the keyboard is in it (the label row lights as one). "Fade controls you're not using" off: both resources are 1 (IdleFade). -->
+    <!-- Perf (2026-11-27): idleFade is only ever on buttons (ToggleButton too) and idleFadeHost on a panel (the label row's Grid): the
+         selectors say so, so not every control of the window is matched against them (see abHoverHost above). -->
+    <Style Selector=":is(Button).idleFade">
+        <Setter Property="Opacity" Value="{DynamicResource Ab.IdleFadeIcon}" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector=":is(Button).idleFade.fadeChip">
+        <Setter Property="Opacity" Value="{DynamicResource Ab.IdleFadeChip}" />
+    </Style>
+    <Style Selector=":is(Button).idleFade.fadeLabel">
+        <Setter Property="Opacity" Value="{DynamicResource Ab.IdleFadeChip}" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.28" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector=":is(Button).idleFade:pointerover, :is(Button).idleFade:pressed, :is(Button).idleFade:focus-within, :is(Button).idleFade.on, :is(Button).idleFade:flyout-open, :is(Button).idleFade:checked, :is(Button).idleFade:selected">
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <!-- A host with class "lit" (the label row while its +N menu is open) keeps all its chips lit. -->
+    <Style Selector=":is(Panel).idleFadeHost:pointerover :is(Button).idleFade, :is(Panel).idleFadeHost:focus-within :is(Button).idleFade, :is(Panel).idleFadeHost.lit :is(Button).idleFade">
+        <Setter Property="Opacity" Value="1" />
     </Style>
 </Styles>

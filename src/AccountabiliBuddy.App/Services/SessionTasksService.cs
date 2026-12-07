@@ -3,6 +3,8 @@ using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Ports;
 using AccountabiliBuddy.Core.Storage;
 using AccountabiliBuddy.Core.Sync;
+using AccountabiliBuddy.Core.Tasks;
+using AccountabiliBuddy.App.Services.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace AccountabiliBuddy.App.Services;
@@ -17,14 +19,11 @@ namespace AccountabiliBuddy.App.Services;
 /// with edit times and tombstones ("session.nextTasks", DPAPI-encrypted) that <see cref="MergeNextTasksAsync"/> merges.
 /// The running session's checklist is never merged: it belongs to this PC. A task also has an optional estimate, note and
 /// planned day part (ADR 50) that travel with it, and "Move to Later" hands it to the <see cref="LaterStore"/>. Use from the
-/// UI thread only.
+/// UI thread only. Since ADR 76 the next session's list and the categories are views of the one task list (<see cref="UseTaskStore"/>).
 /// </summary>
 public sealed partial class SessionTasksService : IDisposable
 {
     public const string AllDoneReason = "All tasks done";
-
-    /// <summary>Tasks per session (done ones count, subtasks don't); a test session has no limit.</summary>
-    public const int MaxTasks = 3;
 
     /// <summary>The shortest reason for adding a task over the limit.</summary>
     public const int MinOverLimitReasonLength = 10;
@@ -58,8 +57,7 @@ public sealed partial class SessionTasksService : IDisposable
     // The shared next-session list (ADR 48), tombstones included; the draft shows its live items.
     private List<SyncNextTask> _nextTasks = [];
 
-    // Tasks of ended sessions that were moved to Later: the session's record stays as it was, and they're left out of
-    // "Unfinished from past sessions". Only ids and when (no text); kept as long as history is.
+    // The device-local list of older versions (ADR 72 made it the shared PastSettled store); read once at startup and handed over.
     private List<MovedEntry> _movedToLater = [];
 
     public SessionTasksService(SqliteJsonDocumentStore store, IDataProtector protector, SessionController sessions, TimeProvider time)
@@ -82,8 +80,49 @@ public sealed partial class SessionTasksService : IDisposable
     /// <summary>The clock the tasks are stamped by.</summary>
     public TimeProvider Clock => _time;
 
-    /// <summary>The task categories in the order the checklist groups them.</summary>
-    public IReadOnlyList<TaskCategory> Categories => _categories;
+    /// <summary>
+    /// The task categories this device shows, in the order the checklist groups them (ADR 89: without other devices' device-only labels).
+    /// The service itself keeps every category (<see cref="AllCategories"/>): a session's task holds its full label and tags, and a copy
+    /// of it (Move to Later, Today, Park) keeps them; screens read this list, so a hidden label reads No label.
+    /// </summary>
+    public IReadOnlyList<TaskCategory> Categories => _taskStore is { IsActive: true } store ? store.Categories : _categories;
+
+    /// <summary>
+    /// The name and colour a screen shows for something in a category: the category as it is now when this device shows it, else the stored
+    /// values, but never the name of a label this device doesn't show (ADR 89: that reads No label, both null).
+    /// </summary>
+    public (string? Name, string? Color) ShownCategory(Guid? id, string? name, string? storedColor)
+    {
+        IReadOnlyList<TaskCategory> shown = Categories;
+        bool known = shown.Any(category => category.Id == id)
+            || (name is not null && shown.Any(category => string.Equals(category.Name, name, StringComparison.OrdinalIgnoreCase)));
+        if (!known && _taskStore is { IsActive: true } && IsHiddenCategory(id, name))
+        {
+            return (null, null);
+        }
+
+        return TaskCategoryDisplay.Resolve(shown, id, name, storedColor);
+    }
+
+    /// <summary>Whether the category (by id, else by name) exists but this device doesn't show it (ADR 89).</summary>
+    public bool IsHiddenCategory(Guid? id, string? name)
+    {
+        if (_taskStore is not { IsActive: true } store)
+        {
+            return false;
+        }
+
+        IReadOnlyList<TaskCategory> shown = store.Categories;
+        bool Hidden(TaskCategory category) => !shown.Any(item => item.Id == category.Id);
+        return store.AllCategories.Any(category => Hidden(category)
+            && (category.Id == id || (name is not null && string.Equals(category.Name, name, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    /// <summary>The task list underneath, for what screens need to know about labels and tags kept to one device (ADR 89); null before it is attached.</summary>
+    public TaskStore? ScopeSource => _taskStore;
+
+    /// <summary>Every category, other devices' device-only labels too (ADR 89): for what goes to other devices and into backups, never for a screen.</summary>
+    public IReadOnlyList<TaskCategory> AllCategories => _taskStore is { IsActive: true } store ? store.AllCategories : _categories;
 
     /// <summary>Offer to end the session when every task is ticked (on by default).</summary>
     public bool NotifyAllDone { get; private set; } = true;
@@ -93,6 +132,15 @@ public sealed partial class SessionTasksService : IDisposable
     /// checklist hides ⚑).
     /// </summary>
     public ComebackStore? Comebacks { get; set; }
+
+    /// <summary>
+    /// What was done with past sessions' open tasks on any device (ADR 72), shared; set once the store exists. Null: only this
+    /// device's own moves count (nothing is recorded).
+    /// </summary>
+    public PastSettledStore? PastSettled { get; set; }
+
+    /// <summary>This device's id in its sync group (ADR 72's keeper rule); null while it isn't in one. Set by the app.</summary>
+    public Func<Guid?> SelfId { get; set; } = () => null;
 
     /// <summary>
     /// The Later list (ADR 50) a task is moved to and brought back from; set once the store exists. Its changes raise
@@ -129,29 +177,55 @@ public sealed partial class SessionTasksService : IDisposable
     public event EventHandler? AllDoneReached;
 
     /// <summary>
-    /// Raised when a real session runs with more than <see cref="MaxTasks"/> tasks (carried over, or a session started
-    /// from the phone or watch): the PC shows "Pick 3 for this session".
+    /// Raised when a real session runs with more tasks than it has places for (carried over, or a session started from the phone or
+    /// watch): the PC shows "Pick N for this session".
     /// </summary>
     public event EventHandler? PickRequired;
 
+    /// <summary>The Tasks settings (actions per session, the next step takes the slot); set by the app. Null: the defaults.</summary>
+    public TaskSettingsService? Settings { get; set; }
+
     /// <summary>
-    /// Tasks this session may hold: <see cref="MaxTasks"/> plus the "Add anyway" adds approved for it (those carry a
-    /// reason and stay; only carried-over extras are picked down).
+    /// How many actions This session holds (ADR 76): the running session's own number (the setting as it was at its start), else the
+    /// Tasks setting (2 to 5, 3 by default). A stepless task is one action, a task with steps one per step in focus
+    /// (<see cref="SessionActions"/>). A test session has no limit.
     /// </summary>
-    public int TaskAllowance => MaxTasks + (Current.SessionStart is DateTimeOffset start ? OverLimitCount(start) : 0);
+    public int ActionCap => Current.SessionStart is not null && Current.ActionCap is int cap ? cap : Settings?.SessionActions ?? SessionActions.DefaultCap;
 
-    /// <summary>A real session runs with more tasks (open and done) than <see cref="TaskAllowance"/>, and the user has not picked yet.</summary>
-    public bool NeedsPick => IsLive && _sessions.State.IsRealSession && Current.Tasks.Count > TaskAllowance;
+    /// <summary>
+    /// Actions this session may hold: <see cref="ActionCap"/> plus the "Add anyway" adds approved for it (those carry a reason and
+    /// stay; only carried-over extras are picked down).
+    /// </summary>
+    public int ActionAllowance => AllowanceOf(Current);
 
-    /// <summary>The open tasks the pick prompt lists, in list order (done ones are never parked).</summary>
+    /// <summary>
+    /// The actions the checklist holds: the running one's by its focused steps (<see cref="SessionActions.Used"/>), the draft's by
+    /// the task list's focus (a task in This session with steps in focus, one per step; any other task one). Done tasks hold one.
+    /// </summary>
+    public int ActionsUsed => Current.SessionStart is not null ? SessionActions.Used(Current) : DraftActions();
+
+    /// <summary>The running session's numbered places, in order (empty for a draft): the data of This session's Quiet view.</summary>
+    public IReadOnlyList<SessionSlot> Slots => Current.SessionStart is not null ? SessionActions.Slots(Current) : [];
+
+    /// <summary>
+    /// A real session runs with more tasks (open and done) than <see cref="ActionAllowance"/>, and the user has not picked yet. Each
+    /// task holds at least one action; steps in focus beyond that are trimmed to fit instead (<see cref="SessionActions.FittedToCap"/>).
+    /// </summary>
+    public bool NeedsPick => IsLive && _sessions.State.IsRealSession && Current.Tasks.Count > ActionAllowance;
+
+    /// <summary>The open tasks the pick prompt lists, in list order (done ones never go).</summary>
     public IReadOnlyList<SessionTask> PickCandidates => Current.Tasks.Where(task => !task.IsDone).ToList();
 
-    /// <summary>How many of the <see cref="PickCandidates"/> may stay: the allowance less the done tasks.</summary>
-    public int PickKeepCount => Math.Max(0, TaskAllowance - Current.Tasks.Count(task => task.IsDone));
+    /// <summary>How many of the <see cref="PickCandidates"/> may stay: the allowance less the done tasks (one action each).</summary>
+    public int PickKeepCount => Math.Max(0, ActionAllowance - Current.Tasks.Count(task => task.IsDone));
+
+    /// <summary>True when the pick sends the tasks it leaves out to Queued (the task list); false: they are parked as come-backs.</summary>
+    public bool PickSendsToQueued => _taskStore is not null;
 
     /// <summary>
-    /// Parks the tasks of <paramref name="shown"/> (the rows the prompt listed) that are not in <paramref name="keep"/>,
-    /// when they are still open. Done tasks and tasks added after the prompt opened are left alone.
+    /// Sends the tasks of <paramref name="shown"/> (the rows the prompt listed) that are not in <paramref name="keep"/> to Queued (to
+    /// Come back to before the task list), when they are still open; each counts as taken off open (ADR 25), as parking did. Done
+    /// tasks and tasks added after the prompt opened are left alone. The kept ones' steps in focus are then trimmed to fit.
     /// </summary>
     public async Task KeepOnlyAsync(IReadOnlySet<Guid> keep, IReadOnlyCollection<Guid> shown)
     {
@@ -159,9 +233,245 @@ public sealed partial class SessionTasksService : IDisposable
         {
             if (Current.Tasks.Any(task => task.Id == id && !task.IsDone))
             {
-                await ParkAsync(id);
+                await SendToQueuedAsync(id);
             }
         }
+
+        if (Current.SessionStart is not null && SessionActions.Used(Current) > ActionAllowance)
+        {
+            await SetAsync(SessionActions.FittedToCap(Current, ActionAllowance));
+        }
+    }
+
+    /// <summary>
+    /// Brings the open step <paramref name="stepId"/> of the running checklist into focus (the target on a step). With no free place
+    /// nothing changes and the answer is <see cref="SessionFocusResult.Full"/>: the caller offers "This session is full".
+    /// </summary>
+    public async Task<SessionFocusResult> FocusStepAsync(Guid stepId)
+    {
+        if (Current.SessionStart is null)
+        {
+            return SessionFocusResult.NotFound;
+        }
+
+        int allowance = _sessions.State.IsTest ? int.MaxValue : ActionAllowance;
+        (SessionChecklist focused, SessionFocusResult result) = SessionActions.Focus(Current, stepId, allowance);
+        if (result == SessionFocusResult.Focused && !ReferenceEquals(focused, Current))
+        {
+            await SetAsync(focused);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// "This session is full", Swap: makes the place <paramref name="slot"/> free. A focused step leaves focus while its task has another
+    /// in focus; otherwise the task leaves the running checklist for Queued (counted as taken off open, ADR 25, so it never makes "All
+    /// tasks done" easier). The caller then brings the newcomer in. False when the place is gone.
+    /// </summary>
+    public async Task<bool> SwapOutAsync(SessionSlot slot)
+    {
+        if (Current.SessionStart is null || Current.Tasks.All(task => task.Id != slot.TaskId))
+        {
+            return false;
+        }
+
+        SessionTask? leaving = Labelled(Current).FirstOrDefault(task => task.Id == slot.TaskId);
+        if (leaving is null || leaving.IsDone)
+        {
+            // A finished task holds its place for good.
+            return false;
+        }
+
+        (SessionChecklist swapped, Guid? left) = SessionActions.SwapOut(Current, slot);
+        if (left is null)
+        {
+            await SetAsync(swapped);
+            return true;
+        }
+
+        if (_taskStore is not null)
+        {
+            // The checklist without it is worked out again once it is in Queued: a tick or a remote edit meanwhile stays.
+            await MoveOutOfChecklistAsync(leaving, TaskBin.Queued, current => SessionActions.Cleaned(current.Remove(leaving.Id)));
+        }
+        else
+        {
+            await SetAsync(swapped);
+            await QueueOrParkAsync(leaving);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The swap's order rule (the newcomer takes the swapped place's number): the running checklist's task <paramref name="id"/> goes in
+    /// front of <paramref name="beforeId"/> (<see cref="SessionActions.PlacedBefore"/>; its label stays). Nothing else changes.
+    /// </summary>
+    public async Task PlaceBeforeAsync(Guid id, Guid? beforeId)
+    {
+        if (Current.SessionStart is null)
+        {
+            return;
+        }
+
+        SessionChecklist placed = SessionActions.PlacedBefore(Current, id, beforeId);
+        if (!ReferenceEquals(placed, Current))
+        {
+            await SetAsync(placed);
+        }
+    }
+
+    /// <summary>
+    /// An open task of the checklist goes to <paramref name="bin"/> of the task list (Queued after a swap or the pick, To sort when
+    /// parked) as the same task, with its steps and all it had: put there first, then taken off the checklist
+    /// (<paramref name="without"/>, by default <see cref="SessionChecklist.Parked"/>, which counts an open task of a running session as
+    /// taken off open, ADR 25), worked out from the checklist as it is after the put back; a task ticked meanwhile stays done in the
+    /// checklist and is taken back off the list. A stop in between leaves it in both places, and the same id makes doing it again harmless.
+    /// </summary>
+    private async Task MoveOutOfChecklistAsync(SessionTask labelled, TaskBin bin, Func<SessionChecklist, SessionChecklist>? without = null)
+    {
+        // Sent as this service's own change: the checklist still holds the task, so the list mustn't take it as consumed meanwhile.
+        await _taskStore!.PutBackAsync(this, [labelled with { DoneAt = null }], bin);
+        SessionTask? now = Current.Tasks.FirstOrDefault(task => task.Id == labelled.Id);
+        if (now is { IsDone: true })
+        {
+            // Ticked meanwhile (another device): it stays done in the checklist, holding its place, and leaves the list again; no drop.
+            await _taskStore.TakeBackAsync(this, labelled.Id);
+        }
+        else if (now is not null)
+        {
+            await SetAsync(without is null ? Current.Parked(labelled.Id) : without(Current));
+        }
+
+        ReadFromTaskStore();
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    // An open task of the running checklist leaves it for Queued (or, before the task list, for Come back to).
+    private async Task SendToQueuedAsync(Guid taskId)
+    {
+        if (_taskStore is null)
+        {
+            await ParkAsync(taskId);
+            return;
+        }
+
+        SessionTask? leaving = Labelled(Current).FirstOrDefault(task => task.Id == taskId);
+        if (leaving is null)
+        {
+            return;
+        }
+
+        await MoveOutOfChecklistAsync(leaving, TaskBin.Queued);
+    }
+
+    private async Task QueueOrParkAsync(SessionTask task)
+    {
+        if (_taskStore is not null)
+        {
+            // Every view reads the list again (the next session's list shows it in Queued).
+            await _taskStore.PutBackAsync(null, [task with { DoneAt = null }], TaskBin.Queued);
+            return;
+        }
+
+        if (Comebacks is not null)
+        {
+            int openSteps = task.Subtasks.Count(step => !step.IsDone);
+            await Comebacks.AddAsync(ParkTextOf(task.Title, openSteps), task.Category, task.CategoryColor, task.Labels);
+        }
+    }
+
+    // The places a checklist may hold: its cap plus the "Add anyway" adds approved for its session.
+    private int AllowanceOf(SessionChecklist checklist)
+    {
+        int cap = checklist.SessionStart is not null && checklist.ActionCap is int own ? own : Settings?.SessionActions ?? SessionActions.DefaultCap;
+        return cap + (checklist.SessionStart is DateTimeOffset start ? OverLimitCount(start) : 0);
+    }
+
+    /// <summary>
+    /// No session runs: This session's open tasks of the next session's list, in order (the "This session is full" dialog's rows before a
+    /// start). Empty while a session runs (its places are <see cref="Slots"/>).
+    /// </summary>
+    public IReadOnlyList<SessionTask> DraftSessionTasks()
+    {
+        return Current.SessionStart is null ? ThisSessionDraftTasks(StoredDraftItems()).Where(task => !task.IsDone).ToList() : [];
+    }
+
+    /// <summary>
+    /// No session runs: This session's tasks with the focus a session started now would give them (the steps marked for focus in the
+    /// task list, then the first open steps while places are free: <see cref="SessionActions.StartFocus"/>, the start's own rule), so
+    /// Today can list the next steps as rows before the session (round 2 board B-PC-Idle). Nothing is saved. Null while a session runs.
+    /// </summary>
+    public SessionChecklist? StartPreview()
+    {
+        if (Current.SessionStart is not null)
+        {
+            return null;
+        }
+
+        Dictionary<Guid, TaskItem> stored = StoredDraftItems();
+        List<SessionTask> joining = ThisSessionDraftTasks(stored);
+        List<Guid> planned = joining
+            .SelectMany(task => stored.TryGetValue(task.Id, out TaskItem? item) ? item.Steps ?? [] : [])
+            .Where(step => step.Focus && !step.IsDone)
+            .Select(step => step.Id)
+            .ToList();
+        // "Add anyway" adds made on the draft belong to the session that starts next (as the start counts them).
+        int allowance = (Settings?.SessionActions ?? SessionActions.DefaultCap) + _overLimit.Count(entry => entry.SessionStart is null);
+        return SessionActions.StartFocus(Current with { Tasks = joining }, planned, allowance);
+    }
+
+    /// <summary>No session runs and the next session's list holds the task (in This session or in Queued).</summary>
+    public bool IsInDraft(Guid id)
+    {
+        return Current.SessionStart is null && Current.Tasks.Any(task => task.Id == id);
+    }
+
+    /// <summary>
+    /// No session runs and This session (the next session's tasks outside Queued) has room for <paramref name="actions"/> more
+    /// actions under <see cref="ActionCap"/>. The same count as <see cref="ActionsUsed"/>, so the two never disagree.
+    /// </summary>
+    public bool HasDraftRoomFor(int actions)
+    {
+        return Current.SessionStart is null && DraftActions() + actions <= ActionCap;
+    }
+
+    // The draft's actions (This session's only): a task in This session of the task list holds one per step in focus
+    // (TaskItem.ActionCount), a done one or one the task list doesn't hold one. Queued's tasks hold no place.
+    private int DraftActions()
+    {
+        Dictionary<Guid, TaskItem> stored = StoredDraftItems();
+        return ThisSessionDraftTasks(stored).Sum(task => !task.IsDone && stored.TryGetValue(task.Id, out TaskItem? item) ? item.ActionCount : 1);
+    }
+
+    // The next session's list's tasks that are This session's: all of them before the task list; with it, not the ones in Queued and
+    // not a Queued task finished meanwhile (it sits in Finished today, ADR 76; it never joins a session as done).
+    private List<SessionTask> ThisSessionDraftTasks(IReadOnlyDictionary<Guid, TaskItem> stored)
+    {
+        return Current.Tasks.Where(task => !stored.TryGetValue(task.Id, out TaskItem? item) || BelongsToThisSession(item)).ToList();
+    }
+
+    private static bool BelongsToThisSession(TaskItem item)
+    {
+        return item.Bin switch
+        {
+            TaskBin.Queued => false,
+            TaskBin.Done => item.PrevBin is null or TaskBin.Session,
+            _ => true,
+        };
+    }
+
+    // The task list's live tasks by id (none before the task list exists).
+    private Dictionary<Guid, TaskItem> StoredDraftItems()
+    {
+        if (_taskStore is not { IsActive: true } store)
+        {
+            return [];
+        }
+
+        return store.Lists.Tasks.Where(item => item.Task.IsLive)
+            .GroupBy(item => item.Id).ToDictionary(group => group.Key, group => group.First().Task);
     }
 
     public void LoadBlocking()
@@ -208,7 +518,7 @@ public sealed partial class SessionTasksService : IDisposable
         }
 
         bool categoriesAdded = TakeCategoriesFrom(_nextTasks);
-        Current = DraftFromShared(Current.CurrentId).Grouped(_categories);
+        Current = DraftFromShared(Current.CurrentId).Grouped(Categories);
         if (categoriesAdded)
         {
             Task.Run(SaveCategoriesAsync).GetAwaiter().GetResult();
@@ -233,8 +543,42 @@ public sealed partial class SessionTasksService : IDisposable
         return SetAsync(Current.Add(title, parentId, categoryId));
     }
 
-    /// <summary>True when the next task would be a 4th: the caller asks to park it or for a reason (never in a test session).</summary>
-    public bool IsAtTaskLimit => !_sessions.State.IsTest && Current.Tasks.Count >= MaxTasks;
+    /// <summary>The tags of <paramref name="tags"/> this device doesn't show (ADR 89: other devices' device-only tags); null for none.</summary>
+    public IReadOnlyList<string>? HiddenTagsOf(IReadOnlyList<string>? tags)
+    {
+        if (tags is not { Count: > 0 } || _taskStore is not { IsActive: true } store)
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> shown = store.ShownTags(tags);
+        List<string> hidden = tags.Where(tag => !shown.Contains(tag, StringComparer.OrdinalIgnoreCase)).ToList();
+        return hidden.Count == 0 ? null : hidden;
+    }
+
+    /// <summary>
+    /// A task carried into the next session (the shutdown routine) keeps the label and tags this device doesn't show (ADR 89):
+    /// <paramref name="categoryId"/> may be a hidden label's category and <paramref name="hiddenTags"/> its hidden tags.
+    /// </summary>
+    /// <param name="originalId">
+    /// The checklist task of the ended session the carried task stands for (GS5b): the new task takes the held copy's goal link, due date,
+    /// reminders and number, as "Add to Today" does for a past task (<see cref="CarryHeldAsync"/>); nothing more happens when no copy is held.
+    /// </param>
+    public async Task AddCarriedAsync(string title, Guid? categoryId, IReadOnlyList<string>? hiddenTags, Guid? originalId = null)
+    {
+        HashSet<Guid> before = Current.Tasks.Select(task => task.Id).ToHashSet();
+        await SetAsync(Current.Add(title, null, categoryId, hiddenTags));
+        if (originalId is Guid original && Current.Tasks.FirstOrDefault(task => !before.Contains(task.Id)) is SessionTask added)
+        {
+            await CarryHeldAsync(original, added.Id);
+        }
+    }
+
+    /// <summary>
+    /// True when This session's actions are all taken (<see cref="ActionCap"/>, ADR 76): the caller asks to park the next one or for a
+    /// reason (never in a test session).
+    /// </summary>
+    public bool IsAtActionLimit => !_sessions.State.IsTest && ActionsUsed >= ActionCap;
 
     /// <summary>Parks <paramref name="title"/> as a come-back instead of adding it.</summary>
     public async Task ParkTitleAsync(string title)
@@ -260,6 +604,16 @@ public sealed partial class SessionTasksService : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// "Add anyway" for a move into This session that has no room (the swap dialog): records the reason as an over-limit add, exactly as
+    /// the session add does (at least <see cref="MinOverLimitReasonLength"/> characters, sealed on this PC, counted for the review).
+    /// False when the reason is too short (nothing recorded).
+    /// </summary>
+    public Task<bool> RecordOverLimitAddAsync(string reason)
+    {
+        return RecordOverLimitAsync(reason);
+    }
+
     private async Task<bool> RecordOverLimitAsync(string reason)
     {
         string trimmed = reason.Trim();
@@ -283,8 +637,8 @@ public sealed partial class SessionTasksService : IDisposable
 
     /// <summary>
     /// Adds a task another device asked for to the running session's checklist (ADR 48), by the same rules as the PC's own
-    /// add: a 4th task (past <see cref="TaskAllowance"/>, which counts done ones) is parked to Come back to instead, and
-    /// the answer says so. Refused when no real session runs here and in the last minute of a phase. A category named in
+    /// add: with no free action (past <see cref="ActionAllowance"/>, which counts done tasks) it goes to Queued instead (to Come back
+    /// to before the task list, ADR 76), and the answer says so; a task with steps that fits gets its first open steps in focus. Refused when no real session runs here and in the last minute of a phase. A category named in
     /// the request is matched by id, else by name, else made (with the colour sent when it is a valid "#RRGGBB").
     /// </summary>
     /// <param name="id">The id the other device chose for the task; a task already here with it counts as done.</param>
@@ -312,19 +666,28 @@ public sealed partial class SessionTasksService : IDisposable
         }
 
         List<string> steps = (request.Steps ?? []).Select(step => step.Title.Trim()).Where(step => step.Length > 0).ToList();
-        if (Current.Tasks.Count >= TaskAllowance)
+        if (SessionActions.Used(Current) >= ActionAllowance)
         {
-            // Past the limit a task is parked, never added: only the PC's own "Add anyway" (with a reason) goes over.
+            // Past the limit a task goes to Queued (or is parked), never added: only the PC's own "Add anyway" (with a reason) goes over.
+            if (_taskStore is { IsActive: true } store)
+            {
+                Guid? queuedCategory = await ResolveRemoteCategoryAsync(request);
+                SessionTask queued = Current.AddWithId(id, title, queuedCategory, steps, request.EstimateMinutes, request.Note).Tasks[^1];
+                queued = queued with { Category = _categories.FirstOrDefault(category => category.Id == queuedCategory)?.Name };
+                await store.PutBackAsync(null, [queued], TaskBin.Queued);
+                return RemoteTaskResult.ParkedInstead($"Queued: this session is full ({ActionAllowance} actions)");
+            }
+
             if (Comebacks is null)
             {
-                return RemoteTaskResult.Refused($"This session already has {TaskAllowance} tasks.");
+                return RemoteTaskResult.Refused($"This session already has {ActionAllowance} actions.");
             }
 
             // Parked with the category the phone sent, when it is a sane name and colour.
             string? parkedCategory = request.Category?.Trim() is { Length: > 0 and <= MaxRemoteText } name ? name : null;
             string? parkedColor = request.CategoryColor is { Length: 7 } hex && hex[0] == '#' && hex[1..].All(char.IsAsciiHexDigit) ? hex : null;
             await Comebacks.AddAsync(steps.Count > 0 ? $"{title} (+{steps.Count} {(steps.Count == 1 ? "step" : "steps")})" : title, parkedCategory, parkedColor);
-            return RemoteTaskResult.ParkedInstead($"Parked: {TaskAllowance} tasks this session");
+            return RemoteTaskResult.ParkedInstead($"Parked: {ActionAllowance} actions this session");
         }
 
         Guid? categoryId = await ResolveRemoteCategoryAsync(request);
@@ -492,6 +855,12 @@ public sealed partial class SessionTasksService : IDisposable
     /// <summary>Tells the pickers to look again, when the other devices' categories are not what they last showed. Call on the UI thread.</summary>
     public void NotifyOtherCategoriesChanged()
     {
+        // A colour another device chose later is this PC's colour too (ADR 62).
+        if (TaskCategoryColors.TakeNewer(_categories, OtherCategories().SelectMany(device => device.Categories), _time.GetUtcNow()) is IReadOnlyList<TaskCategory> newer)
+        {
+            _ = SetCategoriesAsync(newer);
+        }
+
         string signature = string.Join(
             "\u0001",
             OtherCategories().Select(device => $"{device.DeviceId:N}\u0002{string.Join("\u0003", device.Categories.Select(category => $"{category.Name}\u0004{category.Color}"))}"));
@@ -506,9 +875,9 @@ public sealed partial class SessionTasksService : IDisposable
 
     /// <summary>
     /// Takes a category another device lists into this PC's list: one with the same name (any case) is this PC's already and keeps its
-    /// colour; otherwise it is added with the colour the other device gave it. The id of this PC's category; null for a blank name.
+    /// colour; otherwise it is added with the colour given (none: the next colour no category has). The id of this PC's category; null for a blank name.
     /// </summary>
-    public async Task<Guid?> AdoptCategoryAsync(string name, string color)
+    public async Task<Guid?> AdoptCategoryAsync(string name, string? color)
     {
         int before = _categories.Count;
         Guid? id = await ResolveRemoteCategoryAsync(new SyncTaskRequest(Category: name, CategoryColor: color));
@@ -554,12 +923,13 @@ public sealed partial class SessionTasksService : IDisposable
     }
 
     /// <summary>
-    /// Changes this PC's colour for the category only. Later items and come-backs are not touched (that would re-stamp them on every
-    /// device); the Tasks page shows this PC's colour for an item whose category name matches.
+    /// Chooses the category's colour, stamped so the newest choice wins on every device (ADR 62). Later items and come-backs are not
+    /// touched (that would re-stamp them on every device); every device shows a category's current colour for an item whose name matches.
     /// </summary>
     public Task RecolorCategoryAsync(Guid id, string color)
     {
-        return SetCategoriesAsync(_categories.Select(category => category.Id == id ? category with { Color = color } : category).ToList());
+        DateTimeOffset now = _time.GetUtcNow();
+        return SetCategoriesAsync(_categories.Select(category => category.Id == id ? category with { Color = color, ColorEditedAt = now } : category).ToList());
     }
 
     /// <summary>
@@ -667,7 +1037,15 @@ public sealed partial class SessionTasksService : IDisposable
         }
 
         SessionTask? labelled = Labelled(Current).FirstOrDefault(candidate => candidate.Id == taskId);
-        await Comebacks.AddAsync(text, labelled?.Category, labelled?.CategoryColor);
+        if (_taskStore is not null && labelled is not null)
+        {
+            // ADR 76: the same task moves to To sort with its title, steps, number and History (a task added during the session, with
+            // no held copy, keeps its steps too).
+            await MoveOutOfChecklistAsync(labelled, TaskBin.Sort);
+            return;
+        }
+
+        await Comebacks.AddAsync(text, labelled?.Category, labelled?.CategoryColor, labelled?.Labels);
         await SetAsync(Current.Parked(taskId));
     }
 
@@ -683,7 +1061,7 @@ public sealed partial class SessionTasksService : IDisposable
             return false;
         }
 
-        if (IsAtTaskLimit && !await RecordOverLimitAsync(overLimitReason ?? string.Empty))
+        if (IsAtActionLimit && !await RecordOverLimitAsync(overLimitReason ?? string.Empty))
         {
             return false;
         }
@@ -691,6 +1069,15 @@ public sealed partial class SessionTasksService : IDisposable
         Guid? categoryId = comeback.Category is null
             ? null
             : await ResolveRemoteCategoryAsync(new SyncTaskRequest(Category: comeback.Category, CategoryColor: comeback.CategoryColor));
+        if (_taskStore is not null)
+        {
+            // ADR 76: the same task moves (its id, number and History stay); the come-back's tick is then no tick of it.
+            await HoldIfLiveAsync(comebackId);
+            await SetAsync(Current.AddTask(new SessionTask(comebackId, comeback.Text, null, [], categoryId, Labels: TaskLabels.Clean(comeback.Labels))));
+            await Comebacks.DeleteAsync(comebackId);
+            return true;
+        }
+
         await AddAsync(comeback.Text, null, categoryId);
         await Comebacks.TickAsync(comebackId);
         return true;
@@ -731,8 +1118,11 @@ public sealed partial class SessionTasksService : IDisposable
             return null;
         }
 
-        IReadOnlyList<SessionSubtask> openSteps = task.Subtasks.Where(step => !step.IsDone).ToList();
-        SyncLaterItem? item = await Later.AddAsync(task.Title, openSteps, task.Category, task.CategoryColor, task.EstimateMinutes, task.Note, dueOn, task.PlannedFor);
+        // ADR 76: with the task list the same task moves (its id, number, steps and History stay); before it, a new item with its open steps.
+        bool keepsId = _taskStore is not null;
+        IReadOnlyList<SessionSubtask> steps = keepsId ? task.Subtasks : task.Subtasks.Where(step => !step.IsDone).ToList();
+        SyncLaterItem? item = await Later.AddAsync(
+            task.Title, steps, task.Category, task.CategoryColor, task.EstimateMinutes, task.Note, dueOn, task.PlannedFor, keepsId ? task.Labels : null, keepsId ? task.Id : null);
         await SetAsync(Current.Parked(taskId));
         return item?.Id;
     }
@@ -740,17 +1130,22 @@ public sealed partial class SessionTasksService : IDisposable
     /// <summary>The task was moved off an ended session's record (to Later, Today or Come back to), so it is no longer left open.</summary>
     public bool WasMoved(Guid taskId)
     {
-        return _movedToLater.Any(entry => entry.Id == taskId);
+        return PastSettled?.Hides(taskId) == true;
     }
 
     /// <summary>The open tasks of ended sessions (newest session first), for the Tasks page's "Unfinished from past sessions".</summary>
     public IReadOnlyList<PastTask> PastUnfinished()
     {
-        HashSet<Guid> moved = _movedToLater.Select(entry => entry.Id).ToHashSet();
+        Guid? self = SelfId();
+        // A task kept on another device (ADR 72) is a stub here; one kept here still shows.
         return _history
             .Where(checklist => checklist.SessionStart is not null)
             .OrderByDescending(checklist => checklist.SessionStart)
-            .SelectMany(checklist => checklist.Tasks.Where(task => !task.IsDone && !moved.Contains(task.Id)).Select(task => new PastTask(task, checklist.SessionStart!.Value)))
+            .SelectMany(checklist => checklist.Tasks
+                .Where(task => !task.IsDone && task.Title.Length > 0 && (task.LocalTo is null || task.LocalTo == self) && !WasMovedOff(task.Id))
+                .Select(task => new PastTask(task, checklist.SessionStart!.Value)))
+            .Concat(OtherPastUnfinished?.Invoke() ?? [])
+            .OrderByDescending(item => item.SessionStart)
             .ToList();
     }
 
@@ -772,23 +1167,25 @@ public sealed partial class SessionTasksService : IDisposable
         {
             SessionTask task = past.Task;
             IReadOnlyList<SessionSubtask> openSteps = task.Subtasks.Where(step => !step.IsDone).ToList();
-            // Remembered before the Later item is added, so the page that redraws on its change already leaves the task out.
-            _movedToLater.Add(new MovedEntry(task.Id, _time.GetUtcNow()));
-            if (await Later.AddAsync(task.Title, openSteps, task.Category, task.CategoryColor, task.EstimateMinutes, task.Note, null) is not null)
+            // Recorded before the Later item is added, so the page that redraws on its change already leaves the task out.
+            if (PastSettled is not null)
+            {
+                await PastSettled.SetAsync(task.Id, SyncPastSettled.Moved);
+            }
+
+            (string? categoryName, string? categoryColor) = TaskCategoryDisplay.Resolve(_categories, task.CategoryId, task.Category, task.CategoryColor);
+            if (await Later.AddAsync(task.Title, openSteps, categoryName, categoryColor, task.EstimateMinutes, task.Note, null, labels: task.Labels) is not null)
             {
                 moved++;
             }
-            else
+            else if (PastSettled is not null)
             {
-                _movedToLater.RemoveAt(_movedToLater.Count - 1);
+                await PastSettled.SetAsync(task.Id, SyncPastSettled.Open);
             }
         }
 
         if (moved > 0)
         {
-            DateTimeOffset keptFrom = _time.GetUtcNow() - HistoryKept;
-            _movedToLater = _movedToLater.Where(entry => entry.At >= keptFrom).ToList();
-            await _store.SaveAsync(MovedToLaterKey, _movedToLater);
             Changed?.Invoke(this, EventArgs.Empty);
         }
 
@@ -826,7 +1223,10 @@ public sealed partial class SessionTasksService : IDisposable
     public async Task ToggleAsync(Guid id)
     {
         bool wasDone = Current.AllDone;
-        await SetAsync(Current.Toggle(id, _time.GetUtcNow()));
+        // ADR 76: a focused step that is finished hands its place to its task's next open step (the setting, on by default).
+        await SetAsync(Current.SessionStart is not null
+            ? SessionActions.Ticked(Current, id, _time.GetUtcNow(), Settings?.NextStepTakesSlot ?? true)
+            : Current.Toggle(id, _time.GetUtcNow()));
         if (!wasDone && Current.AllDone && IsLive)
         {
             AllDoneReached?.Invoke(this, EventArgs.Empty);
@@ -849,7 +1249,7 @@ public sealed partial class SessionTasksService : IDisposable
                     : task).ToList(),
             }
             : checklist).ToList();
-        await _store.SaveAsync(HistoryKey, _history.Select(item => new StoredHistory(Seal(item))).ToList());
+        await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1027,9 +1427,25 @@ public sealed partial class SessionTasksService : IDisposable
 
     private async Task StartChecklistAsync(DateTimeOffset start)
     {
-        // The draft's tasks are this session's now: they leave the shared next-session list (ADR 48).
-        await TombstoneNextTasksAsync();
-        await SetAsync(Current.Started(start));
+        // The draft's tasks are this session's now: they leave the shared next-session list (ADR 48). ADR 76: their copies in the task
+        // list are kept here first (a task going back to a list comes back whole), and the session takes This session's focus from them.
+        // Queued is not part of the session (spec 05 §1): only This session's tasks start; Queued's stay in the list as they are (not
+        // held, not taken off), and so does a Queued task finished before the start.
+        List<SessionTask> joining = ThisSessionDraftTasks(StoredDraftItems());
+        HashSet<Guid> joiningIds = joining.Select(task => task.Id).ToHashSet();
+        IReadOnlyList<Guid> planned = [];
+        if (_taskStore is not null)
+        {
+            await _taskStore.HoldRunningAsync(joiningIds);
+            planned = _taskStore.HeldFocus();
+        }
+
+        await TombstoneNextTasksAsync(joiningIds);
+        SessionChecklist started = (Current with { Tasks = joining }).Started(start) with { ActionCap = Settings?.SessionActions ?? SessionActions.DefaultCap };
+        // Tasks with steps and none in focus get their first open steps in focus while places are free; extra focus is trimmed to fit.
+        // The same rule as StartPreview (Today's list before the session), so the session focuses what Today showed.
+        started = SessionActions.StartFocus(started, planned, AllowanceOf(started));
+        await SetAsync(started);
         if (NeedsPick)
         {
             PickRequired?.Invoke(this, EventArgs.Empty);
@@ -1042,9 +1458,19 @@ public sealed partial class SessionTasksService : IDisposable
     /// </summary>
     public async Task EditHistoryAsync(Guid id, string? title)
     {
+        if (title is null && await DeleteForeignPastAsync(id))
+        {
+            return;
+        }
+
         if (title is null)
         {
             await RecordHistoryDeletionAsync(id);
+            // ADR 72: a past session's task deleted here is deleted on every device that lists it.
+            if (PastSettled is not null && _history.Any(checklist => !checklist.OutsideSession && checklist.Tasks.Any(task => task.Id == id)))
+            {
+                await PastSettled.SetAsync(id, SyncPastSettled.Deleted);
+            }
             // A ticked Later item has the record's id: deleting the record deletes the item too, so nothing brings the record back.
             if (Later is not null && Later.DoneItems.Any(item => item.Id == id))
             {
@@ -1060,14 +1486,17 @@ public sealed partial class SessionTasksService : IDisposable
                 .ToList(),
         };
 
-        _history = _history.Select(checklist => checklist with
-        {
-            Tasks = checklist.Tasks
-                .Where(task => task.Id != id || title is not null)
-                .Select(task => task.Id == id ? task with { Title = title! } : Apply(task, id, title))
-                .ToList(),
-        }).ToList();
-        await _store.SaveAsync(HistoryKey, _history.Select(item => new StoredHistory(Seal(item))).ToList());
+        // Only the checklist that holds the task or step is made again (the others keep their sealed copy).
+        _history = _history.Select(checklist => !checklist.Tasks.Any(task => task.Id == id || task.Subtasks.Any(step => step.Id == id))
+            ? checklist
+            : checklist with
+            {
+                Tasks = checklist.Tasks
+                    .Where(task => task.Id != id || title is not null)
+                    .Select(task => task.Id == id ? task with { Title = title! } : Apply(task, id, title))
+                    .ToList(),
+            }).ToList();
+        await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1077,13 +1506,22 @@ public sealed partial class SessionTasksService : IDisposable
         {
             DateTimeOffset cutoff = _time.GetUtcNow() - HistoryKept;
             // History keeps each task's category name and colour as they were, so deleting a category later loses nothing.
-            SessionChecklist labelled = Current with { Tasks = Labelled(Current) };
+            // "End and mark the rest unfinished": the open tasks go back to Queued as the same tasks, so the record leaves them out (a task
+            // id is in one record at most) and counts them as taken off open (ADR 25; the review's number).
+            // Only when they can go back (the task list is open); otherwise the record keeps them, open, as a plain end does.
+            SessionChecklist full = Current with { Tasks = Labelled(Current) };
+            SessionChecklist recorded = _taskStore is { IsActive: true } ? SessionConsumed.Recorded(full) : full with { UnfinishedToQueued = false };
+            SessionChecklist labelled = recorded with { FocusedSteps = null, ActionCap = null };
             _history = [.. _history.Where(item => KeptInHistory(item, cutoff)), labelled];
-            await _store.SaveAsync(HistoryKey, _history.Select(item => new StoredHistory(Seal(item))).ToList());
+            await _store.SaveAsync(HistoryKey, _history.Select(Sealed).ToList());
         }
 
+        // "End and mark the rest unfinished": the open tasks go back to Queued as the same tasks (with what they had at the start),
+        // before the held copies are let go. They are in no record, so nothing offers them from past sessions.
+        await ReturnUnfinishedToQueuedAsync(Current);
+
         // The next session's list: empty, unless another device added tasks to it while this session ran (ADR 48); a task of
-        // the session that just ended is never on it.
+        // the session that just ended is never on it (except the ones just sent back to Queued).
         List<SyncNextTask> remaining = TombstoneConsumed(_nextTasks, _time.GetUtcNow(), out bool tombstoned);
         if (tombstoned)
         {
@@ -1092,11 +1530,132 @@ public sealed partial class SessionTasksService : IDisposable
         }
 
         await ShowSharedDraftAsync();
+        if (_taskStore is not null)
+        {
+            await _taskStore.ReleaseRunningAsync();
+        }
+    }
+
+    // The open tasks of a session ended with "End and mark the rest unfinished" (none otherwise, or before the task list).
+    private async Task ReturnUnfinishedToQueuedAsync(SessionChecklist ended)
+    {
+        if (_taskStore is not { IsActive: true } || ended.SessionStart is null)
+        {
+            return;
+        }
+
+        List<SessionTask> returned = Labelled(ended with { Tasks = SessionConsumed.ReturnedToQueued(ended).ToList() }).ToList();
+        if (returned.Count == 0)
+        {
+            return;
+        }
+
+        // Sent as this service's own change, then read back here (the draft shows them in Queued).
+        await _taskStore.PutBackAsync(this, returned, TaskBin.Queued);
+        ReadFromTaskStore();
+    }
+
+    /// <summary>
+    /// "End and mark the rest unfinished" is offered: the task list is the source (the tasks go back to Queued as the same tasks) and a
+    /// real session runs. It is an outcome of the usual end, never another way to end.
+    /// </summary>
+    public bool CanEndToQueued => _taskStore is not null && Current.SessionStart is not null && _sessions.State.IsRealSession;
+
+    /// <summary>
+    /// The user's end of the running session was confirmed with "End and mark the rest unfinished" (after its wait and reason, or armed
+    /// with them): once it ends, its open tasks go back to Queued. Called just before the end itself; it changes nothing about the end.
+    /// </summary>
+    /// <returns>How many open tasks will go back to Queued (0: nothing to send back, the end is a plain one).</returns>
+    public async Task<int> MarkRestUnfinishedAtEndAsync()
+    {
+        if (!CanEndToQueued)
+        {
+            return 0;
+        }
+
+        if (!Current.UnfinishedToQueued)
+        {
+            await SetAsync(Current with { UnfinishedToQueued = true });
+        }
+
+        return Current.Tasks.Count(task => !task.IsDone);
+    }
+
+    /// <summary>
+    /// A swap's task came back after the newcomer wasn't let in after all: it no longer counts as taken off open (ADR 25), as an undo that
+    /// brings an open task back does. Only while a session runs.
+    /// </summary>
+    public async Task CountBackFromSwapAsync()
+    {
+        if (IsLive && Current.DroppedOpen > 0)
+        {
+            await SetAsync(Current.WithOneLessDropped());
+        }
+    }
+
+    /// <summary>
+    /// The task or step is in the running session's checklist (not the next session's list): undo leaves such a task alone (the session
+    /// holds it). A draft task of This session or Queued is an ordinary task of the list.
+    /// </summary>
+    public bool IsInRunningChecklist(Guid id)
+    {
+        return Current.SessionStart is not null && IsInChecklist(id);
+    }
+
+    /// <summary>
+    /// "This session is full", before a swap: whether freeing <paramref name="slot"/> lets the incoming task in through the session's add
+    /// (no action free at the cap is refused there) or brings the incoming step into focus. False when the place is gone.
+    /// </summary>
+    public bool SwapAdmits(SessionSlot slot, Guid? incomingStepId)
+    {
+        if (Current.SessionStart is null || Current.Tasks.All(task => task.Id != slot.TaskId))
+        {
+            return false;
+        }
+
+        (SessionChecklist swapped, _) = SessionActions.SwapOut(Current, slot);
+        if (ReferenceEquals(swapped, Current))
+        {
+            return false;
+        }
+
+        if (incomingStepId is Guid stepId)
+        {
+            int allowance = _sessions.State.IsTest ? int.MaxValue : ActionAllowance;
+            return SessionActions.Focus(swapped, stepId, allowance).Result == SessionFocusResult.Focused;
+        }
+
+        return _sessions.State.IsTest || SessionActions.Used(swapped) < ActionCap;
+    }
+
+    /// <summary>
+    /// "This session is full" before a start: whether moving the draft's task <paramref name="outgoingId"/> to Queued leaves This session room
+    /// for <paramref name="incomingActions"/> actions (the same count as <see cref="HasDraftRoomFor"/>).
+    /// </summary>
+    public bool DraftSwapAdmits(Guid outgoingId, int incomingActions)
+    {
+        if (Current.SessionStart is not null)
+        {
+            return false;
+        }
+
+        Dictionary<Guid, TaskItem> stored = StoredDraftItems();
+        int outgoing = stored.TryGetValue(outgoingId, out TaskItem? item) && !item.IsDone ? item.ActionCount : 1;
+        return HasDraftRoomFor(incomingActions - outgoing);
     }
 
     private async Task SetAsync(SessionChecklist checklist)
     {
-        Current = checklist.Grouped(_categories);
+        if (checklist.SessionStart is not null && Current.SessionStart is not null)
+        {
+            // ADR 76: a task with steps that joins the running session gets its first open steps in focus while places are free
+            // (a test session has no limit); focus on steps no longer open goes.
+            var before = Current.Tasks.Select(task => task.Id).ToHashSet();
+            int allowance = _sessions.State.IsTest ? int.MaxValue / 2 : AllowanceOf(checklist);
+            checklist = SessionActions.Joined(SessionActions.Cleaned(checklist), checklist.Tasks.Where(task => !before.Contains(task.Id)).Select(task => task.Id), allowance);
+        }
+
+        Current = checklist.Grouped(Categories);
         bool shared = Current.SessionStart is null && ReconcileNextTasks(Current);
         Changed?.Invoke(this, EventArgs.Empty);
         await SaveAsync();
@@ -1113,10 +1672,10 @@ public sealed partial class SessionTasksService : IDisposable
     public IReadOnlyList<SyncNextTask> NextTasksForSync()
     {
         DateTimeOffset keptFrom = _time.GetUtcNow() - SharedListMerge.TombstonesKept;
-        return _nextTasks
-            .Where(task => task.DeletedAt is not DateTimeOffset deletedAt || deletedAt > keptFrom)
-            .OrderBy(task => task.Position)
-            .ToList();
+        // ADR 72: a local item goes out as its stub, kept while it is local.
+        return SharedListMerge.ForFile(_nextTasks
+            .Where(task => task.DeletedAt is not DateTimeOffset deletedAt || deletedAt > keptFrom || task.LocalTo is not null)
+            .OrderBy(task => task.Position));
     }
 
     /// <summary>
@@ -1146,8 +1705,8 @@ public sealed partial class SessionTasksService : IDisposable
                 : task).ToList();
         }
 
-        List<SyncNextTask> merged = SharedListMerge.Merge(_nextTasks, incoming, now);
-        bool changed = !merged.SequenceEqual(SharedListMerge.Merge(_nextTasks, [], now), new NextTaskComparer());
+        List<SyncNextTask> merged = SharedListMerge.Merge(_nextTasks, incoming, now, SelfId());
+        bool changed = !merged.SequenceEqual(SharedListMerge.Merge(_nextTasks, [], now, SelfId()), new NextTaskComparer());
         List<SyncNextTask> result = TombstoneConsumed(merged, now, out bool tombstoned);
         if (!changed && !tombstoned)
         {
@@ -1171,13 +1730,11 @@ public sealed partial class SessionTasksService : IDisposable
 
     // A task that already belongs to a session (the running checklist, or one in history) can't be on the next list: a late
     // edit from another device that brought it back from its tombstone is deleted again, so it can't show twice.
+    // Exception: the open tasks of a session ended with "End and mark the rest unfinished" went back to Queued as the same tasks
+    // (SessionConsumed), so they stay.
     private List<SyncNextTask> TombstoneConsumed(List<SyncNextTask> items, DateTimeOffset now, out bool tombstoned)
     {
-        HashSet<Guid> consumed = _history.SelectMany(checklist => checklist.Tasks).Select(task => task.Id).ToHashSet();
-        if (Current.SessionStart is not null)
-        {
-            consumed.UnionWith(Current.Tasks.Select(task => task.Id));
-        }
+        HashSet<Guid> consumed = SessionConsumed.Ids(_history, Current);
 
         tombstoned = false;
         var result = new List<SyncNextTask>(items.Count);
@@ -1202,7 +1759,7 @@ public sealed partial class SessionTasksService : IDisposable
     private async Task ShowSharedDraftAsync()
     {
         bool categoriesAdded = TakeCategoriesFrom(_nextTasks);
-        Current = DraftFromShared(Current.SessionStart is null ? Current.CurrentId : null).Grouped(_categories);
+        Current = DraftFromShared(Current.SessionStart is null ? Current.CurrentId : null).Grouped(Categories);
         if (categoriesAdded)
         {
             await SaveCategoriesAsync();
@@ -1220,14 +1777,16 @@ public sealed partial class SessionTasksService : IDisposable
             .Select(task => new SessionTask(
                 task.Id, task.Title ?? string.Empty, task.DoneAt, task.Subtasks ?? [],
                 task.Category is string name ? _categories.FirstOrDefault(category => string.Equals(category.Name, name, StringComparison.OrdinalIgnoreCase))?.Id : null,
-                EstimateMinutes: task.EstimateMinutes, Note: task.Note, PlannedFor: task.PlannedFor))
+                EstimateMinutes: task.EstimateMinutes, Note: task.Note, PlannedFor: task.PlannedFor, Labels: task.Labels, LocalTo: task.LocalTo))
             .ToList();
         return new SessionChecklist(null, false, tasks, tasks.Any(task => !task.IsDone && task.Id == currentId) ? currentId : null);
     }
 
     // A task that comes with a category this device doesn't have gets it, with the name and colour it came with (ADR 24, 48).
     // A colour change counts as an edit of the category: it restamps the category's tasks (ReconcileNextTasks), so the colour on
-    // the category's most recently edited task is the latest one, and a category this device already has takes it.
+    // the category's most recently edited task is the latest one, and a category this device already has takes it. Not once the
+    // category has a colour stamp: those travel in the devices' category lists (ADR 62), and a task can carry an old colour with a new edit
+    // (an old Later item moved to Today), which would undo the recolour.
     private bool TakeCategoriesFrom(IEnumerable<SyncNextTask> tasks)
     {
         var categories = _categories.ToList();
@@ -1245,7 +1804,7 @@ public sealed partial class SessionTasksService : IDisposable
                 categories.Add(new TaskCategory(Guid.NewGuid(), group.Key, sent ?? TaskCategory.Palette[categories.Count % TaskCategory.Palette.Count]));
                 changed = true;
             }
-            else if (sent is not null && !string.Equals(categories[index].Color, sent, StringComparison.OrdinalIgnoreCase))
+            else if (sent is not null && categories[index].ColorEditedAt is null && !string.Equals(categories[index].Color, sent, StringComparison.OrdinalIgnoreCase))
             {
                 categories[index] = categories[index] with { Color = sent };
                 changed = true;
@@ -1302,6 +1861,8 @@ public sealed partial class SessionTasksService : IDisposable
                 && live.EstimateMinutes == task.EstimateMinutes
                 && string.Equals(live.Note, task.Note, StringComparison.Ordinal)
                 && live.PlannedFor == task.PlannedFor
+                && TaskLabels.TieText(live.Labels) == TaskLabels.TieText(task.Labels)
+                && live.LocalTo == task.LocalTo
                 && live.Position == position;
             if (same)
             {
@@ -1310,7 +1871,7 @@ public sealed partial class SessionTasksService : IDisposable
 
             items[task.Id] = new SyncNextTask(
                 task.Id, task.Title, task.DoneAt, task.Category, task.CategoryColor, task.Subtasks.Count > 0 ? task.Subtasks : null,
-                SharedListMerge.NextStamp(now, held), null, position, task.EstimateMinutes, task.Note, task.PlannedFor);
+                SharedListMerge.NextStamp(now, held), null, position, task.EstimateMinutes, task.Note, task.PlannedFor, TaskLabels.Clean(task.Labels), task.LocalTo);
             changed = true;
         }
 
@@ -1399,15 +1960,17 @@ public sealed partial class SessionTasksService : IDisposable
         return keep;
     }
 
-    private async Task TombstoneNextTasksAsync()
+    // The tasks that joined the session (all of the list's, before the task list) leave the shared next-session list.
+    private async Task TombstoneNextTasksAsync(IReadOnlySet<Guid> joining)
     {
         DateTimeOffset now = _time.GetUtcNow();
-        if (_nextTasks.All(task => task.DeletedAt is not null))
+        bool Leaves(SyncNextTask task) => task.DeletedAt is null && (_taskStore is null || joining.Contains(task.Id));
+        if (!_nextTasks.Any(Leaves))
         {
             return;
         }
 
-        _nextTasks = Pruned(_nextTasks.Select(task => task.DeletedAt is null ? task.Deleted(SharedListMerge.NextStamp(now, task)) : task), now);
+        _nextTasks = Pruned(_nextTasks.Select(task => Leaves(task) ? task.Deleted(SharedListMerge.NextStamp(now, task)) : task), now);
         await SaveNextTasksAsync();
     }
 
@@ -1415,13 +1978,18 @@ public sealed partial class SessionTasksService : IDisposable
     {
         DateTimeOffset keptFrom = now - SharedListMerge.TombstonesKept;
         return items
-            .Where(task => task.DeletedAt is not DateTimeOffset deletedAt || deletedAt > keptFrom)
+            .Where(task => task.DeletedAt is not DateTimeOffset deletedAt || deletedAt > keptFrom || task.LocalTo is not null)
             .OrderBy(task => task.Position)
             .ToList();
     }
 
     private Task SaveNextTasksAsync()
     {
+        if (_taskStore is not null)
+        {
+            return SendNextTasksToTaskStore();
+        }
+
         string data = Convert.ToBase64String(_protector.Protect(JsonSerializer.Serialize(_nextTasks, JsonOptions)));
         return _store.SaveAsync(NextTasksKey, new StoredCategories(data));
     }
@@ -1478,6 +2046,11 @@ public sealed partial class SessionTasksService : IDisposable
 
     private Task SaveCategoriesAsync()
     {
+        if (_taskStore is not null)
+        {
+            return SendCategoriesToTaskStore();
+        }
+
         string data = Convert.ToBase64String(_protector.Protect(JsonSerializer.Serialize(_categories, JsonOptions)));
         return _store.SaveAsync(CategoriesKey, new StoredCategories(data));
     }

@@ -41,8 +41,8 @@ class AbTypography(
     /** Smaller timers and numbers inside a card. */
     val timerSmall: TextStyle = numeral(22)
 
-    /** Page title. */
-    val title: TextStyle = display(32)
+    /** Page title (the boards' 30 px). */
+    val title: TextStyle = display(30)
 
     /** Headline inside a page. */
     val head: TextStyle = display(24)
@@ -85,6 +85,11 @@ class AbTypography(
             ThemeName.Paper -> AbTypography(
                 displayFamily = AbFonts.Newsreader, displayWeight = FontWeight.Medium, displaySpacing = 0.em,
                 numeralFamily = AbFonts.Newsreader, numeralWeight = FontWeight.Normal,
+            )
+            // E-Ink: the system sans in bold weights, which keep their strokes on a low-contrast screen.
+            ThemeName.EInk -> AbTypography(
+                displayFamily = FontFamily.Default, displayWeight = FontWeight.Bold, displaySpacing = 0.em,
+                numeralFamily = FontFamily.Default, numeralWeight = FontWeight.SemiBold,
             )
         }
     }

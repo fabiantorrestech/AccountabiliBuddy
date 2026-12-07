@@ -60,7 +60,7 @@ data class SyncFile(
     val defaultProfileId: String? = null,
     /** A PC's derived summary of the user's Beeminder goals (ADR 43); null without a token there or from an older app. */
     val beeminder: List<SyncBeeminderGoal>? = null,
-    /** A PC's noise player (ADR 42, 36): what it plays, for the watch's device switcher; null without sound files or from an older app. */
+    /** A device's noise player (ADR 42, 36; phones too, ADR 92): what it plays, for the other devices' lists; null without sound files or from an older app. */
     val noise: SyncNoise? = null,
     /** A phone's placement during a PC focus session (phase 11b): label, times and counts only; null from an older phone or when it has none. */
     val placement: SyncPlacement? = null,
@@ -96,9 +96,120 @@ data class SyncFile(
      * Null from a PC, from a QR file and from an app that predates it. Optional in the JSON, so older apps ignore it.
      */
     val steps: SyncSteps? = null,
+    /**
+     * A PC's work ended early by Start shutdown (ADR 65): today's ended windows and when they were last edited. Times only, never the
+     * reason. Null from a phone, a QR file and a PC that predates it. Optional in the JSON, so older apps ignore it (and keep nudging).
+     */
+    val workEnded: SyncWorkEnded? = null,
+    /**
+     * A PC's waits running in the background (ADR 66): each armed end's id, kind and ready time, times only (never the reason). Null
+     * from a phone, a QR file, a PC with none running and a PC that predates it. Optional in the JSON, so older apps ignore it.
+     */
+    val armedEnds: List<SyncArmedEnd>? = null,
+    /**
+     * The guidance mode this device chose (ADR 68): AccountabiliBuddy (guarding) or ProductaBuddy (companion only), mode and time only.
+     * Null for a default nobody chose and from an app that predates it. Optional in the JSON, so older apps ignore it (and keep guarding).
+     */
+    val guidance: SyncGuidance? = null,
+    /** ADR 72: a PC's own 90-day task history (never a session note or reason). */
+    val taskHistory: List<SyncTaskHistoryEntry>? = null,
+    /** ADR 72: the shared record of what was done with past sessions' open tasks. */
+    val pastSettled: List<SyncPastSettled>? = null,
+    /** ADR 72: the shared Auto-saved list. */
+    val autoSaved: List<SyncAutoSavedItem>? = null,
+    /** ADR 72: items on their way to the device chosen to keep them. */
+    val handovers: List<SyncHandover>? = null,
+    /** ADR 72: this device's receipts for the handovers it took in. */
+    val handoverAcks: List<SyncHandoverAck>? = null,
+    /**
+     * ADR 76: the task list's parts (`tasks`, `labels`, `views`, `taskLog`, `taskAccountSettings`), read leniently and cleaned like
+     * the PC's ([com.accountabilibuddy.shared.tasks.TaskJson.readParts]); null when the file carries none of them (an older app, a QR
+     * file, task lists not shared). Never in a QR file or in the copy a receiver keeps of this file.
+     */
+    val taskParts: com.accountabilibuddy.shared.tasks.TaskParts? = null,
+    /**
+     * ADR 79: the goal lists (`goals`, `goalAreas`, `goalEntries`, `goalReminders`, `goalReviews`), read leniently like the PC (an item this
+     * app cannot read is left out, one with a value it does not know is kept as written); null when the file carries none of them. Never in a
+     * QR file or in the copy a receiver keeps of this file.
+     */
+    val goalParts: SyncGoalParts? = null,
+    /** ADR 79: the year files (year, rolling PC, version) this device has merged, so month files can be removed. Ids and times only. */
+    val goalYearsMerged: List<SyncGoalYearMerged>? = null,
+    /**
+     * ADR 86: what this device holds and applied of each OTHER device's files, per method and per part. Ids, times and fixed codes only.
+     * Read leniently and cleaned ([SyncReceiptParts.clean]); never in a QR file, kept in the copy a receiver stores (it holds no text),
+     * never in a backup. Null from an app that predates it, in a QR file and while this device is alone in its group.
+     */
+    val receipts: List<SyncReceipt>? = null,
+    /**
+     * ADR 87: the user's session notes (text, the session start and focus profile id they were written in, the writing device's id, edit and
+     * deletion times), merged item by item ([SessionNoteRules]). Private text: only inside sealed files between the user's own devices, under
+     * "Sync task lists"; never in a QR file, never in the copy a receiver keeps of this file, never in a backup, never on the watch, never
+     * logged. Reasons never travel. Read leniently (an entry that can't be read is left out) and cleaned ([SessionNoteRules.clean]); null when
+     * the file carries none (an older app, a QR file). Appended last.
+     */
+    val sessionNotes: List<SyncSessionNote>? = null,
 ) {
     companion object {
         const val CURRENT_FORMAT_VERSION = 1
+    }
+}
+
+/**
+ * Work ended early on a PC (ADR 65): on [date] (its plan date), the [windows] of work parts ended early, each from the moment it was
+ * confirmed to the part's planned end. An empty list with a newer [editedAt] is an undo ("Back to work"). Across devices the newest
+ * [editedAt] for a date wins, as with [SyncLunch].
+ */
+data class SyncWorkEnded(val date: java.time.LocalDate, val windows: List<SyncWorkEndedWindow>, val editedAt: Instant) {
+    companion object {
+        /**
+         * The newest edit for [date] among [files]; null when none of them says anything about that date. An edit more than
+         * [SharedListMerge.FUTURE_LIMIT] past [now] (a device whose clock runs fast) is ignored, as on the PC.
+         */
+        fun newestFor(files: List<SyncFile>, date: java.time.LocalDate, now: Instant = Instant.now()): SyncWorkEnded? {
+            val limit = now.plus(SharedListMerge.FUTURE_LIMIT)
+            return files.mapNotNull { it.workEnded }.filter { it.date == date && !it.editedAt.isAfter(limit) }.maxByOrNull { it.editedAt }
+        }
+    }
+}
+
+/**
+ * The guidance mode a device chose (ADR 68): [mode] is [GUARDING] or [COMPANION] (a reader ignores one it doesn't know), [editedAt]
+ * when it was chosen. The newest edit wins on every device; [COMPANION] is looser, so it applies only after the receiver's own
+ * looser-change delay from [editedAt], and never during a session there.
+ */
+data class SyncGuidance(val mode: String, val editedAt: Instant) {
+    companion object {
+        const val GUARDING = "guarding"
+        const val COMPANION = "companion"
+    }
+}
+
+/** One stretch of work ended early: [start] (when it was confirmed) to [end] (the part's planned end). */
+data class SyncWorkEndedWindow(val start: Instant, val end: Instant)
+
+/**
+ * A wait running in the background on a PC (ADR 66): an end confirmed early that applies itself at [readyAt]. The phone shows it
+ * with Cancel, which reaches the PC as a [SyncAction.ARMED_CANCEL] naming [id].
+ */
+data class SyncArmedEnd(val id: String, val kind: String, val readyAt: Instant) {
+    /** "Session ends", "Work ends"…; a kind this app doesn't know reads "Ends". */
+    val label: String
+        get() = when (kind) {
+            END_SESSION -> "Session ends"
+            END_WORK_EARLY -> "Work ends"
+            STOP_FOR_TODAY -> "Work-hours guard stops"
+            PRE_WORK_DAY_OFF -> "Day off starts"
+            COMPANION -> "Switch to ProductaBuddy"
+            else -> "Ends"
+        }
+
+    companion object {
+        const val END_SESSION = "endSession"
+        const val END_WORK_EARLY = "endWorkEarly"
+        const val STOP_FOR_TODAY = "stopForToday"
+        const val PRE_WORK_DAY_OFF = "preWorkDayOff"
+        const val COMPANION = "companion"
     }
 }
 
@@ -107,8 +218,10 @@ data class SyncFile(
  * category's id is local to a device. The name is the user's own text: sealed in the files, never logged.
  *
  * @property color "#RRGGBB".
+ * @property colorEditedAt When the user last chose the colour; the newest choice wins on every device (ADR 62). Null: not recoloured since
+ *   that came in, older than any stamped colour.
  */
-data class SyncCategory(val name: String, val color: String)
+data class SyncCategory(val name: String, val color: String, val colorEditedAt: Instant? = null)
 
 /**
  * A past group key (ADR 56): the group id and AES-256-GCM key a group had before a removal re-keyed it. Devices keep a few of these
@@ -305,7 +418,17 @@ data class SyncSmartLevel(
  * A flexible lunch: when it started and ends. Every device takes the newest edit for the day. [editedAt] is when it
  * was last started, made longer or shorter, or ended early; null from a device that doesn't send it ([start] stands for it).
  */
-data class SyncLunch(val start: java.time.Instant, val end: java.time.Instant, val editedAt: java.time.Instant? = null) {
+data class SyncLunch(
+    val start: java.time.Instant,
+    val end: java.time.Instant,
+    val editedAt: java.time.Instant? = null,
+    /** The day's lunch in minutes, fixed when the first piece starts (ADR 88); null from an older app. */
+    val allowance: Int? = null,
+    /** The earlier pieces that were counted (ADR 88); null when unknown (an older app), empty when none. */
+    val counted: List<LunchPiece>? = null,
+    /** The only piece was discarded (ADR 88): a zero-length record that still marks the day as taken. */
+    val discarded: Boolean = false,
+) {
     /** What two devices' lunches are compared by: the newer one wins. */
     val lastEdit: java.time.Instant get() = editedAt ?: start
 }
@@ -343,7 +466,10 @@ data class SyncAction(
         /** Change the day plan (ADR 42, 19); taken only within a day. */
         const val DAY_PLAN_EDIT = "dayPlanEdit"
 
-        /** Control a PC's noise player (ADR 42, 36); [text] is `{ "op": "toggle|next|prev|volume", "value": 0.0-1.0? }`; a PC takes it only within 2 minutes. */
+        /**
+         * Control another device's noise player (ADR 42, 36; any device to any device, ADR 92); [text] is
+         * `{ "op": "toggle|next|prev|volume|play|pause", "value": 0.0-1.0? }` ([SyncNoiseOps]); the target takes it only within 2 minutes.
+         */
         const val NOISE = "noise"
 
         /**
@@ -358,6 +484,18 @@ data class SyncAction(
 
         /** Put a PC's running session's tasks in a new order (ADR 48): [text] `{ "order": ["task id", ...] }`. */
         const val TASK_REORDER = "taskReorder"
+
+        /**
+         * Classify one of a PC's calendar events, or make a keyword rule from it (ADR 64): [text] JSON
+         * `{ "title", "start", "end", "scope": "this|series|keyword", "choice": "category|dontClassify|automatic", "categoryId"?, "keyword"? }`; a PC takes it only within a day.
+         */
+        const val CLASSIFY_EVENT = "classifyEvent"
+
+        /**
+         * Cancel a wait running in the background on a PC (ADR 66): [item] is the armed end's id ([SyncArmedEnd.id]). Stricter, so
+         * the PC takes it whenever it arrives while still armed, and answers "too late" once it applied.
+         */
+        const val ARMED_CANCEL = "armedCancel"
 
         /** The kinds that change a PC's running session's tasks (a PC answers them in its results). */
         val TASK_KINDS: Set<String> = setOf(TASK_ADD, TASK_EDIT, TASK_REORDER)
@@ -389,6 +527,12 @@ data class SyncRunning(
     val planningEndsAt: java.time.Instant? = null,
     /** ADR 60: the PC signalled it was going off with this session running. Optional (older builds leave it out). */
     val offSince: java.time.Instant? = null,
+    /**
+     * ADR 85, optional (older apps leave it out): when the SESSION started. A session is cut into pieces at every away stretch, so the open
+     * piece's start moves; this does not. Readers key per-session state (work-use uses, the placement record) on it, falling back to the open
+     * piece's start for an older file.
+     */
+    val sessionStartedAt: java.time.Instant? = null,
 ) {
     /**
      * Still worth showing at [now] (a PC that went off mid-session stops counting down): before the end of its phase and

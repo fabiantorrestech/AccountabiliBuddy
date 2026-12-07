@@ -10,18 +10,18 @@
              x:DataType="vm:SettingsViewModel">
     <!-- The Settings list's content for Your day, Sleep, Focus sessions, Alerts &amp; on-screen, Appearance and App &amp; data
          (the shell, SettingsShellView, holds the list, the Save bar and the rows that are pages of their own). One row's
-         cards show at a time; Rows[i] is the list's row, and its SearchArea names let search open it. -->
+         cards show at a time, picked by the row's section (SettingsSectionIs), and its SearchArea names let search open it. -->
     <!-- The pages are panels of rows (Themes/AbStyles.axaml: sPanel, sRow, sTitle, sHint, sGroup, CheckBox.sw). -->
     <ScrollViewer x:Name="SectionsScroller">
         <StackPanel Margin="0,0,16,24" Spacing="12" MaxWidth="760" HorizontalAlignment="Left">
             <!-- Your day: each group of settings is a panel of rows (a title, a Muted line, the control on the right). -->
-            <StackPanel Spacing="12" IsVisible="{Binding Rows[0].IsSelected}"
-                        search:SearchArea.Name="Your day" search:SearchArea.SettingsGroup="0">
+            <StackPanel Spacing="12" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.YourDay}}"
+                        search:SearchArea.Name="Your day" search:SearchArea.SettingsGroup="YourDay">
                 <StackPanel Spacing="6" search:SearchArea.Name="Steer me to start" IsVisible="{Binding HasStartNudge}">
                     <TextBlock Classes="sGroup" Text="Steer me to start" />
                     <Border Classes="sPanel" DataContext="{Binding StartNudge}" x:DataType="vm:StartNudgeViewModel">
                         <StackPanel Margin="0,0,0,-1">
-                            <Border Classes="sRow">
+                            <Border Classes="sRow" IsVisible="{Binding !IsCompanion}">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="During work parts with no session, open Today with the task box ready when I arrive" VerticalAlignment="Center" />
                                     <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding IsOn}" VerticalAlignment="Center"
@@ -31,17 +31,17 @@
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="On my first arrival of a workday, ask how many hours I hope to get done, what's first, then start (start-of-day assistant)" VerticalAlignment="Center" />
-                                    <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding IsAssistantOn}" IsEnabled="{Binding IsOn}" VerticalAlignment="Center"
+                                    <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding IsAssistantOn}" IsEnabled="{Binding CanSetAssistant}" VerticalAlignment="Center"
                                               AutomationProperties.Name="Start-of-day assistant" />
                                 </Grid>
                             </Border>
-                            <Border Classes="sRow">
+                            <Border Classes="sRow" IsVisible="{Binding !IsCompanion}">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Ask again every" VerticalAlignment="Center" />
                                     <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:StartNudgeViewModel.RepeatNames}" SelectedIndex="{Binding RepeatIndex}" MinWidth="140" />
                                 </Grid>
                             </Border>
-                            <Border Classes="sRow">
+                            <Border Classes="sRow" IsVisible="{Binding !IsCompanion}">
                                 <TextBlock Classes="sHint"
                                            Text="It starts when you arrive: your first input in a work part, or after 10 minutes away. 5 minutes later with still no session, a card in front of everything asks you to start, or to say why not now (kept sealed on this computer for 14 days), and comes back until a session starts. Never during a session, a calendar event, a day off or once today's goal is met. The first arrival of a workday (before work starts too, never on a free day) opens the start-of-day assistant in front of everything instead, once a day: your hours for today (raising applies at once, lowering waits like any looser change), up to 3 first tasks, then Start with your remembered length. Not now works the same: a reason, then it asks again." />
                             </Border>
@@ -150,7 +150,7 @@
                 </StackPanel>
 
                 <!-- ADR 27: a personal computer can hold dev tools during the plan's work parts. -->
-                <StackPanel Spacing="6" search:SearchArea.Name="Work hours on this computer" IsVisible="{Binding HasWorkHours}">
+                <StackPanel Spacing="6" search:SearchArea.Name="Work hours on this computer" IsVisible="{Binding ShowsWorkHours}">
                     <TextBlock Classes="sGroup" Text="Work hours on this computer" />
                     <Border Classes="sPanel" DataContext="{Binding WorkHours}" x:DataType="vm:WorkHoursViewModel">
                         <StackPanel Margin="0,0,0,-1">
@@ -173,6 +173,8 @@
                                     <TextBlock Classes="sTitle" Text="{Binding StopWaitText}" />
                                     <TextBox Text="{Binding StopReason}" PlaceholderText="Why stop today? (the same reason length as ending a session early)" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="{Binding ArmStopText}" Command="{Binding ArmStopCommand}" IsVisible="{Binding CanArmStop}"
+                                                ToolTip.Tip="Keep going: the guard stops by itself when the wait is over. Cancel any time from Today or the on-screen tile." />
                                         <Button Content="Stop for today" Command="{Binding ConfirmStopCommand}" />
                                         <Button Content="Cancel" Command="{Binding CancelStopCommand}" />
                                     </StackPanel>
@@ -303,7 +305,7 @@
                                         <TextBlock Classes="sHint"
                                                    Text="5 minutes or more. Links are also checked when you press Refresh calendars and when the window opens. Google accounts check for changes every 30 seconds." />
                                     </StackPanel>
-                                    <TextBox Grid.Column="1" Text="{Binding CalendarRefreshMinutes}" Width="90" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Text="{Binding CalendarRefreshMinutes, UpdateSourceTrigger=LostFocus}" Width="90" VerticalAlignment="Center" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
@@ -314,7 +316,7 @@
                                             <TextBlock TextWrapping="Wrap" Text="In your own Google Cloud project:" />
                                             <TextBlock TextWrapping="Wrap" Text="1. Turn on the Google Calendar API (and the Google Drive API for Drive sync)." />
                                             <TextBlock TextWrapping="Wrap" Text="2. Set up the OAuth consent screen and add yourself as a test user." />
-                                            <TextBlock TextWrapping="Wrap" Text="3. Add the scopes: Calendar read-only (and drive.file for Drive sync)." />
+                                            <TextBlock TextWrapping="Wrap" Text="3. Add the scopes: Calendar read-only, calendar.app.created for task reminders (and drive.file for Drive sync)." />
                                             <TextBlock TextWrapping="Wrap" Text="4. Create an OAuth client of type Desktop app." />
                                             <TextBlock TextWrapping="Wrap" Text="5. Paste its client ID and secret below." />
                                             <TextBlock TextWrapping="Wrap" Margin="0,4,0,0"
@@ -326,8 +328,8 @@
                             </Border>
                             <Border Classes="sRow">
                                 <StackPanel Spacing="8">
-                                    <TextBox Text="{Binding GoogleClientId}" PlaceholderText="Client ID (…apps.googleusercontent.com)" />
-                                    <TextBox Text="{Binding GoogleClientSecret}" PasswordChar="•" PlaceholderText="{Binding GoogleClientSecretHint}" />
+                                    <TextBox Text="{Binding GoogleClientId, UpdateSourceTrigger=LostFocus}" PlaceholderText="Client ID (…apps.googleusercontent.com)" />
+                                    <TextBox Text="{Binding GoogleClientSecret, UpdateSourceTrigger=LostFocus}" PasswordChar="•" PlaceholderText="{Binding GoogleClientSecretHint}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -336,8 +338,8 @@
             </StackPanel>
 
             <!-- Sleep -->
-            <StackPanel Spacing="12" IsVisible="{Binding Rows[1].IsSelected}"
-                        search:SearchArea.Name="Sleep" search:SearchArea.SettingsGroup="1">
+            <StackPanel Spacing="12" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Sleep}}"
+                        search:SearchArea.Name="Sleep" search:SearchArea.SettingsGroup="Sleep">
                 <TextBlock Classes="sHint" Margin="4,0,0,0"
                            Text="Your bedtime and wake time. The day bar runs from wake time to bedtime and shades the night; staying up past bedtime shades the lost sleep red. From when going to bed would give your sleep goal, a line on screen counts down the sleep you'll get if you go now, with your wake time (green down to an hour under the goal, yellow down to three hours under, red below), and a reminder pops up two hours before bedtime. Hold Ctrl+Alt over the on-screen window to change tonight's wake time. The times are the Sleep parts of your day plan. Can be changed during focus too, except turning sleep mode off: that waits like other looser changes and is refused during focus." />
                 <Border Classes="sPanel">
@@ -405,9 +407,10 @@
                     </StackPanel>
                 </Border>
 
-                <!-- ADR 38: the bedtime reminders, shared with the phone. -->
-                <TextBlock Classes="sGroup" Text="Bedtime reminders" />
-                <Border Classes="sPanel" DataContext="{Binding Reminders}" x:DataType="vm:BedtimeRemindersViewModel">
+                <!-- ADR 38: the bedtime reminders, shared with the phone. AccountabiliBuddy-only (ADR 69). -->
+                <TextBlock Classes="sGroup" Text="Bedtime reminders" IsVisible="{Binding !IsCompanion}" />
+                <Border Classes="sPanel" DataContext="{Binding Reminders}" x:DataType="vm:BedtimeRemindersViewModel"
+                        IsVisible="{Binding $parent[UserControl].((vm:SettingsViewModel)DataContext).IsCompanion, Converter={x:Static BoolConverters.Not}}">
                     <StackPanel Margin="0,0,0,-1">
                         <Border Classes="sRow">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
@@ -518,8 +521,8 @@
             </StackPanel>
 
             <!-- Focus sessions -->
-            <StackPanel Spacing="12" IsVisible="{Binding Rows[2].IsSelected}"
-                        search:SearchArea.Name="Focus sessions" search:SearchArea.SettingsGroup="2">
+            <StackPanel Spacing="12" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.FocusSessions}}"
+                        search:SearchArea.Name="Focus sessions" search:SearchArea.SettingsGroup="FocusSessions">
                 <StackPanel Spacing="6" search:SearchArea.Name="Quick session shortcut">
                     <TextBlock Classes="sGroup" Text="Starting" />
                     <Border Classes="sPanel">
@@ -630,51 +633,51 @@
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Focus (minutes)" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding FocusMinutes}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding FocusMinutes, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Short break (minutes)" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding ShortBreakMinutes}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding ShortBreakMinutes, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Long break (minutes)" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding LongBreakMinutes}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding LongBreakMinutes, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Long break every N cycles" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding CyclesBeforeLongBreak}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding CyclesBeforeLongBreak, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
-                <StackPanel Spacing="6" search:SearchArea.Name="Escalation">
+                <StackPanel Spacing="6" search:SearchArea.Name="Escalation" IsVisible="{Binding !IsCompanion}">
                     <TextBlock Classes="sGroup" Text="Escalation (seconds of continuous distraction)" />
                     <Border Classes="sPanel">
                         <StackPanel Margin="0,0,0,-1" IsEnabled="{Binding !IsLocked}">
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Notification after" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding NudgeSeconds}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding NudgeSeconds, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Screen overlay after" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding OverlaySeconds}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding OverlaySeconds, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Minimize / block after" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding EnforceSeconds}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding EnforceSeconds, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <!-- The computer types' "notice and overlay only" (ADR 22), e.g. on a work computer. -->
@@ -696,13 +699,13 @@
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Wait before you can end (seconds)" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding BypassWaitSeconds}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding BypassWaitSeconds, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                             <Border Classes="sRow">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Minimum reason length (characters)" VerticalAlignment="Center" />
-                                    <TextBox Grid.Column="1" Text="{Binding MinReasonLength}" Width="90" />
+                                    <TextBox Grid.Column="1" Text="{Binding MinReasonLength, UpdateSourceTrigger=LostFocus}" Width="90" />
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -720,7 +723,7 @@
                                         <TextBlock Classes="sHint"
                                                    Text="Removing a block rule, adding an allow rule or an unlock option, or lowering any wait counts down this long first, and never takes effect during a session. Stricter changes apply at once. Shortening this wait counts down too." />
                                     </StackPanel>
-                                    <TextBox Grid.Column="1" Text="{Binding LooseningDelayMinutes}" Width="90" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Text="{Binding LooseningDelayMinutes, UpdateSourceTrigger=LostFocus}" Width="90" VerticalAlignment="Center" />
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -729,8 +732,8 @@
             </StackPanel>
 
             <!-- Alerts & on-screen -->
-            <StackPanel Spacing="12" IsVisible="{Binding Rows[4].IsSelected}"
-                        search:SearchArea.Name="Alerts &amp; on-screen" search:SearchArea.SettingsGroup="4">
+            <StackPanel Spacing="12" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.AlertsAndOnScreen}}"
+                        search:SearchArea.Name="Alerts &amp; on-screen" search:SearchArea.SettingsGroup="AlertsAndOnScreen">
                 <StackPanel Spacing="6" search:SearchArea.Name="Animations" IsVisible="{Binding HasMotion}">
                     <TextBlock Classes="sGroup" Text="Animations" />
                     <Border Classes="sPanel" DataContext="{Binding Motion}" x:DataType="vm:MotionViewModel">
@@ -742,6 +745,23 @@
                                         <TextBlock Classes="sHint" Text="Pages fade and slide in when you open a page, cards ease their colour and progress bars glide. Off shows every change at once." />
                                     </StackPanel>
                                     <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:MotionViewModel.SpeedNames}" SelectedIndex="{Binding SpeedIndex}" MinWidth="140" VerticalAlignment="Center" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Spacing="6" search:SearchArea.Name="Touchpad swipe" IsVisible="{Binding HasMotion}">
+                    <TextBlock Classes="sGroup" Text="Touchpad swipe" />
+                    <Border Classes="sPanel" DataContext="{Binding Motion}" x:DataType="vm:MotionViewModel">
+                        <StackPanel Margin="0,0,0,-1">
+                            <Border Classes="sRow">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Classes="sTitle" Text="Swipe direction" />
+                                        <TextBlock Classes="sHint" Text="{x:Static vm:MotionViewModel.SwipeHint}" />
+                                    </StackPanel>
+                                    <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:MotionViewModel.SwipeNames}" SelectedIndex="{Binding SwipeIndex}" MinWidth="140" VerticalAlignment="Center" />
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -799,6 +819,11 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
+
+                <!-- Task reminders and Task reminders ring on (Tasks redesign Phase 7): only while the task list is the source. -->
+                <Panel IsVisible="{Binding TaskReminderAlerts, Converter={x:Static ObjectConverters.IsNotNull}}">
+                    <views:TaskReminderAlertsView DataContext="{Binding TaskReminderAlerts}" />
+                </Panel>
 
                 <StackPanel Spacing="6" search:SearchArea.Name="Noise player" IsVisible="{Binding HasNoisePlayer}">
                     <TextBlock Classes="sGroup" Text="Noise player" />
@@ -1068,8 +1093,8 @@
                 </ContentControl>
             </StackPanel>
 
-            <StackPanel Spacing="16" IsVisible="{Binding Rows[7].IsSelected}"
-                        search:SearchArea.Name="Appearance" search:SearchArea.SettingsGroup="7">
+            <StackPanel Spacing="16" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Appearance}}"
+                        search:SearchArea.Name="Appearance" search:SearchArea.SettingsGroup="Appearance">
                 <StackPanel DataContext="{Binding Appearance}" x:DataType="vm:AppearanceViewModel"
                             IsVisible="{Binding $parent[UserControl].((vm:SettingsViewModel)DataContext).HasAppearance}">
                     <views:AppearanceView />
@@ -1077,8 +1102,10 @@
             </StackPanel>
 
             <!-- App & data -->
-            <StackPanel Spacing="12" IsVisible="{Binding Rows[8].IsSelected}"
-                        search:SearchArea.Name="App &amp; data" search:SearchArea.SettingsGroup="8">
+            <StackPanel Spacing="12" IsVisible="{Binding SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.AppAndData}}"
+                        search:SearchArea.Name="App &amp; data" search:SearchArea.SettingsGroup="AppAndData">
+                <!-- ADR 68, 69: the app mode on all devices, and where the two modes' own settings differ. -->
+                <views:GuidanceModeSwitch DataContext="{Binding GuidancePage}" />
                 <StackPanel Spacing="6" search:SearchArea.Name="Computer type">
                     <TextBlock Classes="sGroup" Text="Computer type" />
                     <Border Classes="sPanel">
@@ -1108,7 +1135,21 @@
                     <TextBlock Classes="sGroup" Text="Backup" />
                     <Border Classes="sPanel" Padding="18,14">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="Save your profiles, settings, calendars and history to a file, or restore them from one, e.g. on a new PC." Classes="sHint" />
+                            <ItemsControl ItemsSource="{Binding BackupCards}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Spacing="18" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:BackupKindCardViewModel">
+                                        <views:BackupKindCard />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Separator Margin="0,6" />
+                            <TextBlock Text="Full backup and history" Classes="sTitle" />
+                            <TextBlock Text="Everything in one file, including the activity history (export and import only; it isn't backed up automatically)." Classes="sHint" TextWrapping="Wrap" />
                             <views:BackupPanel DataContext="{Binding Backup}" />
                         </StackPanel>
                     </Border>
@@ -1125,7 +1166,7 @@
                                 </StackPanel>
                             </Border>
                             <!-- Off: History keeps only times, apps, sites and their sections (ADR 22, the Work computer type). -->
-                            <Border Classes="sRow">
+                            <Border Classes="sRow" IsVisible="{Binding !IsCompanion}">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                     <TextBlock Classes="sTitle" Text="Keep window titles, full addresses and screen text in History (encrypted). Off: only times, apps, sites and their sections" VerticalAlignment="Center" />
                                     <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding KeepTitlesAndAddresses}" VerticalAlignment="Center"

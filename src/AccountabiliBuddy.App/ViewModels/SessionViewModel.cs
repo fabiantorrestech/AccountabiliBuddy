@@ -1,6 +1,8 @@
 using AccountabiliBuddy.App.Services;
+using AccountabiliBuddy.App.Services.Sync;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Storage;
+using AccountabiliBuddy.Core.Sync;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -78,6 +80,13 @@ public sealed partial class SessionViewModel : ObservableObject
     [ObservableProperty]
     public partial LunchCardViewModel? Lunch { get; set; }
 
+    /// <summary>
+    /// The Tasks page, for Today's own task sections ("Today Tue 11/10": This session, Queued, Reminders due today, Finished today, the
+    /// same rows as the Tasks page); set by the app. Null hides them.
+    /// </summary>
+    [ObservableProperty]
+    public partial TasksViewModel? TaskPage { get; set; }
+
     /// <summary>"Day off on this computer · Undo" after the Pre-Work window's day off.</summary>
     [ObservableProperty]
     public partial DayOffCardViewModel? DayOff { get; set; }
@@ -116,17 +125,42 @@ public sealed partial class SessionViewModel : ObservableObject
         StartShutdownHandler?.Invoke();
     }
 
+    /// <summary>"Back to work" shows (ADR 65): work was ended early and the ended part's planned time still runs. Set by the app.</summary>
+    [ObservableProperty]
+    public partial bool CanGoBackToWork { get; set; }
+
+    /// <summary>"Back to work" (set by the app): the ended work is work again at once, with no wait (stricter).</summary>
+    public Func<Task>? BackToWorkHandler { get; set; }
+
+    [RelayCommand]
+    private async Task BackToWork()
+    {
+        if (BackToWorkHandler is not null)
+        {
+            await BackToWorkHandler();
+        }
+    }
+
     /// <summary>The shutdown card takes the main card's place, unless a session runs (started from a hotkey, the tray or the popup).</summary>
     public bool ShowsShutdown => Shutdown is not null && !IsSessionActive;
 
     /// <summary>Today's deep work against the daily goal (redesign phase 4); null hides the card.</summary>
     public GoalCardViewModel? Goal { get; set; }
 
+    /// <summary>
+    /// Today's goals on the Today sidebar (round 2 R5): the goals with Show on Today, plus <see cref="Goal"/> for Deep work's daily goal.
+    /// Set by the app before the sidebar is made; null where there are no goals (the sidebar then falls back to <see cref="Goal"/>).
+    /// </summary>
+    public TodayGoalsViewModel? TodayGoals { get; set; }
+
     /// <summary>The "This is week N of M" switch (ADR 47); shows only while the weeks repeat in a cycle of more than one.</summary>
     public WeekCardViewModel? Week { get; set; }
 
-    /// <summary>The daily steps a paired phone shares (the ring card in the side column); null hides it.</summary>
-    public StepsCardViewModel? Steps { get; set; }
+    /// <summary>Which of the session card and This session are drawn in the layout of the day's state (TD1; set by the app; null = both).</summary>
+    public TodayMainColumnViewModel? MainColumn { get; set; }
+
+    /// <summary>The one-time "Steps now live in Goals" card (TD1; set by the app; null = none).</summary>
+    public StepsMovedCardViewModel? StepsMoved { get; set; }
 
     /// <summary>The user's Beeminder goals (ADR 43, read only); null hides the card, as does having no token.</summary>
     public BeeminderViewModel? Beeminder { get; set; }
@@ -180,6 +214,9 @@ public sealed partial class SessionViewModel : ObservableObject
     /// <summary>The quiet "Overlay hidden" line and the "Overlay turned off from the panel" card on Today.</summary>
     public OverlayStatusViewModel? OverlayStatus { get; init; }
 
+    /// <summary>Waits running in the background, with Cancel (ADR 66): Today's banner.</summary>
+    public RunningWaitsViewModel? RunningWaits { get; init; }
+
     /// <summary>Today's plan, for the "next scheduled" line.</summary>
     public DayBarViewModel? Day
     {
@@ -194,6 +231,7 @@ public sealed partial class SessionViewModel : ObservableObject
                     if (e.PropertyName == nameof(DayBarViewModel.StatusText))
                     {
                         OnPropertyChanged(nameof(IdleNextText));
+                        OnPropertyChanged(nameof(IdleCardLine));
                     }
                 };
             }
@@ -217,6 +255,53 @@ public sealed partial class SessionViewModel : ObservableObject
             return text.Length == 0 || text.EndsWith('.') ? text : text + ".";
         }
     }
+
+    /// <summary>
+    /// ADR 85, R2: "Running on Pixel · 32 min left" while a session is live on another device and none runs here; empty otherwise. It
+    /// takes the place of the start card's line and greys Start (<see cref="CanStartHere"/>); the card keeps its skeleton.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasElsewhere), nameof(CanStartHere))]
+    public partial string ElsewhereText { get; set; } = string.Empty;
+
+    /// <summary>R3: "Pixel's session last heard from 2:05 PM", the muted line when that phone's session went quiet (Start works again); empty otherwise.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStaleLine))]
+    public partial string StaleText { get; set; } = string.Empty;
+
+    /// <summary>The device's name and the rest ("32 min left · paused") apart, so the card trims the name and never the status.</summary>
+    [ObservableProperty]
+    public partial string ElsewhereName { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ElsewhereStatus { get; set; } = string.Empty;
+
+    public bool HasElsewhere => ElsewhereText.Length > 0;
+
+    public bool HasStaleLine => StaleText.Length > 0;
+
+    /// <summary>R1: Start is available here (no session is live on another device).</summary>
+    public bool CanStartHere => ElsewhereText.Length == 0;
+
+    /// <summary>R3: the phone's session that went quiet, if any (set by the app).</summary>
+    public Func<GroupSessionStale?>? StaleElsewhere { get; set; }
+
+    /// <summary>
+    /// Round 2 (Today's start card, brief §4.2): "Nothing running · next: Deep work at 1:00 PM", or "Nothing running" without a next
+    /// block.
+    /// </summary>
+    public string IdleCardLine
+    {
+        get
+        {
+            string next = IdleNextText.TrimEnd('.');
+            return next.Length == 0 ? "Nothing running" : $"Nothing running · next: {next}";
+        }
+    }
+
+    /// <summary>The Today sidebar (round 2): set by the app; null draws only its rail.</summary>
+    [ObservableProperty]
+    public partial TodaySidebarViewModel? Sidebar { get; set; }
 
     /// <summary>Today's "Next up" card: the next two plan parts (set by the app).</summary>
     public NextUpViewModel? NextUp { get; set; }
@@ -281,6 +366,12 @@ public sealed partial class SessionViewModel : ObservableObject
             return;
         }
 
+        if (!CanStartHere)
+        {
+            ErrorMessage = ElsewhereText;
+            return;
+        }
+
         if (!TryParseOptionalPositive(PomodoroCycles, out int? cycles))
         {
             ErrorMessage = "Cycles must be a whole number above 0, or blank to run until you stop it.";
@@ -297,6 +388,12 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         if (QuickStart.SelectedProfile is not { } profile || IsSessionActive)
         {
+            return;
+        }
+
+        if (!CanStartHere)
+        {
+            ErrorMessage = ElsewhereText;
             return;
         }
 
@@ -329,6 +426,7 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         QuickSessionViewModel old = QuickStart;
         QuickStart = _quickSession.CreateStartControls();
+        QuickStart.BlockedText = ElsewhereText.Length > 0 ? ElsewhereText : null;
         old.Dispose();
     }
 
@@ -355,6 +453,19 @@ public sealed partial class SessionViewModel : ObservableObject
         EndSessionText = state.IsTest ? "End test" : "End session…";
         StatusTitle = SessionStatusFormatter.Title(state, profileName);
         StatusDetail = SessionStatusFormatter.Detail(state, _sessions.Now);
+        RefreshElsewhere(state);
+    }
+
+    // ADR 85: a session live on another device (R2) greys Start; a quiet phone session (R3) only adds a muted line.
+    private void RefreshElsewhere(SessionState state)
+    {
+        GroupSessionLive? live = state.IsActive ? null : _sessions.StartBlockedBy;
+        ElsewhereText = live is null ? string.Empty : SessionElsewhereText.Running(live, _sessions.Now);
+        ElsewhereName = live?.Name ?? string.Empty;
+        ElsewhereStatus = live is null ? string.Empty : SessionElsewhereText.Detail(live, _sessions.Now);
+        QuickStart.BlockedText = live is null ? null : ElsewhereText;
+        GroupSessionStale? stale = live is null && !state.IsActive ? StaleElsewhere?.Invoke() : null;
+        StaleText = stale is null ? string.Empty : SessionElsewhereText.LastHeard(stale, _sessions.TimeProvider.LocalTimeZone);
     }
 
     private static bool TryParseOptionalPositive(string text, out int? value)

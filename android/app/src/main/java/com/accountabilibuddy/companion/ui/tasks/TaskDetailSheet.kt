@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -33,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.outlined.Close
+import com.accountabilibuddy.companion.ui.abVerticalScroll
 import com.accountabilibuddy.companion.ui.kit.AbQuietIconButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +75,10 @@ fun TaskDetailSheet(
     onDismiss: () -> Unit,
     /** True on a tablet: the details fill a pane beside the list instead of rising as a sheet. Everything else is the same. */
     inline: Boolean = false,
+    /** The category menu's "New category…". */
+    onCreateCategory: ((String) -> Choice)? = null,
 ) {
-    TaskDetailSheetBody(detail, categories, actions, onCommit, onDismiss, inline)
+    TaskDetailSheetBody(detail, categories, actions, onCommit, onDismiss, inline, onCreateCategory)
 }
 
 @Composable
@@ -87,6 +89,7 @@ private fun TaskDetailSheetBody(
     onCommit: (before: TaskFields, after: TaskFields) -> Unit,
     onDismiss: () -> Unit,
     inline: Boolean,
+    onCreateCategory: ((String) -> Choice)?,
 ) {
     val colors = Ab.colors
     val commitTo by rememberUpdatedState(onCommit)
@@ -143,7 +146,7 @@ private fun TaskDetailSheetBody(
 
     val running = detail.ref.kind == TaskKind.Running
     val body: @Composable ColumnScope.() -> Unit = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.abVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (inline) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AbSectionLabel(detail.label, Modifier.weight(1f))
@@ -158,7 +161,7 @@ private fun TaskDetailSheetBody(
             if (detail.editsDetails || detail.hasDueDate) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (detail.editsDetails) {
-                        TaskCategoryMenu(categories, draft.category, onSelect = { choice -> change(draft.copy(category = choice?.name, categoryColor = choice?.color)) })
+                        TaskCategoryMenu(categories, draft.category, onCreate = onCreateCategory, onSelect = { choice -> change(draft.copy(category = choice?.name, categoryColor = choice?.color)) })
                     }
                     if (detail.hasDueDate) DueDateMenu(draft.dueOn, onChange = { change(draft.copy(dueOn = it)) })
                 }

@@ -19,10 +19,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.key
 import androidx.compose.ui.unit.dp
+import com.accountabilibuddy.companion.ui.kit.AbInfoBanner
 import com.accountabilibuddy.companion.ui.shell.LocalExpanded
 import com.accountabilibuddy.companion.ui.theme.Ab
 import androidx.compose.ui.Modifier
@@ -51,7 +54,8 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 
 /**
- * Tasks (ADR 24, 30, 48, 50): the running session's checklist or the next session's tasks, Come back to, Later and Done today.
+ * Tasks on a tablet, and on a phone whose task list isn't in use yet (a phone otherwise shows
+ * [com.accountabilibuddy.companion.ui.tasks.page.TasksPageHost], round 2 R7.3). ADR 24, 30, 48, 50: the running session's checklist or the next session's tasks, Come back to, Later and Done today.
  * This is the host of the redesigned pane: it reads the lists, keeps what the screen remembers (the chip, the search, which
  * groups are open, which task's details are showing) and gives the list to [TasksPane] and a task's details to [TaskDetailSheet];
  * every change goes through [TasksController], which decides whether it is made here or asked of the PC.
@@ -59,12 +63,35 @@ import java.time.Instant
  * The search text, the typed task and the details live in memory only (never in the saved state, never logged).
  */
 @Composable
-fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
+fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState, onOpenToday: () -> Unit = {}, onOpenSettings: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as CompanionApp
+    // Round 2 R7.3 + R7.5: phones and tablets show the redesigned page (one page per bin, label or tag; a tablet at its own sizes)
+    // once the one task list is the source. This older pane stays only for a device whose task list isn't in use (its one-time
+    // migration was refused, Q610).
+    if (app.taskModel.isActive) {
+        com.accountabilibuddy.companion.ui.tasks.page.TasksPageHost(controlPc, snackbar, onOpenToday, onOpenSettings)
+        return
+    }
+    // R7.2 review item 2: the task list can't be opened this run: nothing to show or edit, and nothing is lost.
+    if (app.taskModel.isClosed) {
+        AbInfoBanner(
+            "Your task list couldn't be opened on this phone, so Tasks is closed for now. Nothing was deleted: it's kept as it was and " +
+                "opened again at the next start. Your other devices still have their lists.",
+            modifier = Modifier.padding(16.dp),
+            icon = Icons.Outlined.Info,
+        )
+        return
+    }
+
     val scope = rememberCoroutineScope()
     val nextTasks by app.sharedLists.nextTasks.collectAsState()
     val parked by app.sharedLists.parked.collectAsState()
     val later by app.sharedLists.later.collectAsState()
+    // ADR 72: other PCs' unfinished past tasks and the shared Auto-saved list.
+    val unfinished by app.sharedLists.unfinished.collectAsState()
+    val autoSaved by app.sharedLists.autoSaved.collectAsState()
+    val ownCategories by app.taskCategories.categories.collectAsState()
+    val savedFilters by app.taskFilterPresets.presets.collectAsState()
     val received by app.sync.received.collectAsState()
     val pending by app.actions.pending.collectAsState()
     // Looked at again every half minute: a session that ended on the PC stops being "running" here too.
@@ -76,6 +103,11 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
     }
 
     var category by rememberSaveable { mutableStateOf<String?>(null) }
+    // The category new tasks go in: the chip presets it, as it always decided it; a pick after that stays until the chip changes.
+    var newTaskCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(category) { newTaskCategory = category }
+    var managingCategories by rememberSaveable { mutableStateOf(false) }
+    var managingFilters by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var laterOpen by rememberSaveable { mutableStateOf(false) }
     var doneOpen by rememberSaveable { mutableStateOf(false) }
@@ -85,12 +117,14 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
     var addingToday by remember { mutableStateOf<TaskRowModel?>(null) }
     var held by remember { mutableStateOf<Pair<String, Choice?>?>(null) }
 
+    // ADR 89 (LB1c): the old pane shows what this phone shows of the labels and tags.
+    val scopeView = com.accountabilibuddy.companion.ui.tasks.rememberScopeView(app)
     val pc = TasksPc.of(controlPc, received, now, app.runningTaskEdits.isAvailable)
     val comebacks = OpenComebacks.of(parked, received, now)
     // Items whose "Add to Today" waits for a PC's answer: shown as sent, and not sent again.
     val waiting = app.todayHandoff.waitingIds(pending)
-    val model = TasksModel.build(nextTasks, pc, pending, comebacks, parked, later, waiting, received, category, search, now)
-    val chip = category?.let { name -> model.categories.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+    val model = TasksModel.build(nextTasks, pc, pending, comebacks, parked, later, waiting, received, category, search, now, ownCategories = ownCategories, shareCategories = app.sync.sharesTaskLists(), unfinished = unfinished, autoSaved = autoSaved, scope = scopeView)
+    val chip = newTaskCategory?.let { name -> model.categories.firstOrNull { it.name.equals(name, ignoreCase = true) } }
 
     val controller = remember(app, snackbar) {
         TasksController(app) { message, undo ->
@@ -123,7 +157,11 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
     )
 
     val tasksList: @Composable () -> Unit = {
+    // R7.2 review item 3: a PC older than the one task list; its task edits don't reach a phone on the task list (Q583). R7.3b: a
+    // line per device, an × that closes it for 3 days (the same notice, and the same close, as the phone's Tasks page).
+    val updateNotice = com.accountabilibuddy.companion.ui.tasks.page.rememberTaskUpdateNotice(received.map { it.file }, app.taskModel.isActive && app.sync.sharesTaskLists())
     TasksPane(
+        notice = updateNotice,
         model = model, pc = pc, comebackOldPc = comebacks.legacySource,
         // The newest PC's version says whether Later reaches it (the received copy keeps no Later list to look at).
         laterOldPc = com.accountabilibuddy.companion.sync.PcFileControl.pcs(received).firstOrNull()?.file?.device
@@ -148,16 +186,49 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
         onAddLater = { text -> controller.addLater(text, chip) },
         // Not narrowed by the chip or the search; what is already on its way to a PC or belongs to an older PC can't be taken.
         pickRows = {
-            TasksModel.build(nextTasks, pc, pending, comebacks, parked, later, waiting, received, null, "", now)
+            TasksModel.build(nextTasks, pc, pending, comebacks, parked, later, waiting, received, null, "", now, ownCategories = ownCategories, shareCategories = app.sync.sharesTaskLists(), scope = scopeView)
                 .let { all -> all.comeBacks + all.later }
                 .filter { row -> !row.sending && !row.readOnly }
         },
         onPick = { row -> if (controller.needsReason(pc)) addingToday = row else controller.addToToday(row.ref, pc) },
+        savedFilters = savedFilters,
+        onApplyFilter = { preset ->
+            category = com.accountabilibuddy.shared.tasks.OldPaneScopes.presetCategory(preset.category, scopeView)
+            search = preset.search
+            if (preset.search.isNotEmpty()) searching = true
+        },
+        onSavedFilters = { managingFilters = true },
+        onCategories = { managingCategories = true },
+        newTaskCategory = {
+            com.accountabilibuddy.companion.ui.tasks.TaskCategoryDotMenu(
+                model.categories, newTaskCategory, onSelect = { newTaskCategory = it?.name }, onCreate = controller::createCategory,
+            )
+        },
     )
     }
 
+    if (managingCategories) {
+        com.accountabilibuddy.companion.ui.tasks.TaskCategoriesSheet(model.categories, controller, onDismiss = { managingCategories = false })
+    }
+    if (managingFilters) {
+        com.accountabilibuddy.companion.ui.tasks.SavedFiltersSheet(
+            savedFilters, category, search,
+            onSave = { name -> app.taskFilterPresets.save(name, category, search) },
+            onApply = { preset ->
+                // ADR 89: a preset made on a category another device keeps to itself applies without it.
+                category = com.accountabilibuddy.shared.tasks.OldPaneScopes.presetCategory(preset.category, scopeView)
+                search = preset.search
+                if (preset.search.isNotEmpty()) searching = true
+            },
+            onDelete = { app.taskFilterPresets.delete(it.id) },
+            onDismiss = { managingFilters = false },
+            categoryShown = scopeView::categoryShown,
+        )
+    }
+
     // The details of the task that was tapped, read fresh from the lists each time, so a sync that changes it shows here.
-    val detail = open?.let { ref -> detailOf(ref, nextTasks, later, pc, pending) }
+    val detailSource = com.accountabilibuddy.shared.tasks.OldPaneScopes.detailSource(nextTasks, later, pc?.checklist?.tasks.orEmpty(), scopeView)
+    val detail = open?.let { ref -> detailOf(ref, detailSource, pc, pending, model.categories) }
     LaunchedEffect(open, detail == null) { if (open != null && detail == null) open = null }
     val shown = open
     val details: @Composable (Boolean) -> Unit = { inline ->
@@ -169,6 +240,7 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
                 onCommit = { before, after -> controller.commit(shown, before, after, pc) },
                 onDismiss = { open = null },
                 inline = inline,
+                onCreateCategory = controller::createCategory,
             )
         }
     }
@@ -221,23 +293,23 @@ fun TasksScreen(controlPc: ReceivedDevice?, snackbar: SnackbarHostState) {
 }
 
 // The task [ref] as the sheet shows it, null when it is not on its list any more.
-private fun detailOf(ref: TaskRef, nextTasks: List<com.accountabilibuddy.shared.sync.SyncNextTask>, later: List<com.accountabilibuddy.shared.sync.SyncLaterItem>, pc: TasksPc?, pending: List<SyncAction>): TaskDetail? =
+private fun detailOf(ref: TaskRef, source: com.accountabilibuddy.shared.tasks.OldPaneScopes.DetailSource, pc: TasksPc?, pending: List<SyncAction>, categories: List<Choice>): TaskDetail? =
     when (ref.kind) {
-        TaskKind.Next -> nextTasks.firstOrNull { it.id == ref.id && !it.isDone }?.let { task ->
+        TaskKind.Next -> source.nextTasks.firstOrNull { it.id == ref.id && !it.isDone }?.let { task ->
             TaskDetail(
-                ref, "This session", TaskFields(task.title, task.subtasks.orEmpty(), task.estimateMinutes, task.note.orEmpty(), task.category, task.categoryColor, null),
+                ref, "This session", TaskFields(task.title, task.subtasks.orEmpty(), task.estimateMinutes, task.note.orEmpty(), task.category, currentColor(categories, task.category, task.categoryColor), null),
                 isDone = false, editsDetails = true, hasDueDate = false,
             )
         }
-        TaskKind.Later -> later.firstOrNull { it.id == ref.id && it.doneAt == null }?.let { item ->
+        TaskKind.Later -> source.later.firstOrNull { it.id == ref.id && it.doneAt == null }?.let { item ->
             TaskDetail(
-                ref, "Later", TaskFields(item.title, item.subtasks.orEmpty(), item.estimateMinutes, item.note.orEmpty(), item.category, item.categoryColor, item.dueOn),
+                ref, "Later", TaskFields(item.title, item.subtasks.orEmpty(), item.estimateMinutes, item.note.orEmpty(), item.category, currentColor(categories, item.category, item.categoryColor), item.dueOn),
                 isDone = false, editsDetails = true, hasDueDate = true,
             )
         }
-        TaskKind.Running -> pc?.checklist?.tasks?.firstOrNull { it.id == ref.id }?.let { task ->
+        TaskKind.Running -> if (pc == null) null else source.running.firstOrNull { it.id == ref.id }?.let { task ->
             TaskDetail(
-                ref, "${pc.name} session", TaskFields(task.title, task.subtasks, null, "", task.category, task.categoryColor, null),
+                ref, "${pc.name} session", TaskFields(task.title, task.subtasks, null, "", task.category, currentColor(categories, task.category, task.categoryColor), null),
                 isDone = task.isDone, editsDetails = false, hasDueDate = false,
                 sendingSteps = pending.filter { it.target == pc.pcId && it.kind == SyncAction.TICK_TASK }.mapNotNull { it.item }.toSet(),
                 pcNote = if (pc.canEdit) "Changes go to ${pc.name}, which applies them under its own rules. Estimates, notes and categories are set on ${pc.name}."
@@ -246,6 +318,10 @@ private fun detailOf(ref: TaskRef, nextTasks: List<com.accountabilibuddy.shared.
         }
         else -> null
     }
+
+// The category's colour as the list of choices has it now, else the colour the task stored.
+private fun currentColor(categories: List<Choice>, name: String?, stored: String?): String? =
+    categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.color ?: stored
 
 private fun detailActions(
     ref: TaskRef, detail: TaskDetail, controller: TasksController, pc: TasksPc?, onAddToToday: (TaskRowModel) -> Unit,

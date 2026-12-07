@@ -22,6 +22,7 @@ public static class PlanTimelineBuilder
     /// <param name="focused">Counted focus today, shared out over the deep-work stretches that have started.</param>
     /// <param name="goal">The deep-work goal, shown under the first work row; zero hides it.</param>
     /// <param name="openEvent">What a click on a timed calendar event row does (ADR 58: pick its category).</param>
+    /// <param name="ended">Work ended early (ADR 65): out of the deep-work stretches, listed as a lighter "Ended early" line; null = none.</param>
     public static IReadOnlyList<PlanTimelineRowViewModel> Build(
         DayPlan plan,
         DateOnly date,
@@ -31,7 +32,8 @@ public static class PlanTimelineBuilder
         TimeSpan goal,
         Func<DateOnly, SleepTimes?>? nightFallback,
         Action<PlanTimelineRowViewModel> open,
-        Action<CalendarEvent> openEvent)
+        Action<CalendarEvent> openEvent,
+        IReadOnlyList<LocalWindow>? ended = null)
     {
         DateTime dayStart = date.ToDateTime(TimeOnly.MinValue);
         var day = new LocalWindow(dayStart, dayStart.AddDays(1));
@@ -55,6 +57,7 @@ public static class PlanTimelineBuilder
                 Title = entry.Event.Title,
                 SubText = "Calendar",
                 IsEvent = true,
+                Event = entry.Event,
             });
         }
 
@@ -68,7 +71,7 @@ public static class PlanTimelineBuilder
         {
             if (group is not null)
             {
-                rows.Add(WorkRow(group, goalShown ? TimeSpan.Zero : goal, timed, isToday, now, focused, open, openEvent));
+                rows.Add(WorkRow(group, goalShown ? TimeSpan.Zero : goal, timed, isToday, now, focused, open, openEvent, ended ?? []));
                 goalShown = true;
                 group = null;
             }
@@ -114,7 +117,37 @@ public static class PlanTimelineBuilder
         }
 
         Flush();
+        AddEventsOutsideWork(rows, parts, timed, open, day);
         return rows;
+    }
+
+    // A timed event outside every work block gets a row of its own, in time order, so it can be reached too (ADR 64). Not one a part already shows: a classified
+    // event's own part stands for it there.
+    private static void AddEventsOutsideWork(
+        List<PlanTimelineRowViewModel> rows, IReadOnlyList<PlannedPart> parts, IReadOnlyList<(CalendarEvent Event, LocalWindow Window)> timed,
+        Action<PlanTimelineRowViewModel> open, LocalWindow day)
+    {
+        foreach ((CalendarEvent calendarEvent, LocalWindow window) in timed)
+        {
+            bool shown = rows.Any(row => row.SubRows.Any(sub => ReferenceEquals(sub.Event, calendarEvent)))
+                || parts.Any(part => part.Part.FromEvent && part.Window.Start < window.End && window.Start < part.Window.End);
+            if (shown)
+            {
+                continue;
+            }
+
+            int index = rows.FindIndex(row => row.At > window.Start);
+            var eventRow = new PlanTimelineRowViewModel(open)
+            {
+                TimeText = Clock(window.Start),
+                Title = calendarEvent.Title,
+                SubText = $"Calendar · until {ClockEnd(window.End, day)}",
+                IsEvent = true,
+                Event = calendarEvent,
+                At = window.Start,
+            };
+            rows.Insert(index < 0 ? rows.Count : index, eventRow);
+        }
     }
 
     /// <summary>"1:00 PM".</summary>
@@ -143,7 +176,8 @@ public static class PlanTimelineBuilder
         DateTime now,
         TimeSpan focused,
         Action<PlanTimelineRowViewModel> open,
-        Action<CalendarEvent> openEvent)
+        Action<CalendarEvent> openEvent,
+        IReadOnlyList<LocalWindow> ended)
     {
         PlannedPart first = group.FirstOrDefault(part => part.Category.Behavior == CategoryBehavior.Watch) ?? group[0];
         var span = new LocalWindow(group[0].Window.Start, group[^1].Window.End);
@@ -152,10 +186,13 @@ public static class PlanTimelineBuilder
             .Where(pair => pair.Window.End > span.Start && pair.Window.Start < span.End)
             .ToList();
 
-        // Deep work: the Watch parts minus breaks, comms windows and events.
+        // Work ended early (ADR 65) inside this row: its own lighter line.
+        IReadOnlyList<LocalWindow> stopped = DayTimeline.Subtract([span], DayTimeline.Subtract([span], ended));
+
+        // Deep work: the Watch parts minus breaks, comms windows, events and work ended early.
         List<LocalWindow> stretches = DayTimeline.Subtract(
                 group.Where(part => part.Category.Behavior == CategoryBehavior.Watch).Select(part => part.Window),
-                others.Concat(events.Select(pair => pair.Window)))
+                others.Concat(events.Select(pair => pair.Window)).Concat(stopped))
             .Where(window => window.End - window.Start >= ShortestStretch)
             .ToList();
 
@@ -184,6 +221,17 @@ public static class PlanTimelineBuilder
             }));
         }
 
+        foreach (LocalWindow window in stopped)
+        {
+            subRows.Add((window.Start, new PlanSubRowViewModel
+            {
+                TimeText = Clock(window.Start),
+                Title = "Ended early",
+                RightText = $"Until {Clock(window.End)}",
+                IsEnded = true,
+            }));
+        }
+
         foreach ((CalendarEvent calendarEvent, LocalWindow window) in events)
         {
             DateTime at = window.Start < span.Start ? span.Start : window.Start;
@@ -208,6 +256,7 @@ public static class PlanTimelineBuilder
         return new PlanTimelineRowViewModel(open)
         {
             TimeText = Clock(span.Start),
+            At = span.Start,
             Title = first.Name,
             SubText = goal > TimeSpan.Zero ? $"{until} · deep work goal {Span(goal)}" : until,
             SubRows = ordered,
@@ -229,6 +278,7 @@ public static class PlanTimelineBuilder
         return new PlanTimelineRowViewModel(open)
         {
             TimeText = Clock(part.Window.Start),
+            At = part.Window.Start,
             Title = part.Name,
             SubText = kind,
             PartId = part.Part.Id,
@@ -249,6 +299,7 @@ public static class PlanTimelineBuilder
             return new PlanTimelineRowViewModel(open)
             {
                 TimeText = Clock(part.Window.End),
+                At = part.Window.End,
                 Title = "Wake",
                 SubText = part.Part.WakeByAlarm ? "Wake-up alarm" : "Wake-up time",
                 IsSleep = true,
@@ -262,6 +313,7 @@ public static class PlanTimelineBuilder
             return new PlanTimelineRowViewModel(open)
             {
                 TimeText = Clock(part.Window.Start),
+                At = part.Window.Start,
                 Title = "Bedtime",
                 SubText = part.Part.WakeByAlarm ? "Wakes with your alarm" : $"Sleep until {Clock(wake)}",
                 IsSleep = true,
@@ -274,6 +326,7 @@ public static class PlanTimelineBuilder
             return new PlanTimelineRowViewModel(open)
             {
                 TimeText = Clock(part.Window.Start),
+                At = part.Window.Start,
                 Title = part.Name,
                 SubText = $"Until {Clock(part.Window.End)} · {Span(part.Window.End - part.Window.Start)}",
                 IsSleep = true,

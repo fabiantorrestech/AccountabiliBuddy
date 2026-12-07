@@ -6,9 +6,15 @@
              xmlns:views="using:AccountabiliBuddy.App.Views"
              x:Class="AccountabiliBuddy.App.Views.TasksView"
              x:DataType="vm:TasksViewModel">
-    <!-- The Tasks page (design 5x): a list card (the title and counts, search, category chips, the add row, then This session,
-         Come back to, Later, Done today, Unfinished from past sessions and the Archive) and a detail card for the selected task.
-         The accent is used once: "Start with this". -->
+    <!-- The Tasks page (spec 03 §B; round 2 R3; Tasks redesign item 4a, boards 01 / 09 / 23). One card: the page header in one line
+         ("Tasks · Tuesday · Nov 24", the search with its filter button, Group by Bins | Labels | None, Views, Expand / collapse all,
+         Options), the add row (the add box and the Today drop pill: a drop target into Today › Queued, Open
+         Today), the one notice slot (Hold to reset, the session ended strip, the naming row, notices, the view fallback note, the weekly
+         tidy-up…), the label row, then the Shelf's columns (ShelfView: each scrolling on its own; the page never scrolls), and the
+         Archive row at the bottom (it opens the Archive sheet, ArchiveSheetView, over the card). During a session (Hide the Shelf on) the columns hide behind "Show the Shelf" (Ctrl+\) with a quiet
+         count; adding, searching and the pill still work. Menus and pop-ups float over the page: nothing above the bottom row moves when
+         they open. A task the user opens (or a new task from the add box's Details) shows in the task editor popup, centred over the dimmed
+         page (TaskEditorView). Cards take the theme's Tasks radius. -->
     <UserControl.Resources>
         <!-- Check boxes, expanders and switches read in ink, not accent. -->
         <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{DynamicResource Ab.Surface2Color}" />
@@ -20,20 +26,11 @@
         <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="{DynamicResource Ab.InkColor}" />
         <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="{DynamicResource Ab.InkColor}" />
         <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="{DynamicResource Ab.InkColor}" />
-        <!-- The filter flyout: pills that wrap, each an on/off or one-of choice (a category's pill has its colour dot). -->
-        <ItemsPanelTemplate x:Key="PillWrap">
-            <WrapPanel ItemSpacing="6" LineSpacing="6" />
-        </ItemsPanelTemplate>
-        <DataTemplate x:Key="FilterPill" x:DataType="vm:TaskChipViewModel">
-            <Button Classes="chip small" Classes.selected="{Binding IsSelected}" Command="{Binding PickCommand}" AutomationProperties.Name="{Binding Text}">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse Width="8" Height="8" Fill="{Binding Dot}" VerticalAlignment="Center" IsVisible="{Binding HasDot}" />
-                    <TextBlock Text="{Binding Text}" VerticalAlignment="Center" />
-                </StackPanel>
-            </Button>
-        </DataTemplate>
     </UserControl.Resources>
     <UserControl.Styles>
+        <Style Selector="Border.tasksCard">
+            <Setter Property="CornerRadius" Value="{DynamicResource Ab.TasksRadius}" />
+        </Style>
         <!-- A pill: category filter and estimate choice. Selected = Ink on Surface2 (the pill is Ink, its text Bg). -->
         <Style Selector="Button.chip">
             <Setter Property="Padding" Value="16,7" />
@@ -65,99 +62,489 @@
             <Setter Property="Opacity" Value="0.92" />
         </Style>
 
-        <!-- A list row: transparent, Surface2 while selected or under the pointer. -->
-        <Style Selector="Button.listRow">
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="MinHeight" Value="0" />
+        <!-- The Archive row at the bottom of the page (4c.61): one full-width button, radius 10, padding 0 12, Muted. -->
+        <Style Selector="Button.archiveRow">
+            <Setter Property="Padding" Value="12,0" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-        </Style>
-        <Style Selector="Button.listRow /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="18" />
-        </Style>
-        <Style Selector="Button.listRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
-        </Style>
-        <Style Selector="Button.listRow:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
-        </Style>
-        <Style Selector="Button.listRow.selected /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
-        </Style>
-        <Style Selector="Button.listRow.picked /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
-        </Style>
-
-        <!-- A row's category chip (dot and name; a click opens the picker) and the quiet "+ category" spot on a row with none, which
-             shows while the pointer is on the row or the row is selected. Hidden, the spot takes no clicks. -->
-        <Style Selector="Button.catChip">
-            <Setter Property="Padding" Value="6,3" />
-            <Setter Property="MinHeight" Value="0" />
-            <Setter Property="MinWidth" Value="0" />
-            <Setter Property="HorizontalAlignment" Value="Left" />
-            <Setter Property="Cursor" Value="Hand" />
-        </Style>
-        <Style Selector="Button.catChip /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="999" />
-        </Style>
-        <Style Selector="Button.catChip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource Ab.Line}" />
-        </Style>
-        <Style Selector="Button.catAdd">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Focusable" Value="False" />
-        </Style>
-        <Style Selector="Panel.listItem:pointerover Button.catAdd">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="IsHitTestVisible" Value="True" />
-            <Setter Property="Focusable" Value="True" />
-        </Style>
-        <Style Selector="Button.listRow.selected Button.catAdd">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="IsHitTestVisible" Value="True" />
-            <Setter Property="Focusable" Value="True" />
-        </Style>
-
-        <!-- A row's title: Ink; Muted once the task is ticked (the strike comes from the global TextBlock.done). -->
-        <Style Selector="TextBlock.rowTitle">
-            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
-        </Style>
-        <Style Selector="TextBlock.rowTitle.done">
             <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
-        </Style>
-
-        <!-- The Archive row at the bottom of the list: a flat button with a chevron. -->
-        <Style Selector="Button.archiveRow">
-            <Setter Property="Padding" Value="12,10" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Button.archiveRow /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
         </Style>
         <Style Selector="Button.archiveRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
         </Style>
 
-        <Style Selector="Border.dragHandle">
+        <!-- The select bar (8a.16-8a.22): 44 high, AccentSoft with a 1 px AccentLine border, radius 12, padding 0 6 0 4. -->
+        <Style Selector="Border.selectBar">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.AccentLine}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="4,0,6,0" />
+        </Style>
+        <Style Selector="Button.selectBarClose">
+            <Setter Property="Width" Value="34" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.selectBarClose /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Cursor" Value="SizeNorthSouth" />
-            <Setter Property="Width" Value="22" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Button.selectBarClose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint14}" />
+        </Style>
+        <Style Selector="Button.selectBarMove, Button.selectBarDelete">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.selectBarMove /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.AccentLine}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.selectBarMove:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint14}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.AccentRing}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.selectBarDelete /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+        </Style>
+        <Style Selector="Button.selectBarDelete:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.DriftTint8}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+        </Style>
+
+        <!-- The right-click menu's rows (8a.32, 8a.36, 8a.53; TaskContextMenuLayer): radius 8, transparent; Ab.Line under the pointer, on the
+             keyboard and while its submenu is open; the strong row (Batch edit) always Ab.Line. -->
+        <Style Selector="Button.ctxItem">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.ctxItem /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Button.ctxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.ctxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter, Button.ctxItem.subOpen /template/ ContentPresenter#PART_ContentPresenter, Button.ctxItem.strong /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Line}" />
+        </Style>
+        <Style Selector="Button.ctxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Line2}" />
+        </Style>
+        <Style Selector="Button.ctxItem:disabled">
             <Setter Property="Opacity" Value="0.55" />
         </Style>
-        <Style Selector="Border.dropLine">
-            <Setter Property="Height" Value="2" />
-            <Setter Property="CornerRadius" Value="1" />
-            <Setter Property="Background" Value="{DynamicResource Ab.Ink}" />
+        <Style Selector="Button.ctxItem:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <!-- The Tags submenu's inline "New tag…" box: no fill or border of its own (the dashed Line3 outline is drawn behind it). -->
+        <Style Selector="TextBox.ctxNewTag">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.ctxNewTag /template/ Border#PART_BorderElement, TextBox.ctxNewTag:pointerover /template/ Border#PART_BorderElement, TextBox.ctxNewTag:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <!-- Normal / Compact: two halves of one pill; the one in use is Surface2. -->
+        <Style Selector="Button.segment">
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Button.segment /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Button.segment:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.segment.on /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+
+        <!-- The Today drop pill (4a.40-4a.44; was the round 2 Today strip): 44 high, a 1 px dashed Line3 outline, no fill; lit (accent)
+             while a row is dragged, stronger over it. 320 wide right of the add box; under it, full width, when the row is narrower than
+             750 (the card narrower than 794). Set by style, not in place, so the container query (in AddRow's styles) can move it. -->
+        <Style Selector="Border.todayStrip">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="22" />
+            <Setter Property="Height" Value="44" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.todayPill">
+            <Setter Property="Grid.Column" Value="1" />
+            <Setter Property="Grid.Row" Value="0" />
+            <Setter Property="Width" Value="320" />
+            <Setter Property="Margin" Value="10,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <!-- Tasks redesign 8b.20-8b.23: while a stack is dragged the pill is a lit target (dashed AccentRing, Accent 5%), under the stack an
+             Accent edge with a 1 px line inside it (the 2 px solid stroke) and Accent 16%; its line reads what a drop does, in Ink. -->
+        <Style Selector="Border.todayStrip">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.todayStrip.lit">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint5}" />
+        </Style>
+        <Style Selector="Border.todayStrip.lit.hot">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint16}" />
+        </Style>
+        <Style Selector="TextBlock.stripText.dragInk">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Rectangle.stripLine">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.Line3}" />
+            <Setter Property="StrokeThickness" Value="1" />
+            <Setter Property="StrokeDashArray" Value="4,3" />
+            <Setter Property="RadiusX" Value="22" />
+            <Setter Property="RadiusY" Value="22" />
             <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="Rectangle.stripLine.lit">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.AccentRing}" />
+        </Style>
+        <Style Selector="Rectangle.stripLine.hot">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="StrokeThickness" Value="2" />
+            <Setter Property="StrokeDashArray" Value="" />
+        </Style>
+        <Style Selector="Button.stripOpen">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.stripOpen /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <Style Selector="Button.stripOpen:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+
+        <!-- The header (4a.08-4a.19). Search filters: 28 round, Tune 15, faded until used. -->
+        <Style Selector="Button.searchFilters">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.searchFilters /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.searchFilters:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <!-- Item 7: a filter narrows the Shelf: the button stays lit, Accent on AccentSoft. -->
+        <Style Selector="Button.searchFilters.on /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <!-- Group by: a 32 high pill track with a 1 px Line border, padding 2; each choice 26 high, icon 14 + 12.5 px text; the one in
+             force on a Line fill in Ink, semibold; the others Muted; fill and colour change over 0.2 s. -->
+        <Style Selector="Border.groupToggle">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="RadioButton.groupChoice">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.2" />
+                    <BrushTransition Property="Foreground" Duration="0:0:0.2" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="RadioButton.groupChoice:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="RadioButton.groupChoice:checked">
+            <Setter Property="Background" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <!-- Views, Expand / collapse all, History: 36 square, radius 10, no border, an 18 px icon in Muted; Options: the same size, its
+             1 px Line border and Ink icon from Button.abOptions. -->
+        <Style Selector="Button.abHeaderIcon.tasksIcon">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+        <Style Selector="Button.abHeaderIcon.tasksIcon /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Button.abHeaderIcon.tasksIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.abHeaderIcon.tasksIcon.viewOn">
+            <Setter Property="Width" Value="NaN" />
+            <Setter Property="CornerRadius" Value="999" />
+        </Style>
+        <Style Selector="Button.abHeaderIcon.tasksIcon.viewOn /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="controls|PageHeader#TasksHeader Button.abOptions">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+
+        <!-- The label row (Tasks redesign 4b.01-4b.19, boards 01-03): chips 30 high, radius 999, 13 px. The button is only a frame (no
+             fill of its own, the app's focus ring); its Border.chipFace draws the chip. At rest a label's text is Muted and its dot at 50%;
+             the row lights as one (hover, keyboard focus, the +N menu open, Fade off: class "lit"); a picked label stays lit in its own
+             colour at 17% with a full-colour border. Colours and fills fade over 0.28 s (opacity: the idleFade classes, Themes/AbStyles). -->
+        <Style Selector=":is(Button).rowChip">
+            <Setter Property="FocusAdorner" Value="{x:Null}" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector=":is(Button).rowChip /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="999" />
+        </Style>
+        <Style Selector="Border.chipFace">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.28" Easing="SineEaseInOut" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.28" Easing="SineEaseInOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.allChip.picked Border.chipFace">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Button.moreChip Border.chipFace">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <Style Selector="ToggleButton.labelChip:checked Border.chipFace" x:DataType="vm:LabelFilterChipViewModel">
+            <Setter Property="Background" Value="{Binding Tint}" />
+            <Setter Property="BorderBrush" Value="{Binding Dot}" />
+        </Style>
+        <Style Selector="TextBlock.chipText">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Foreground" Duration="0:0:0.28" Easing="SineEaseInOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Ellipse.chipDot">
+            <Setter Property="Width" Value="8" />
+            <Setter Property="Height" Value="8" />
+            <Setter Property="Opacity" Value="0.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.28" Easing="SineEaseInOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Grid.labelRow:pointerover TextBlock.chipText, Grid.labelRow:focus-within TextBlock.chipText, Grid.labelRow.lit TextBlock.chipText, ToggleButton.labelChip:checked TextBlock.chipText">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Grid.labelRow:pointerover Ellipse.chipDot, Grid.labelRow:focus-within Ellipse.chipDot, Grid.labelRow.lit Ellipse.chipDot, ToggleButton.labelChip:checked Ellipse.chipDot">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- Tasks redesign 8b.25-8b.27 (board 15): while a stack is dragged every label chip is a target at full strength with a 1 px Line3
+             edge (a picked one keeps its colours); All and +N stay faded. The chip under the stack: the label's colour at 25% with a full-colour
+             edge. +N under the stack lights (and opens the full list, whose rows are targets too). -->
+        <Style Selector="Grid.labelRow.stackDrag ToggleButton.labelChip">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Grid.labelRow.stackDrag ToggleButton.labelChip:not(:checked) Border.chipFace">
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line3}" />
+        </Style>
+        <Style Selector="Grid.labelRow.stackDrag TextBlock.chipText">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Grid.labelRow.stackDrag Ellipse.chipDot">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="ToggleButton.labelChip.dropHot Border.chipFace" x:DataType="vm:LabelFilterChipViewModel">
+            <Setter Property="Background" Value="{Binding DropTint}" />
+            <Setter Property="BorderBrush" Value="{Binding Dot}" />
+        </Style>
+        <Style Selector="Button.moreChip.dropHot">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.moreChip.dropHot Border.chipFace">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint16}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+
+        <!-- The drag bar (8b.11-8b.18, boards 14, 18): in the bottom row while a stack is dragged, two zones 10 apart. The left one takes the
+             room: a 1.5 px dashed AccentRing edge, radius 12, Muted 13.5 px semibold, "Drop here to choose a bin and label" (Group by None: the
+             Archive zone); under the stack an Accent edge, Accent 16% and Ink. The Cancel zone (240 wide): a 1.5 px dashed Drift edge, Drift
+             text; under the stack a solid edge and Drift 14%. -->
+        <Style Selector="Border.zoneFill">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Rectangle.zoneLine">
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeDashArray" Value="3,2" />
+            <Setter Property="RadiusX" Value="12" />
+            <Setter Property="RadiusY" Value="12" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="Panel.chooseZone Rectangle.zoneLine">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.AccentRing}" />
+        </Style>
+        <Style Selector="Panel.chooseZone TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Panel.chooseZone mi|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Panel.chooseZone.hot Rectangle.zoneLine">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <Style Selector="Panel.chooseZone.hot Border.zoneFill">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentTint16}" />
+        </Style>
+        <Style Selector="Panel.chooseZone.hot TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Panel.chooseZone.hot mi|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Panel.cancelZone Rectangle.zoneLine">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.Drift}" />
+        </Style>
+        <Style Selector="Panel.cancelZone.hot Rectangle.zoneLine">
+            <Setter Property="StrokeDashArray" Value="" />
+        </Style>
+        <Style Selector="Panel.cancelZone.hot Border.zoneFill">
+            <Setter Property="Background" Value="{DynamicResource Ab.DriftTint14}" />
+        </Style>
+        <Style Selector="TextBox.searchEntry">
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBox.searchEntry /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BoxShadow" Value="none" />
+        </Style>
+        <Style Selector="TextBox.searchEntry:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.searchEntry:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BoxShadow" Value="none" />
+        </Style>
+        <Style Selector="Border.searchPill">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="999" />
+        </Style>
+        <Style Selector="Border.searchPill:focus-within">
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
+        </Style>
+
+        <!-- The hidden Shelf during a session: a dashed area with a quiet note, "Show the Shelf · Ctrl+\". -->
+        <Style Selector="Rectangle.hiddenLine">
+            <Setter Property="Stroke" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="StrokeThickness" Value="1" />
+            <Setter Property="StrokeDashArray" Value="4,3" />
+            <Setter Property="RadiusX" Value="12" />
+            <Setter Property="RadiusY" Value="12" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="Border.keyChip">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="5,1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
         <!-- The add row: a Surface2 pill whose entry has no box of its own. -->
@@ -183,628 +570,504 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Ab.Faint}" />
         </Style>
 
-        <!-- The detail card's title: a TextBox that looks like the display text until it is clicked. -->
-        <Style Selector="TextBox.titleEntry">
-            <Setter Property="FontFamily" Value="{DynamicResource Ab.DisplayFont}" />
+        <!-- The session ended strip (P4): accent tint 12 %, a 1 px accent line at 35 %; "Switch now" a Surface pill. -->
+        <Style Selector="Border.endedStrip">
+            <Setter Property="CornerRadius" Value="{DynamicResource Ab.PopoverRadius}" />
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Button.endedSwitch">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="FontSize" Value="26" />
-            <Setter Property="LineHeight" Value="34" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="AcceptsReturn" Value="False" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
         </Style>
-        <Style Selector="TextBox.titleEntry /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="BoxShadow" Value="none" />
-        </Style>
-        <Style Selector="TextBox.titleEntry:pointerover /template/ Border#PART_BorderElement">
+        <Style Selector="Button.endedSave /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
         </Style>
-        <Style Selector="TextBox.titleEntry:focus /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="BoxShadow" Value="none" />
+        <Style Selector="Button.endedSave:pointerover TextBlock">
+            <Setter Property="TextDecorations" Value="Underline" />
         </Style>
-        <!-- The notes box: Surface2, no border of its own. -->
-        <Style Selector="TextBox.noteEntry">
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="AcceptsReturn" Value="True" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="MinHeight" Value="96" />
+        <!-- Only with Animations on (.motionOn on the main window); Off shows the change at once. -->
+        <Style Selector=":is(Window).motionOn Button.resetHold">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
         </Style>
-        <Style Selector="TextBox.noteEntry /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="BoxShadow" Value="none" />
-        </Style>
-        <Style Selector="TextBox.noteEntry:pointerover /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-        </Style>
-        <Style Selector="TextBox.noteEntry:focus /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="BoxShadow" Value="none" />
-        </Style>
-        <Style Selector="TextBlock.stepDone">
-            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
-            <Setter Property="TextDecorations" Value="Strikethrough" />
-        </Style>
-
-        <Style Selector="Border.detailCard">
-            <Setter Property="Width" Value="360" />
-        </Style>
-        <Style Selector="Button.closeDetail">
-            <Setter Property="IsVisible" Value="False" />
-        </Style>
-        <!-- Beside the heading in the card's second column; the list-width query below moves it under the heading. -->
-        <Style Selector="WrapPanel.chipsHost">
-            <Setter Property="Grid.Column" Value="1" />
-        </Style>
-
-        <!-- Row columns: the category slot is 92 wide and the "Now" slot 40, as before the slots were Panels. -->
-        <Style Selector="Grid.rowGrid">
-            <Setter Property="ColumnSpacing" Value="8" />
-        </Style>
-        <Style Selector="Panel.categorySlot">
-            <Setter Property="Width" Value="92" />
-        </Style>
-        <Style Selector="Panel.nowSlot">
-            <Setter Property="Width" Value="40" />
-        </Style>
-
-        <!-- At 900 wide the page keeps the detail card at 320 and the list gives way. Under 980 the detail card shows only for a task the user opened (a close button, Esc), and the list takes the whole page otherwise. -->
-        <ContainerQuery Name="TasksPage" Query="max-width:980">
-            <Style Selector="Border.detailCard">
-                <Setter Property="Width" Value="320" />
-            </Style>
-            <Style Selector="Border.detailCard.closed">
-                <Setter Property="IsVisible" Value="False" />
-            </Style>
-            <Style Selector="Button.closeDetail">
-                <Setter Property="IsVisible" Value="True" />
-            </Style>
-            <!-- With the card closed no row is the selected one. -->
-            <Style Selector="Border.listCard.detailClosed Button.listRow.selected /template/ ContentPresenter#PART_ContentPresenter">
-                <Setter Property="Background" Value="Transparent" />
-            </Style>
-            <Style Selector="StackPanel.detailBody">
-                <Setter Property="Margin" Value="0,0,14,0" />
-            </Style>
-        </ContainerQuery>
-        <!-- Rows: when the list card itself is narrow (the detail card beside it at the smallest window) the status and category slots go,
-             "Now" keeps only its own width and the gaps shrink, so the title keeps its room. A wide card keeps them. -->
-        <!-- The category chips take their own row under the heading when the card is too narrow to hold them beside it. -->
-        <ContainerQuery Name="TaskList" Query="max-width:760">
-            <Style Selector="DockPanel.hasChips WrapPanel.chipsHost">
-                <Setter Property="Grid.Row" Value="1" />
-                <Setter Property="Grid.Column" Value="0" />
-                <Setter Property="Margin" Value="0,12,0,0" />
-                <Setter Property="HorizontalAlignment" Value="Left" />
-            </Style>
-        </ContainerQuery>
-        <ContainerQuery Name="TaskList" Query="max-width:660">
-            <Style Selector="WrapPanel.chipsHost">
-                <Setter Property="Grid.Row" Value="1" />
-                <Setter Property="Grid.Column" Value="0" />
-                <Setter Property="Margin" Value="0,12,0,0" />
-                <Setter Property="HorizontalAlignment" Value="Left" />
-            </Style>
-        </ContainerQuery>
-        <ContainerQuery Name="TaskList" Query="max-width:560">
-            <Style Selector="Grid.rowGrid">
-                <Setter Property="ColumnSpacing" Value="4" />
-            </Style>
-            <Style Selector="Panel.statusSlot">
-                <Setter Property="IsVisible" Value="False" />
-            </Style>
-            <Style Selector="Panel.categorySlot">
-                <Setter Property="IsVisible" Value="False" />
-            </Style>
-            <Style Selector="Panel.nowSlot">
-                <Setter Property="Width" Value="NaN" />
-            </Style>
-        </ContainerQuery>
     </UserControl.Styles>
 
-    <UserControl.DataTemplates>
-        <!-- One row of any list: the number (This session), a check box, the title with its Muted line, the category's dot and name,
-             "Now", the ⋯ menu and the drag handle (This session). The category is never a fill. -->
-        <DataTemplate x:DataType="vm:TaskListRowViewModel">
-            <StackPanel Spacing="0">
-                <Border Classes="dropLine" IsVisible="{Binding ShowsLineAbove}" Margin="8,0" />
-                <Panel Classes="listItem">
-                    <Button Classes="listRow" Classes.selected="{Binding ShowsSelected}" Classes.picked="{Binding IsPicked}" Command="{Binding SelectCommand}"
-                            AutomationProperties.Name="{Binding Title}">
-                        <Grid Classes="rowGrid" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,22" Margin="0,0,6,0">
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" Margin="12,0,0,0" MinWidth="22" VerticalAlignment="Center">
-                                <TextBlock Classes="display muted" Text="{Binding Number}" FontSize="16" VerticalAlignment="Center" MinWidth="16"
-                                           IsVisible="{Binding IsNumbered}" />
-                                <CheckBox IsChecked="{Binding IsTicked, Mode=OneWay}" Command="{Binding ToggleCommand}" IsVisible="{Binding ShowsDoneTick}"
-                                          MinWidth="0" Padding="0" VerticalAlignment="Center" AutomationProperties.Name="Done"
-                                          ToolTip.Tip="Tick it off (untick to open it again)" />
-                                <!-- Select mode: a round circle (a done tick is a square), filled when the row is picked. -->
-                                <Panel IsVisible="{Binding ShowsPickCircle}" VerticalAlignment="Center" Width="22" Height="22"
-                                       AutomationProperties.Name="Select this row">
-                                    <mi:MaterialIcon Kind="CircleOutline" Width="22" Height="22" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding !IsPicked}" />
-                                    <mi:MaterialIcon Kind="CheckCircle" Width="22" Height="22" Foreground="{DynamicResource Ab.Ink}" IsVisible="{Binding IsPicked}" />
-                                </Panel>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="0,9">
-                                <TextBlock Classes="rowTitle" Classes.done="{Binding IsTicked}" Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                <TextBlock Classes="muted" Text="{Binding SubText}" FontSize="13" TextWrapping="Wrap" IsVisible="{Binding HasSubText}" />
-                            </StackPanel>
-                            <!-- The status, category and "Now" slots keep their width in the wide layout (so the rows line up) and give it back to the title when the page is narrow. -->
-                            <Panel Grid.Column="2" Classes="statusSlot" VerticalAlignment="Center">
-                                <Border BorderBrush="{DynamicResource Ab.Line}" BorderThickness="1" CornerRadius="999" Padding="8,1" MinWidth="108"
-                                        VerticalAlignment="Center" IsVisible="{Binding HasStatusTag}">
-                                    <TextBlock Classes="muted" Text="{Binding StatusTag}" FontSize="12" HorizontalAlignment="Center" />
-                                </Border>
-                            </Panel>
-                            <!-- The category chip (a click opens the picker, the same as ⋯ › Label) or, on a row with none, the quiet "+ category". -->
-                            <Panel Grid.Column="3" Classes="categorySlot" VerticalAlignment="Center">
-                                <Button Classes="catChip" IsVisible="{Binding HasCategory}" IsHitTestVisible="{Binding !InSelectMode}" Focusable="{Binding !InSelectMode}" Click="OnCategoryClick"
-                                        AutomationProperties.Name="Change category" ToolTip.Tip="Change category">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Ellipse Width="8" Height="8" Fill="{Binding CategoryBrush}" VerticalAlignment="Center" />
-                                        <TextBlock Classes="muted" Text="{Binding CategoryName}" FontSize="12" MaxWidth="60" TextTrimming="CharacterEllipsis"
-                                                   VerticalAlignment="Center" />
+    <Grid x:Name="Page">
+        <Border x:Name="TasksCard" Grid.Column="0" Classes="card tasksCard" Padding="0" ClipToBounds="True"
+                Container.Name="TasksPage" Container.Sizing="Width">
+            <!-- Tasks redesign (4a.01): the card's rows 22 px in from its sides, 18 px from its top, 12 px apart: the header, the add row,
+                 the notice slot (no height while empty), the label row, the Shelf; the Archive row at the bottom. -->
+            <Panel>
+            <DockPanel>
+                <!-- The page header in one line at every width (4a.02-4a.21): "Tasks" · "Tuesday · Nov 24" · the search with its filter
+                     button · Group by Bins | Labels | None · Views · Expand / collapse all · Options (History went into the Archive, item 6). The date
+                     shortens first, then the search narrows (Controls/PageHeaderRow). Its icon buttons rest faint (idleFade). -->
+                <controls:PageHeader x:Name="TasksHeader" DockPanel.Dock="Top" Margin="22,18,22,0" Title="Tasks" Date="{Binding TodayDateText}"
+                                     FadesOptions="True" OptionsRequested="OnTasksOptionsRequested">
+                    <controls:PageHeader.Search>
+                        <!-- Search (titles, steps, notes, tags, or a number like 142b; Esc clears) and, at its right edge, Search filters. -->
+                        <Border x:Name="SearchPill" Classes="searchPill" Height="36" Padding="12,0,3,0">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <mi:MaterialIcon Kind="Magnify" Width="16" Height="16" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
+                                <TextBox x:Name="SearchEntry" Grid.Column="1" Classes="searchEntry" Text="{Binding Shelf.SearchText}" PlaceholderText="Search · @label #tag" KeyDown="OnSearchKeyDown"
+                                         AutomationProperties.Name="Search tasks">
+                                    <TextBox.InnerRightContent><controls:ClearTextButton /></TextBox.InnerRightContent>
+                                </TextBox>
+                                <!-- Opens the Search filters panel (item 7); "on" (accent) while a filter narrows the Shelf. -->
+                                <Button x:Name="SearchFiltersButton" Grid.Column="2" Classes="searchFilters idleFade" Classes.on="{Binding Shelf.HasSearchFilters}"
+                                        Command="{Binding Shelf.ToggleSearchFiltersCommand}" ToolTip.Tip="Search filters" AutomationProperties.Name="Search filters">
+                                    <mi:MaterialIcon Kind="Tune" Width="15" Height="15" />
+                                </Button>
+                            </Grid>
+                        </Border>
+                    </controls:PageHeader.Search>
+                    <controls:PageHeader.Actions>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <!-- Group by (4a.11-4a.16): the open view's working copy; a view stored as "tag" shows Bins and keeps its value. -->
+                    <Border Classes="groupToggle" IsVisible="{Binding Shelf.HasViews}" ToolTip.Tip="Group by" AutomationProperties.Name="Group by">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="GroupBinsChoice" Classes="groupChoice" GroupName="TasksGroupBy" IsChecked="{Binding Shelf.IsGroupedByBins, Mode=OneWay}"
+                                         Command="{Binding Shelf.PickGroupCommand}" CommandParameter="bins" AutomationProperties.Name="Bins">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <mi:MaterialIcon Kind="ViewColumnOutline" Width="14" Height="14" />
+                                    <TextBlock Text="Bins" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton Classes="groupChoice" GroupName="TasksGroupBy" IsChecked="{Binding Shelf.IsGroupedByLabels, Mode=OneWay}"
+                                         Command="{Binding Shelf.PickGroupCommand}" CommandParameter="label" AutomationProperties.Name="Labels">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <mi:MaterialIcon Kind="CircleSlice8" Width="14" Height="14" />
+                                    <TextBlock Text="Labels" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton Classes="groupChoice" GroupName="TasksGroupBy" IsChecked="{Binding Shelf.IsGroupedByNone, Mode=OneWay}"
+                                         Command="{Binding Shelf.PickGroupCommand}" CommandParameter="none" AutomationProperties.Name="None">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <mi:MaterialIcon Kind="FormatListBulleted" Width="14" Height="14" />
+                                    <TextBlock Text="None" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                    <!-- A view other than the default in use: the button widens into a tinted pill with the view's name (lit, not faded);
+                         back on the default, the plain bookmark. -->
+                    <Button x:Name="ViewsButton" Classes="abHeaderIcon tasksIcon idleFade" Classes.viewOn="{Binding Shelf.HasCustomView}"
+                            Classes.on="{Binding Shelf.HasCustomView}" Click="OnViewsClick"
+                            IsVisible="{Binding Shelf.HasViews}" ToolTip.Tip="{Binding Shelf.ViewsButtonText}" AutomationProperties.Name="{Binding Shelf.ViewsButtonText}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <mi:MaterialIcon Kind="BookmarkOutline" Width="18" Height="18" IsVisible="{Binding !Shelf.HasCustomView}" />
+                            <mi:MaterialIcon Kind="Bookmark" Width="16" Height="16" IsVisible="{Binding Shelf.HasCustomView}" />
+                            <TextBlock Text="{Binding Shelf.CustomViewName}" IsVisible="{Binding Shelf.HasCustomView}" MaxWidth="140"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="13" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="abHeaderIcon tasksIcon idleFade" Command="{Binding Shelf.Panel.ToggleExpandCommand}" ToolTip.Tip="{Binding Shelf.Panel.ExpandTip}"
+                            AutomationProperties.Name="{Binding Shelf.Panel.ExpandTip}">
+                        <mi:MaterialIcon Kind="{Binding Shelf.Panel.ExpandIcon}" Width="18" Height="18" />
+                    </Button>
+                    </StackPanel>
+                    </StackPanel>
+                    </controls:PageHeader.Actions>
+                </controls:PageHeader>
+
+                <!-- Options › Layout (0.1.154): the view's columns to reorder and fold, under the Options button where the Options panel
+                     was (the page sets the anchor as it opens); a click outside or Esc closes it, ‹ goes back to Options. -->
+                <Popup x:Name="LayoutMenuPopup" DockPanel.Dock="Top" Placement="BottomEdgeAlignedRight" VerticalOffset="6"
+                       ShouldUseOverlayLayer="True" IsLightDismissEnabled="True" IsOpen="{Binding LayoutMenu.IsOpen, Mode=TwoWay}"
+                       Opened="OnLayoutMenuOpened" Closed="OnLayoutMenuClosed">
+                    <views:TaskLayoutMenuView x:Name="LayoutMenu" DataContext="{Binding LayoutMenu}" Dismissed="OnLayoutMenuDismissed"
+                                              BackRequested="OnLayoutMenuBack" />
+                </Popup>
+
+                <!-- The add row (4a.35-4a.44): the add box fills the row; the Today drop pill sits to its right (320) and wraps under the box
+                     when the row is narrower than 750 (the TasksPage container query). The add box's hint line and "@" / "#" list float
+                     over what is below (ZIndex). -->
+                <Grid x:Name="AddRow" DockPanel.Dock="Top" Margin="22,12,22,0" ZIndex="2" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                    <!-- The page's container queries live on the few controls they style (perf, 2026-11-27): in the page's own styles every
+                         control of the page, every task row too, registered with the "TasksPage" container. -->
+                    <Grid.Styles>
+                        <ContainerQuery Name="TasksPage" Query="max-width:793">
+                            <Style Selector="Border.todayPill">
+                                <Setter Property="Grid.Column" Value="0" />
+                                <Setter Property="Grid.ColumnSpan" Value="2" />
+                                <Setter Property="Grid.Row" Value="1" />
+                                <Setter Property="Width" Value="NaN" />
+                                <Setter Property="Margin" Value="0,10,0,0" />
+                            </Style>
+                        </ContainerQuery>
+                        <!-- Tasks redesign 5.55: while adding on a page narrower than 984, the box spans the whole add row, over the Today pill (which keeps
+                             its place), so two chips, the text, Details and "Add to [bin]" fit; nothing moves. Back to its width when it is left. -->
+                        <ContainerQuery Name="TasksPage" Query="max-width:983">
+                            <Style Selector="views|AddBoxView.addRowBox.expanded">
+                                <Setter Property="Grid.ColumnSpan" Value="2" />
+                                <Setter Property="ZIndex" Value="1" />
+                            </Style>
+                        </ContainerQuery>
+                    </Grid.Styles>
+                    <views:AddBoxView DataContext="{Binding AddBox}" x:DataType="vm:AddBoxViewModel" VerticalAlignment="Top" Classes="addRowBox"
+                                      Classes.expanded="{Binding IsExpanded}" />
+                    <!-- The Today pill: what Today holds ("Nothing queued · drop a task here"), a drop target into Today › Queued (Undo in
+                         the toast; never This session), Open Today. A click anywhere on it opens Today as well. -->
+                    <Border x:Name="TodayStripBar" Classes="todayStrip todayPill" Classes.lit="{Binding TodayStrip.IsLit}" Classes.hot="{Binding TodayStrip.IsHot}"
+                            PointerReleased="OnTodayStripReleased" ToolTip.Tip="{Binding TodayStrip.HintText}"
+                            AutomationProperties.Name="Today: drop a task here to queue it for today, or open Today">
+                        <Panel>
+                            <Rectangle Classes="stripLine" Classes.lit="{Binding TodayStrip.IsLit}" Classes.hot="{Binding TodayStrip.IsHot}" />
+                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="10" Margin="14,0,6,0">
+                                <mi:MaterialIcon Kind="CalendarToday" Width="16" Height="16" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="Today" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Classes="muted stripText" Classes.dragInk="{Binding TodayStrip.IsStackDrag}" Text="{Binding TodayStrip.ShownText}" FontSize="13" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontFeatures="+tnum" />
+                                <Button Grid.Column="3" Classes="stripOpen" Command="{Binding TodayStrip.OpenTodayCommand}" ToolTip.Tip="Show the Today tab"
+                                        AutomationProperties.Name="Open Today">
+                                    <StackPanel Orientation="Horizontal" Spacing="3">
+                                        <TextBlock Text="Open Today" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <mi:MaterialIcon Kind="ChevronRight" Width="14" Height="14" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
-                                <Button Classes="catChip catAdd" IsVisible="{Binding ShowsAddCategory}" Click="OnCategoryClick"
-                                        AutomationProperties.Name="Add category" ToolTip.Tip="Add a category">
-                                    <TextBlock Classes="faint" Text="+ category" FontSize="12" VerticalAlignment="Center" />
-                                </Button>
-                            </Panel>
-                            <Panel Grid.Column="4" Classes="nowSlot" VerticalAlignment="Center">
-                                <TextBlock Classes="muted" Text="Now" FontSize="13" VerticalAlignment="Center" IsVisible="{Binding IsNow}" />
-                            </Panel>
-                            <Button Grid.Column="5" Classes="quiet" Padding="6" MinHeight="0" MinWidth="0" VerticalAlignment="Center" IsVisible="{Binding ShowsRowTools}"
-                                    AutomationProperties.Name="More actions" ToolTip.Tip="Rename, label, move, add a subtask, delete" Click="OnMoreClick">
-                                <mi:MaterialIcon Kind="DotsHorizontal" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                            </Button>
-                            <Border Grid.Column="6" Classes="dragHandle" IsVisible="{Binding ShowsDragHandle}" ToolTip.Tip="Drag to reorder"
-                                    AutomationProperties.Name="Drag to reorder"
-                                    PointerPressed="OnHandlePressed" PointerMoved="OnHandleMoved" PointerReleased="OnHandleReleased"
-                                    PointerCaptureLost="OnHandleCaptureLost">
-                                <mi:MaterialIcon Kind="DragVertical" Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource Ab.Muted}" />
-                            </Border>
-                        </Grid>
-                    </Button>
-                </Panel>
-                <Border Classes="dropLine" IsVisible="{Binding ShowsLineBelow}" Margin="8,0" />
-            </StackPanel>
-        </DataTemplate>
-
-    </UserControl.DataTemplates>
-
-    <Grid x:Name="Page" ColumnDefinitions="*,Auto" Container.Name="TasksPage" Container.Sizing="Width">
-        <!-- The list card. -->
-        <Border Classes="card listCard" Classes.detailClosed="{Binding !IsDetailOpen}" Padding="0" ClipToBounds="True" MinWidth="320" Container.Name="TaskList" Container.Sizing="Width">
-            <DockPanel Classes.hasChips="{Binding HasCategoryChips}">
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="36,30,28,0">
-                    <StackPanel Spacing="2">
-                        <TextBlock Classes="display" Text="Tasks" FontSize="34" />
-                        <TextBlock Classes="muted" Text="{Binding CountsText}" FontSize="14" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <WrapPanel Classes="chipsHost" ItemSpacing="8" LineSpacing="8" VerticalAlignment="Bottom">
-                        <Button Classes="quiet" Padding="8" ToolTip.Tip="Filter and sort: status, category, due date" AutomationProperties.Name="Filter and sort">
-                            <Panel>
-                                <mi:MaterialIcon Kind="FilterVariant" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                                <!-- How many of the four sections are not at their default. -->
-                                <Border Background="{DynamicResource Ab.Ink}" CornerRadius="999" MinWidth="14" Height="14" Padding="3,0" Margin="12,-8,-10,0"
-                                        HorizontalAlignment="Right" VerticalAlignment="Top" IsVisible="{Binding Filter.HasActive}">
-                                    <TextBlock Text="{Binding Filter.BadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Ab.Bg}"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                            </Panel>
-                            <Button.Flyout>
-                                <Flyout Placement="BottomEdgeAlignedRight" Opening="OnFilterFlyoutOpening">
-                                    <ScrollViewer MaxHeight="420" Width="340" VerticalScrollBarVisibility="Auto">
-                                        <StackPanel Spacing="14" Margin="0,0,10,0" DataContext="{Binding Filter}">
-                                            <Grid ColumnDefinitions="*,Auto">
-                                                <TextBlock Classes="section" Text="Filter and sort" VerticalAlignment="Center" />
-                                                <Button Grid.Column="1" Classes="quiet" Padding="10,4" Content="Clear" Command="{Binding ClearCommand}" IsEnabled="{Binding HasActive}"
-                                                        AutomationProperties.Name="Clear filters" />
-                                            </Grid>
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Status" FontSize="13" />
-                                                <ItemsControl ItemsSource="{Binding StatusPills}" ItemsPanel="{StaticResource PillWrap}" ItemTemplate="{StaticResource FilterPill}" />
-                                            </StackPanel>
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Category" FontSize="13" />
-                                                <ItemsControl ItemsSource="{Binding CategoryPills}" ItemsPanel="{StaticResource PillWrap}" ItemTemplate="{StaticResource FilterPill}" />
-                                            </StackPanel>
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Due (Later items)" FontSize="13" />
-                                                <ItemsControl ItemsSource="{Binding DuePills}" ItemsPanel="{StaticResource PillWrap}" ItemTemplate="{StaticResource FilterPill}" />
-                                            </StackPanel>
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Classes="muted" Text="Sort" FontSize="13" />
-                                                <ItemsControl ItemsSource="{Binding SortPills}" ItemsPanel="{StaticResource PillWrap}" ItemTemplate="{StaticResource FilterPill}" />
-                                            </StackPanel>
-                                        </StackPanel>
-                                    </ScrollViewer>
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
-                        <Button Classes="quiet" Padding="8" Command="{Binding ToggleSearchCommand}" ToolTip.Tip="Search tasks, steps, notes, come-backs and the Archive"
-                                AutomationProperties.Name="Search tasks">
-                            <mi:MaterialIcon Kind="Magnify" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                        </Button>
-                        <Button Classes="quiet" Padding="8" Command="{Binding ToggleManageCategoriesCommand}"
-                                ToolTip.Tip="Categories: rename, recolour, add or delete (e.g. Work, Personal)" AutomationProperties.Name="Categories">
-                            <mi:MaterialIcon Kind="TagMultipleOutline" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                        </Button>
-                        <Button Classes="quiet" Padding="8" Command="{Binding ToggleSelectModeCommand}"
-                                ToolTip.Tip="Select several rows to give them a category" AutomationProperties.Name="Select">
-                            <mi:MaterialIcon Kind="CheckboxMultipleMarkedOutline" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                        </Button>
-                        <ItemsControl ItemsSource="{Binding CategoryChips}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel ItemSpacing="8" LineSpacing="8" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:TaskChipViewModel">
-                                    <Button Classes="chip" Classes.selected="{Binding IsSelected}" Command="{Binding PickCommand}"
-                                            AutomationProperties.Name="{Binding Text}">
-                                        <StackPanel Orientation="Horizontal" Spacing="7">
-                                            <Ellipse Width="8" Height="8" Fill="{Binding Dot}" VerticalAlignment="Center" IsVisible="{Binding HasDot}" />
-                                            <TextBlock Text="{Binding Text}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Button>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </WrapPanel>
+                            </Grid>
+                        </Panel>
+                    </Border>
                 </Grid>
 
-                <!-- Search: opens under the title; searches titles, steps, notes, come-backs and the Archive. -->
-                <Border DockPanel.Dock="Top" Margin="36,14,28,0" Padding="16,0" CornerRadius="24" Background="{DynamicResource Ab.Surface2}"
-                        IsVisible="{Binding IsSearchOpen}">
-                    <Grid ColumnDefinitions="Auto,*">
-                        <mi:MaterialIcon Kind="Magnify" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
-                        <TextBox x:Name="SearchBox" Grid.Column="1" Classes="rowEntry" Text="{Binding SearchText}" FontSize="15"
-                                 PlaceholderText="Search tasks, steps, notes, come-backs and the Archive" AutomationProperties.Name="Search tasks"
-                                 KeyDown="OnSearchKeyDown">
-                            <TextBox.InnerRightContent><controls:ClearTextButton /></TextBox.InnerRightContent>
-                        </TextBox>
-                    </Grid>
-                </Border>
+                <!-- The notice slot (4a.45-4a.52): every notice of the page, between the add row and the label row, in today's order; none
+                     shows anywhere else. Empty, it takes no height; two at once stack (each 12 px below the one above). -->
+                <StackPanel x:Name="NoticeSlot" DockPanel.Dock="Top" Margin="22,0,22,0">
+                    <StackPanel.Styles>
+                        <!-- A narrow page: Hold to reset keeps its icon only. -->
+                        <ContainerQuery Name="TasksPage" Query="max-width:620">
+                            <Style Selector="TextBlock.segmentText">
+                                <Setter Property="IsVisible" Value="False" />
+                            </Style>
+                        </ContainerQuery>
+                    </StackPanel.Styles>
+                    <!-- Hold to reset (1.5 s): the session view back the way it started; shown while it changed. A click that isn't a hold
+                         shows the hint; a narrow page keeps the icon only. -->
+                    <Button x:Name="ResetButton" Margin="0,12,0,0" HorizontalAlignment="Left" Classes="quiet resetHold" Padding="0" MinHeight="0" MinWidth="0"
+                            IsVisible="{Binding IsSessionViewChanged}" ToolTip.Tip="{x:Static vm:TasksViewModel.ResetHint}"
+                            ToolTip.IsOpen="{Binding ShowsResetHint}" AutomationProperties.Name="Hold to reset the session view">
+                        <Panel>
+                            <Border x:Name="ResetFill" HorizontalAlignment="Left" Width="0" CornerRadius="999" Background="{DynamicResource Ab.Accent}"
+                                    Opacity="0.22" IsHitTestVisible="False" />
+                            <Border BorderBrush="{DynamicResource Ab.Line}" BorderThickness="1" CornerRadius="999" Padding="10,5">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <mi:MaterialIcon Kind="Restore" Width="15" Height="15" />
+                                    <TextBlock Classes="segmentText" Text="Hold to reset" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </Panel>
+                    </Button>
 
-                <!-- The add row. -->
-                <Border DockPanel.Dock="Top" Classes="addPill" Margin="36,16,28,10" Padding="20,0,18,0" MinHeight="52" CornerRadius="26"
-                        Background="{DynamicResource Ab.Surface2}" BorderBrush="Transparent" BorderThickness="1.5">
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                        <mi:MaterialIcon Kind="Plus" Width="20" Height="20" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
-                        <TextBox Grid.Column="1" Classes="rowEntry" Text="{Binding NewTaskText}" PlaceholderText="{Binding AddPlaceholder}"
-                                 AutomationProperties.Name="Add a task" controls:TaskSuggestions.Picker="{Binding ListPicker}">
-                            <TextBox.KeyBindings>
-                                <KeyBinding Gesture="Enter" Command="{Binding AddTaskCommand}" />
-                            </TextBox.KeyBindings>
-                        </TextBox>
-                        <TextBlock Grid.Column="2" Classes="faint" Text="Enter" FontSize="13" VerticalAlignment="Center" />
-                        <Button Grid.Column="3" x:Name="ListPullButton" Classes="quiet" Margin="10,0,0,0" Padding="8,4" VerticalAlignment="Center"
-                                ToolTip.Tip="Take a task from your lists to Today: Later, Come back to, Unfinished, Auto-saved, Done today (search for the Archive)" AutomationProperties.Name="From your lists">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <mi:MaterialIcon Kind="PlaylistPlus" Width="16" Height="16" />
-                                <TextBlock Text="From your lists" FontSize="13" VerticalAlignment="Center" />
+                    <!-- "Session ended at 12:52 AM" (P4): Tasks switches to planning the next time it opens, or now; × closes it (a 15-second ring). -->
+                    <Border Classes="endedStrip" Margin="0,12,0,0" Padding="14,10,8,10" IsVisible="{Binding ShowsEndedNotice}">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12">
+                            <mi:MaterialIcon Classes="endedTarget" Kind="Target" Width="19" Height="19" Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding EndedTitle}" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Classes="muted" Text="Tasks switches to planning the next time you open it." FontSize="12" TextWrapping="Wrap" />
+                                <Button Classes="link endedSave" Padding="0" MinHeight="0" HorizontalAlignment="Left" Command="{Binding SaveSessionViewCommand}"
+                                        ToolTip.Tip="Create a view from what the Shelf shows now" AutomationProperties.Name="Save it as a view">
+                                    <TextBlock Classes="faint" FontSize="12" FontStyle="Italic" TextWrapping="Wrap"
+                                               Text="Want to keep this setup? Save it as a view now, before it resets." />
+                                </Button>
                             </StackPanel>
-                            <Button.Flyout>
-                                <Flyout Placement="BottomEdgeAlignedRight" Opening="OnListPickerOpening">
-                                    <views:ListPickerView DataContext="{Binding ListPicker}" />
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
-                    </Grid>
-                </Border>
-                <views:TaskSuggestionsView DockPanel.Dock="Top" Margin="36,0,28,10" DataContext="{Binding ListPicker}" />
-
-                <!-- The Undo bar after a delete (10 seconds); the item stays in Archive > Recently deleted. -->
-                <views:UndoBarView DockPanel.Dock="Bottom" DataContext="{Binding Undo}" Margin="36,6,28,16" />
-
-                <!-- Select mode: "N selected", Set category… and Cancel. Category only: no bulk delete or move. -->
-                <Border DockPanel.Dock="Bottom" Margin="36,0,28,10" Padding="18,8,10,8" CornerRadius="26" Background="{DynamicResource Ab.Surface2}"
-                        IsVisible="{Binding IsSelectMode}">
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                        <TextBlock Text="{Binding PickedText}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Classes="quiet" Padding="14,8" Content="Set category…" Click="OnSetPickedCategoryClick" IsEnabled="{Binding HasPicked}"
-                                FontSize="14" AutomationProperties.Name="Set category" />
-                        <Button Grid.Column="2" Classes="quiet" Padding="14,8" Content="Cancel" Command="{Binding CancelSelectCommand}" FontSize="14"
-                                AutomationProperties.Name="Cancel selecting" />
-                    </Grid>
-                </Border>
-
-                <!-- The Categories editor (the header's tag button). -->
-                <Border DockPanel.Dock="Top" Margin="36,14,28,0" Padding="18,14" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
-                        IsVisible="{Binding IsManagingCategories}">
-                    <views:CategoryEditorView DataContext="{Binding CategoryEditor}" />
-                </Border>
-
-                <!-- Why something was not done. -->
-                <Border DockPanel.Dock="Top" Margin="36,0,28,8" Padding="16,10,8,10" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
-                        IsVisible="{Binding HasNotice}">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Classes="muted" Text="{Binding Notice}" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Classes="quiet" Command="{Binding DismissNoticeCommand}" Padding="8,2" AutomationProperties.Name="Dismiss"><mi:MaterialIcon Kind="Close" Width="14" Height="14" /></Button>
-                    </Grid>
-                </Border>
-
-                <!-- "Add to Today" at three tasks: nothing is added until this is answered. -->
-                <Border DockPanel.Dock="Top" Margin="36,0,28,8" Padding="18,14" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
-                        IsVisible="{Binding HasPending}">
-                    <ContentControl Content="{Binding Pending}">
-                        <ContentControl.DataTemplates>
-                            <DataTemplate x:DataType="vm:PendingMoveViewModel">
-                                <StackPanel Spacing="10">
-                                    <TextBlock Text="{Binding TitleText}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                    <TextBox Text="{Binding Reason}" PlaceholderText="Why? (10+ characters, stays on this PC)" AutomationProperties.Name="Why add it anyway" />
-                                    <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Ab.Drift}" FontSize="13" TextWrapping="Wrap" IsVisible="{Binding HasError}" />
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Button Content="Add anyway" Command="{Binding AddAnywayCommand}" />
-                                        <Button Classes="quiet" Content="Leave it where it is" Command="{Binding CancelCommand}" />
-                                    </StackPanel>
-                                    <StackPanel Spacing="2" IsVisible="{Binding CanSwap}">
-                                        <TextBlock Classes="muted" Text="Or put it in place of one of today's tasks (that one goes to Come back to):" FontSize="13" TextWrapping="Wrap" />
-                                        <ItemsControl ItemsSource="{Binding SwapChoices}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:PendingMoveViewModel+SwapChoice">
-                                                    <Button Classes="quiet" Command="{Binding SwapCommand}" HorizontalAlignment="Left" Padding="10,6">
-                                                        <TextBlock Text="{Binding Title}" FontSize="14" TextTrimming="CharacterEllipsis" MaxWidth="360" />
-                                                    </Button>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </StackPanel>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ContentControl.DataTemplates>
-                    </ContentControl>
-                </Border>
-
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="28,6,24,28" Spacing="4">
-
-                        <!-- This session: the next session's list while idle, the running checklist during a session. -->
-                        <Grid ColumnDefinitions="*,Auto" Margin="8,10,8,2">
-                            <TextBlock Classes="section" Text="This session" />
-                            <TextBlock Grid.Column="1" Classes="faint" Text="drag to reorder" FontSize="12" IsVisible="{Binding HasSessionRows}" />
+                            <Button Grid.Column="2" Classes="endedSwitch" Content="Switch now" Command="{Binding SwitchNowCommand}" VerticalAlignment="Center" />
+                            <Button Grid.Column="3" Classes="quiet" Width="30" Height="30" Padding="0" MinHeight="0" MinWidth="0" VerticalAlignment="Center"
+                                    Command="{Binding DismissEndedCommand}" AutomationProperties.Name="Dismiss" ToolTip.Tip="Dismiss (it closes by itself)">
+                                <Panel>
+                                    <controls:ProgressRing Width="26" Height="26" Value="{Binding EndedCountdown}" Thickness="2" TrackBrush="Transparent"
+                                                           ArcBrush="{DynamicResource Ab.Faint}" IsHitTestVisible="False" />
+                                    <mi:MaterialIcon Kind="Close" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Panel>
+                            </Button>
                         </Grid>
-                        <ItemsControl x:Name="SessionList" ItemsSource="{Binding SessionRows}" IsVisible="{Binding HasSessionRows}" />
-                        <TextBlock Classes="muted" Text="Nothing for this session yet. Add a task above." Margin="12,4" FontSize="14"
-                                   IsVisible="{Binding !HasSessionRows}" />
+                    </Border>
 
-                        <!-- Everything else, one flat list: Come back to, Later, Unfinished from past sessions, Auto-saved, Done today. The
-                             status tag and the category dot say what each row is; nothing folds. -->
-                        <Border Height="1" Background="{DynamicResource Ab.Line}" Margin="8,14,8,6" IsVisible="{Binding HasOtherRows}" />
-
-                        <!-- Unfinished from past sessions: offered to Later, never moved on their own. -->
-                        <Grid ColumnDefinitions="*,Auto" Margin="8,0,4,2" IsVisible="{Binding HasUnfinished}">
-                            <TextBlock Classes="muted" Text="{Binding UnfinishedText}" FontSize="13" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Classes="quiet" Padding="10,4" Command="{Binding MoveAllUnfinishedToLaterCommand}" FontSize="13"
-                                    Content="Move all to Later" ToolTip.Tip="Nothing moves on its own: this puts every unfinished task from past sessions on the Later list" />
+                    <!-- A picker's "New category…": its name; Enter makes it and applies it. -->
+                    <Border Margin="0,12,0,0" Padding="16,4,8,4" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
+                            IsVisible="{Binding IsNamingCategory}">
+                        <Grid ColumnDefinitions="*,Auto,Auto">
+                            <TextBox x:Name="NewCategoryBox" Classes="rowEntry" FontSize="14" Text="{Binding NewCategoryName}" PlaceholderText="{Binding NamePrompt}"
+                                     AutomationProperties.Name="New category name">
+                                <TextBox.KeyBindings>
+                                    <KeyBinding Gesture="Enter" Command="{Binding SaveNewCategoryCommand}" />
+                                    <KeyBinding Gesture="Escape" Command="{Binding CancelNewCategoryCommand}" />
+                                </TextBox.KeyBindings>
+                            </TextBox>
+                            <CheckBox Grid.Column="1" Content="Only on this device" IsChecked="{Binding NewOnlyHere}" IsVisible="{Binding CanChooseScope}" FontSize="12"
+                                      Margin="0,0,6,0" VerticalAlignment="Center" ToolTip.Tip="Shared on all your devices unless this is ticked"
+                                      AutomationProperties.Name="Only on this device" />
+                            <Button Grid.Column="2" Classes="quiet" Command="{Binding CancelNewCategoryCommand}" Padding="8,2" AutomationProperties.Name="Cancel new category"><mi:MaterialIcon Kind="Close" Width="14" Height="14" /></Button>
                         </Grid>
-                        <ItemsControl ItemsSource="{Binding OtherRows}" />
-                        <Grid ColumnDefinitions="*,Auto" Margin="8,10,4,2" IsVisible="{Binding ShowsNoMatches}">
-                            <TextBlock Classes="muted" Text="Nothing matches these filters" FontSize="13" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Classes="quiet" Padding="10,4" Content="Clear" Command="{Binding Filter.ClearCommand}" FontSize="13"
-                                    AutomationProperties.Name="Clear filters here" />
+                    </Border>
+
+                    <!-- Why something was not done. -->
+                    <Border Margin="0,12,0,0" Padding="16,10,8,10" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
+                            IsVisible="{Binding HasNotice}">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Classes="muted" Text="{Binding Notice}" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="quiet" Command="{Binding DismissNoticeCommand}" Padding="8,2" AutomationProperties.Name="Dismiss"><mi:MaterialIcon Kind="Close" Width="14" Height="14" /></Button>
                         </Grid>
+                    </Border>
 
-                        <!-- The Archive: one row at the bottom that opens the Notebook (come-backs, session notes, unfinished and done tasks), with its filters and search. -->
-                        <Button Classes="archiveRow" Margin="0,10,0,0" Command="{Binding ToggleArchiveCommand}" AutomationProperties.Name="Archive">
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                <TextBlock Classes="muted" Text="Archive" FontSize="14" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="1" Classes="faint" Text="{Binding Archive.SummaryText}" FontSize="12" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" />
-                                <mi:MaterialIcon Grid.Column="2" Kind="ChevronRight" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding !ShowsArchive}" />
-                                <mi:MaterialIcon Grid.Column="2" Kind="ChevronDown" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding ShowsArchive}" />
-                            </Grid>
-                        </Button>
-                        <views:NotebookView DataContext="{Binding Archive}" IsVisible="{Binding $parent[views:TasksView].((vm:TasksViewModel)DataContext).ShowsArchive}" />
-                    </StackPanel>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
+                    <!-- ADR 89: the view filters only by labels another device keeps to itself, so the page shows Default. -->
+                    <Border Margin="0,12,0,0" Padding="16,10,16,10" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
+                            IsVisible="{Binding HasViewFallbackNote}">
+                        <TextBlock Classes="muted" Text="{Binding ViewFallbackNote}" FontSize="14" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </Border>
 
-        <!-- The detail card for the selected task, Later item or come-back. -->
-        <Border x:Name="DetailCard" Grid.Column="1" Classes="card detailCard" Classes.closed="{Binding !IsDetailOpen}" Margin="14,0,0,0" Padding="28,26">
-            <Panel>
-                <TextBlock Classes="muted" Text="Pick a task to see its steps, estimate and notes." TextWrapping="Wrap" FontSize="14"
-                           IsVisible="{Binding !HasDetail}" />
-                <ContentControl Content="{Binding Detail}" IsVisible="{Binding HasDetail}">
-                    <ContentControl.DataTemplates>
-                        <DataTemplate x:DataType="vm:TaskDetailViewModel">
-                            <DockPanel LastChildFill="True">
-                                <!-- The footer: the running bar or "Start with this", the quiet moves, and what was refused. -->
-                                <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
-                                    <TextBlock Classes="muted" Text="{Binding Message}" FontSize="13" TextWrapping="Wrap" IsVisible="{Binding HasMessage}" />
-                                    <Border IsVisible="{Binding ShowsRunningBar}" Background="{DynamicResource Ab.Surface2}" CornerRadius="26" Padding="16,14">
-                                        <TextBlock Classes="muted" Text="{Binding RunningText}" FontSize="16" HorizontalAlignment="Center" />
-                                    </Border>
-                                    <Button Classes="primary pill" Content="Start with this" Command="{Binding StartWithThisCommand}" IsEnabled="{Binding CanStart}"
-                                            IsVisible="{Binding ShowsStart}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                                            Padding="24,14" AutomationProperties.Name="Start with this" />
-                                    <WrapPanel ItemSpacing="4" LineSpacing="4" HorizontalAlignment="Center">
-                                        <Button Classes="quiet" Padding="14,8" Content="Add to Today" Command="{Binding AddToTodayCommand}"
-                                                IsVisible="{Binding ShowsMoveToSession}" FontSize="15" AutomationProperties.Name="Add to Today"
-                                                ToolTip.Tip="Put it on today's list (a done one comes back open, as a copy)" />
-                                        <Button Classes="quiet" Padding="14,8" Content="Move to Later" Command="{Binding MoveToLaterCommand}" IsVisible="{Binding ShowsMoveToLater}"
-                                                FontSize="15" />
-                                        <Button Classes="quiet" Padding="14,8" Content="Put in plan" IsVisible="{Binding ShowsPlan}" FontSize="15"
-                                                AutomationProperties.Name="Put in plan">
-                                            <Button.Flyout>
-                                                <Flyout Placement="TopEdgeAlignedRight">
-                                                    <ScrollViewer MaxHeight="360" Width="300">
-                                                        <StackPanel Spacing="10">
-                                                            <TextBlock Classes="section" Text="Put it in the plan for…" />
-                                                            <TextBlock Classes="muted" Text="Nothing in the plan for the coming week." FontSize="13"
-                                                                       IsVisible="{Binding !HasPlanDays}" />
-                                                            <ItemsControl ItemsSource="{Binding PlanDays}">
-                                                                <ItemsControl.ItemTemplate>
-                                                                    <DataTemplate x:DataType="vm:PlanDayChoiceViewModel">
-                                                                        <StackPanel Spacing="2" Margin="0,0,0,8">
-                                                                            <TextBlock Classes="muted" Text="{Binding Label}" FontSize="13" />
-                                                                            <ItemsControl ItemsSource="{Binding Parts}">
-                                                                                <ItemsControl.ItemTemplate>
-                                                                                    <DataTemplate x:DataType="vm:PlanPartChoiceViewModel">
-                                                                                        <Button Classes="quiet" Command="{Binding PickCommand}" HorizontalAlignment="Stretch"
-                                                                                                HorizontalContentAlignment="Left" Padding="10,6">
-                                                                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                                                <TextBlock Text="{Binding Text}" FontSize="14" />
-                                                                                                <mi:MaterialIcon Kind="Check" Width="14" Height="14" IsVisible="{Binding IsSelected}" />
-                                                                                            </StackPanel>
-                                                                                        </Button>
-                                                                                    </DataTemplate>
-                                                                                </ItemsControl.ItemTemplate>
-                                                                            </ItemsControl>
-                                                                        </StackPanel>
-                                                                    </DataTemplate>
-                                                                </ItemsControl.ItemTemplate>
-                                                            </ItemsControl>
-                                                            <Button Classes="quiet" Content="Not in the plan" Command="{Binding ClearPlanCommand}" IsVisible="{Binding HasPlan}"
-                                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10,6" />
-                                                        </StackPanel>
-                                                    </ScrollViewer>
-                                                </Flyout>
-                                            </Button.Flyout>
-                                        </Button>
-                                        <Button Classes="quiet" Padding="14,8" Content="Delete" Command="{Binding DeleteCommand}" IsVisible="{Binding ShowsDelete}" FontSize="15"
-                                                ToolTip.Tip="Delete it (it goes from your other devices too; Undo and Archive > Recently deleted bring it back)" />
-                                    </WrapPanel>
-                                </StackPanel>
-
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <StackPanel Classes="detailBody" Spacing="14">
-                                        <TextBlock Classes="muted" Text="{Binding KindText}" FontSize="13" />
-                                        <TextBox Classes="titleEntry" Name="DetailTitleBox" Text="{Binding Title}" IsReadOnly="{Binding !CanEditTitle}" AutomationProperties.Name="Title"
-                                                 LostFocus="OnDetailTitleLostFocus">
-                                            <TextBox.KeyBindings>
-                                                <KeyBinding Gesture="Enter" Command="{Binding CommitTitleCommand}" />
-                                            </TextBox.KeyBindings>
-                                        </TextBox>
-                                        <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsComeBack}">
-                                            <CheckBox IsChecked="{Binding IsDone, Mode=OneWay}" Command="{Binding TickComeBackCommand}" MinWidth="0" Padding="0"
-                                                      Content="Done" IsEnabled="{Binding CanEdit}" />
-                                            <TextBlock Classes="muted" Text="{Binding ParkedText}" FontSize="13" VerticalAlignment="Center" IsVisible="{Binding HasParkedText}" />
+                    <!-- "Add to Today" at three tasks: nothing is added until this is answered. -->
+                    <Border Margin="0,12,0,0" Padding="18,14" CornerRadius="18" Background="{DynamicResource Ab.Surface2}"
+                            IsVisible="{Binding HasPending}">
+                        <ContentControl Content="{Binding Pending}">
+                            <ContentControl.DataTemplates>
+                                <DataTemplate x:DataType="vm:PendingMoveViewModel">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock Text="{Binding TitleText}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBox Text="{Binding Reason}" PlaceholderText="Why? (10+ characters, stays on this PC)" AutomationProperties.Name="Why add it anyway" />
+                                        <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Ab.Drift}" FontSize="13" TextWrapping="Wrap" IsVisible="{Binding HasError}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Content="Add anyway" Command="{Binding AddAnywayCommand}" />
+                                            <Button Classes="quiet" Content="Leave it where it is" Command="{Binding CancelCommand}" />
                                         </StackPanel>
-
-                                        <!-- Steps. -->
-                                        <StackPanel Spacing="2" IsVisible="{Binding ShowsFields}">
-                                            <ItemsControl ItemsSource="{Binding Steps}">
+                                        <StackPanel Spacing="2" IsVisible="{Binding CanSwap}">
+                                            <TextBlock Classes="muted" Text="Or put it in place of one of today's tasks (that one goes to Come back to):" FontSize="13" TextWrapping="Wrap" />
+                                            <ItemsControl ItemsSource="{Binding SwapChoices}">
                                                 <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:TaskStepViewModel">
-                                                        <StackPanel Spacing="2" Margin="0,2">
-                                                            <Grid ColumnDefinitions="*,Auto">
-                                                                <CheckBox IsChecked="{Binding IsDone, Mode=OneWay}" Command="{Binding ToggleCommand}" IsEnabled="{Binding CanEdit}"
-                                                                          IsVisible="{Binding IsNotEditing}" MinWidth="0" Padding="8,0,0,0" AutomationProperties.Name="{Binding Title}">
-                                                                    <TextBlock Text="{Binding Title}" FontSize="15" TextWrapping="Wrap" Classes.stepDone="{Binding IsDone}" />
-                                                                </CheckBox>
-                                                                <TextBox Classes="rowEntry" Text="{Binding EditText}" IsVisible="{Binding IsEditing}" FontSize="15"
-                                                                         PropertyChanged="OnInlineBoxPropertyChanged" AutomationProperties.Name="Step name">
-                                                                    <TextBox.KeyBindings>
-                                                                        <KeyBinding Gesture="Enter" Command="{Binding SaveEditCommand}" />
-                                                                        <KeyBinding Gesture="Escape" Command="{Binding CancelEditCommand}" />
-                                                                    </TextBox.KeyBindings>
-                                                                </TextBox>
-                                                                <Button Grid.Column="1" Classes="quiet" Padding="6,2" MinHeight="0" MinWidth="0" VerticalAlignment="Center"
-                                                                        AutomationProperties.Name="More actions for this step" ToolTip.Tip="Rename, add a step after, delete" Click="OnMoreClick">
-                                                                    <mi:MaterialIcon Kind="DotsHorizontal" Width="16" Height="16" Foreground="{DynamicResource Ab.Muted}" />
-                                                                </Button>
-                                                            </Grid>
-                                                            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding IsAddingAfter}" Margin="30,0,0,0">
-                                                                <mi:MaterialIcon Kind="Plus" Width="14" Height="14" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                                                <TextBox Grid.Column="1" Classes="rowEntry" FontSize="15" Text="{Binding NewAfterText}" PlaceholderText="A step after this one"
-                                                                         PropertyChanged="OnInlineBoxPropertyChanged" AutomationProperties.Name="New step after this one">
-                                                                    <TextBox.KeyBindings>
-                                                                        <KeyBinding Gesture="Enter" Command="{Binding SaveAddAfterCommand}" />
-                                                                        <KeyBinding Gesture="Escape" Command="{Binding CancelAddAfterCommand}" />
-                                                                    </TextBox.KeyBindings>
-                                                                </TextBox>
-                                                            </Grid>
-                                                        </StackPanel>
+                                                    <DataTemplate x:DataType="vm:PendingMoveViewModel+SwapChoice">
+                                                        <Button Classes="quiet" Command="{Binding SwapCommand}" HorizontalAlignment="Left" Padding="10,6">
+                                                            <TextBlock Text="{Binding Title}" FontSize="14" TextTrimming="CharacterEllipsis" MaxWidth="360" />
+                                                        </Button>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
-                                            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding CanAddStep}" Margin="4,2,0,0">
-                                                <mi:MaterialIcon Kind="Plus" Width="16" Height="16" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                                <TextBox Grid.Column="1" Name="DetailStepBox" Classes="rowEntry" FontSize="15" Text="{Binding NewStepText}" PlaceholderText="Add a step"
-                                                         AutomationProperties.Name="Add a step">
-                                                    <TextBox.KeyBindings>
-                                                        <KeyBinding Gesture="Enter" Command="{Binding AddStepCommand}" />
-                                                    </TextBox.KeyBindings>
-                                                </TextBox>
-                                            </Grid>
-                                        </StackPanel>
-
-                                        <!-- Estimate: 25 / 50 / 90 min and a custom value; choosing the chosen one again clears it. -->
-                                        <StackPanel Spacing="8" IsVisible="{Binding ShowsEditableFields}">
-                                            <TextBlock Classes="muted" Text="Estimate" FontSize="13" />
-                                            <WrapPanel ItemSpacing="8" LineSpacing="8">
-                                                <ItemsControl ItemsSource="{Binding EstimateChips}">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate>
-                                                            <WrapPanel ItemSpacing="8" LineSpacing="8" />
-                                                        </ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:TaskChipViewModel">
-                                                            <Button Classes="chip" Classes.selected="{Binding IsSelected}" Command="{Binding PickCommand}" Content="{Binding Text}"
-                                                                    AutomationProperties.Name="{Binding Text}" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                                <Button Classes="chip" Content="…" Command="{Binding OpenCustomEstimateCommand}" ToolTip.Tip="A different number of minutes"
-                                                        AutomationProperties.Name="Custom estimate" />
-                                            </WrapPanel>
-                                            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsCustomEstimateOpen}">
-                                                <TextBox Width="90" Text="{Binding CustomEstimateText}" PlaceholderText="minutes" AutomationProperties.Name="Estimate in minutes">
-                                                    <TextBox.KeyBindings>
-                                                        <KeyBinding Gesture="Enter" Command="{Binding ApplyCustomEstimateCommand}" />
-                                                        <KeyBinding Gesture="Escape" Command="{Binding CancelCustomEstimateCommand}" />
-                                                    </TextBox.KeyBindings>
-                                                </TextBox>
-                                                <Button Classes="quiet" Content="Set" Command="{Binding ApplyCustomEstimateCommand}" />
-                                            </StackPanel>
-                                        </StackPanel>
-
-                                        <!-- Later: when it is due. -->
-                                        <StackPanel Spacing="8" IsVisible="{Binding IsLater}">
-                                            <TextBlock Classes="muted" Text="Due" FontSize="13" />
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <CalendarDatePicker SelectedDate="{Binding DueDate}" AutomationProperties.Name="Due date" />
-                                                <Button Classes="quiet" Content="Clear" Command="{Binding ClearDueCommand}" IsVisible="{Binding DueDate, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                                            </StackPanel>
-                                        </StackPanel>
-
-                                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasPlan}">
-                                            <TextBlock Classes="muted" Text="{Binding PlanText}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                        </StackPanel>
-
-                                        <!-- Notes: private text, kept on blur or a moment after typing; sealed here and on your other devices. -->
-                                        <StackPanel Spacing="8" IsVisible="{Binding ShowsFields}">
-                                            <TextBlock Classes="muted" Text="Notes" FontSize="13" />
-                                            <Border Background="{DynamicResource Ab.Surface2}" CornerRadius="16" Padding="12,8">
-                                                <TextBox Classes="noteEntry" Text="{Binding Note}" IsReadOnly="{Binding !CanEdit}" PlaceholderText="Add a note"
-                                                         AutomationProperties.Name="Notes" LostFocus="OnDetailNoteLostFocus" />
-                                            </Border>
                                         </StackPanel>
                                     </StackPanel>
-                                </ScrollViewer>
-                            </DockPanel>
-                        </DataTemplate>
-                    </ContentControl.DataTemplates>
-                </ContentControl>
-                <!-- Under 980 wide the card opens over the list's room only for the task the user picked: this (or Esc) closes it. -->
-                <Button Classes="quiet closeDetail" Padding="6" MinHeight="0" MinWidth="0" Margin="0,-12,-12,0" HorizontalAlignment="Right" VerticalAlignment="Top"
-                        Command="{Binding CloseDetailCommand}" AutomationProperties.Name="Close details" ToolTip.Tip="Close (Esc)">
-                    <mi:MaterialIcon Kind="Close" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
-                </Button>
+                                </DataTemplate>
+                            </ContentControl.DataTemplates>
+                        </ContentControl>
+                    </Border>
+
+                    <!-- Weekly tidy-up: on its day, never in a session; × = not this week. -->
+                    <Border Margin="0,12,0,0" Padding="16,8,8,8" CornerRadius="{DynamicResource Ab.PanelRadius}" Background="{DynamicResource Ab.Surface2}"
+                            IsVisible="{Binding Shelf.HasTidyCard}">
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
+                            <mi:MaterialIcon Kind="Broom" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="{Binding Shelf.TidyTitle}" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Classes="muted" Text="{Binding Shelf.TidySub}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <Button Grid.Column="3" Content="Tidy up" Command="{Binding Shelf.StartTidyCommand}" Padding="12,5" VerticalAlignment="Center"
+                                    ToolTip.Tip="Go through the untouched tasks one by one" AutomationProperties.Name="Tidy up" />
+                            <Button Grid.Column="4" Classes="quiet" Padding="6" MinHeight="0" MinWidth="0" VerticalAlignment="Center" Command="{Binding Shelf.DismissTidyCommand}"
+                                    ToolTip.Tip="Not this week" AutomationProperties.Name="Not this week">
+                                <mi:MaterialIcon Kind="Close" Width="16" Height="16" />
+                            </Button>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- The label row (Tasks redesign 4b; SPEC "Page layout" row 3; boards 01-03, 23): "All" · the labels in category order (the
+                     +N menu's order) · +N. Only the whole chips that fit show (LabelChipRowPanel measures them); +N counts the rest plus No
+                     label and opens the +N menu (LabelsMenuView, in the window's overlay layer). Several labels can be picked (the view's
+                     working copy); "All" clears them. Idle, the row rests at 30% and lights as one; dimmed with the Shelf during a session. -->
+                <Grid x:Name="LabelRow" DockPanel.Dock="Top" Margin="22,12,22,0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6"
+                      Classes="labelRow idleFadeHost" Classes.lit="{Binding Shelf.IsLabelRowLit}" Classes.stackDrag="{Binding Shelf.IsStackDragging}" IsVisible="{Binding Shelf.HasViews}">
+                    <Grid.Opacity>
+                        <Binding Path="IsShelfShown" Converter="{x:Static views:TasksView.ShownOpacity}" />
+                    </Grid.Opacity>
+                    <Button Classes="rowChip allChip idleFade fadeChip" Classes.picked="{Binding Shelf.IsAllPicked}" Command="{Binding Shelf.PickAllLabelsCommand}"
+                            IsHitTestVisible="{Binding IsShelfShown}" ToolTip.Tip="Every label" AutomationProperties.Name="All labels">
+                        <Border Classes="chipFace" Padding="14,0">
+                            <TextBlock Text="All" Foreground="{DynamicResource Ab.Ink}" VerticalAlignment="Center" />
+                        </Border>
+                    </Button>
+                    <ItemsControl Grid.Column="1" ItemsSource="{Binding Shelf.RowChips}" IsHitTestVisible="{Binding IsShelfShown}" AutomationProperties.Name="Labels">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <controls:LabelChipRowPanel Spacing="6" FitCount="{Binding Shelf.ChipsInRow, Mode=OneWayToSource}" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LabelFilterChipViewModel">
+                                <ToggleButton Classes="rowChip labelChip idleFade fadeLabel" Classes.dropHot="{Binding IsDropHot}" IsChecked="{Binding IsSelected, Mode=OneWay}" Command="{Binding PickCommand}"
+                                              KeyboardNavigation.IsTabStop="{Binding InRow}" AutomationProperties.Name="{Binding Name}">
+                                    <Border Classes="chipFace" Padding="12,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Ellipse Classes="chipDot" Fill="{Binding Dot}" />
+                                            <TextBlock Classes="chipText" Text="{Binding Name}" />
+                                        </StackPanel>
+                                    </Border>
+                                </ToggleButton>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button x:Name="MoreLabelsButton" Grid.Column="2" Classes="rowChip moreChip idleFade fadeChip" Classes.on="{Binding Shelf.HasPickBehindMore}"
+                            Classes.dropHot="{Binding Shelf.IsMoreDropHot}"
+                            Click="OnMoreLabelsClick" IsHitTestVisible="{Binding IsShelfShown}" ToolTip.Tip="Every label: pick, reorder, add"
+                            AutomationProperties.Name="More labels and reorder">
+                        <Border Classes="chipFace" Padding="12,0">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock Text="{Binding Shelf.MoreText}" FontWeight="SemiBold" Foreground="{DynamicResource Ab.Ink}" VerticalAlignment="Center" />
+                                <mi:MaterialIcon Kind="ChevronDown" Width="13" Height="13" Foreground="{DynamicResource Ab.Ink}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Button>
+                    <!-- The +N menu: 8 under the row, right-aligned with it; no page dim; a click outside or Esc closes it. -->
+                    <Popup x:Name="LabelsMenuPopup" Grid.Column="2" PlacementTarget="{Binding #LabelRow}" Placement="BottomEdgeAlignedRight" VerticalOffset="8"
+                           ShouldUseOverlayLayer="True" IsLightDismissEnabled="True" IsOpen="{Binding Shelf.IsLabelsMenuOpen, Mode=TwoWay}"
+                           Opened="OnLabelsMenuOpened" Closed="OnLabelsMenuClosed">
+                        <views:LabelsMenuView x:Name="LabelsMenu" DataContext="{Binding Shelf}" />
+                    </Popup>
+                </Grid>
+
+                <!-- The bottom row (Tasks redesign 4c.59-4c.62): 44 px at the card's foot, 10 px wider than the content on each side. It is a
+                     slot: it shows exactly one of the Archive row, the select bar (item 8a) or the drag bar (item 8b), all in this same place,
+                     so swapping them moves nothing above. Today only the Archive row is built: "Archive · 8 unfinished · 38 done ˄" (the
+                     counts are the Archive sheet's own rows); a click slides the Archive sheet up over the card; faint until used, lit while
+                     the sheet is open. -->
+                <Panel x:Name="BottomRowSlot" DockPanel.Dock="Bottom" Height="44" Margin="12,12,12,2">
+                    <!-- The select bar (8a.16-8a.23) while anything is selected: × · "3 selected" · the hint (cut first) · Move or label (3) · Delete (3). -->
+                    <Border x:Name="SelectBar" Classes="selectBar" AutomationProperties.Name="Selected tasks">
+                        <Border.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="HasPicked" />
+                                <Binding Path="!IsStackDragging" />
+                            </MultiBinding>
+                        </Border.IsVisible>
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
+                            <Button x:Name="StopSelectingButton" Classes="selectBarClose" Command="{Binding StopSelectingCommand}" AutomationProperties.Name="Stop selecting"
+                                    ToolTip.Tip="Stop selecting (Esc)">
+                                <mi:MaterialIcon Kind="Close" Width="17" Height="17" Foreground="{DynamicResource Ab.Ink}" />
+                            </Button>
+                            <TextBlock Grid.Column="1" Text="{Binding PickedText}" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="Drag the stack · right-click for Batch edit · Esc clears" FontSize="12" Foreground="{DynamicResource Ab.Muted}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            <Button x:Name="MoveOrLabelButton" Grid.Column="3" Classes="selectBarMove" Command="{Binding MoveOrLabelSelectionCommand}"
+                                    AutomationProperties.Name="{Binding MoveOrLabelText}">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <mi:MaterialIcon Kind="FolderMoveOutline" Width="15" Height="15" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding MoveOrLabelText}" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="DeleteSelectionButton" Grid.Column="4" Classes="selectBarDelete" Command="{Binding DeleteSelectionCommand}"
+                                    AutomationProperties.Name="{Binding DeleteSelectedText}">
+                                <TextBlock Text="{Binding DeleteSelectedText}" FontSize="13" VerticalAlignment="Center" />
+                            </Button>
+                        </Grid>
+                    </Border>
+                    <!-- The drag bar (8b.11-8b.18) while a stack is dragged: "choose a bin and label" (Group by None: the Archive zone) · Cancel. At the
+                         smallest window (900 wide) the left zone still has over 500 px, so neither zone's text is cut. -->
+                    <Grid x:Name="DragBar" ColumnDefinitions="*,Auto" ColumnSpacing="10" IsVisible="{Binding IsStackDragging}">
+                        <Panel x:Name="DragChooseZone" Classes="chooseZone" Classes.hot="{Binding IsChooseZoneHot}" Background="Transparent">
+                            <Border Classes="zoneFill" />
+                            <Rectangle Classes="zoneLine" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,0">
+                                <mi:MaterialIcon Kind="{Binding ChooseZoneIcon}" Width="17" Height="17" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding ChooseZoneText}" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            </StackPanel>
+                        </Panel>
+                        <Panel x:Name="DragCancelZone" Grid.Column="1" Classes="cancelZone" Classes.hot="{Binding IsCancelZoneHot}" Background="Transparent"
+                               Width="240">
+                            <Border Classes="zoneFill" />
+                            <Rectangle Classes="zoneLine" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,0">
+                                <mi:MaterialIcon Kind="Close" Width="15" Height="15" Foreground="{DynamicResource Ab.Drift}" VerticalAlignment="Center" />
+                                <TextBlock Text="Cancel" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource Ab.Drift}" VerticalAlignment="Center" />
+                                <TextBlock Text="keeps them selected" FontSize="12" Foreground="{DynamicResource Ab.Muted}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            </StackPanel>
+                        </Panel>
+                    </Grid>
+                    <Button x:Name="ArchiveRowButton" Classes="archiveRow idleFade" Classes.on="{Binding ShowsArchive}" Command="{Binding ToggleArchiveCommand}"
+                            AutomationProperties.Name="Archive" ToolTip.Tip="{Binding Archive.TaskCountsText}">
+                        <Button.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="!HasPicked" />
+                                <Binding Path="!IsStackDragging" />
+                            </MultiBinding>
+                        </Button.IsVisible>
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="10">
+                            <mi:MaterialIcon Kind="ArchiveOutline" Width="18" Height="18" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="Archive" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="{Binding Archive.TaskCountsText}" FontSize="12" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                            <mi:MaterialIcon Grid.Column="3" Kind="ChevronUp" Width="18" Height="18" VerticalAlignment="Center" IsVisible="{Binding !ShowsArchive}" />
+                            <mi:MaterialIcon Grid.Column="3" Kind="ChevronDown" Width="18" Height="18" VerticalAlignment="Center" IsVisible="{Binding ShowsArchive}" />
+                        </Grid>
+                    </Button>
+                </Panel>
+
+                <!-- The Shelf's columns, or the hidden Shelf's note during a session. The Archive sheet slides over them (nothing here moves). -->
+                <Panel Margin="22,12,22,0">
+                    <Panel IsVisible="{Binding ShowsShelfColumns}">
+                        <views:ShelfView DataContext="{Binding Shelf}" />
+                    </Panel>
+
+                    <Panel IsVisible="{Binding !ShowsShelfColumns}">
+                        <Rectangle Classes="hiddenLine" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Margin="24">
+                            <mi:MaterialIcon Kind="Leaf" Width="24" Height="24" Foreground="{DynamicResource Ab.Muted}" HorizontalAlignment="Center" />
+                            <TextBlock Text="The Shelf is hidden while you focus" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" />
+                            <TextBlock Classes="muted" Text="{Binding ShelfHiddenText}" FontSize="13.5" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                            <Button x:Name="ShowShelfButton" HorizontalAlignment="Center" Margin="0,6,0,0" Padding="12,6" Command="{Binding ToggleShelfCommand}"
+                                    AutomationProperties.Name="Show the Shelf" ToolTip.Tip="Show the Shelf (Ctrl+\)">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBlock Text="Show the Shelf" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Border Classes="keyChip">
+                                        <TextBlock Classes="muted" Text="Ctrl+\" FontSize="11" FontFamily="{DynamicResource Ab.NumeralFont}" />
+                                    </Border>
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Classes="faint" Text="Hides again when you leave Tasks · Settings › Tasks › During a session" FontSize="12"
+                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Panel>
+                </Panel>
+            </DockPanel>
+
+            <!-- Search filters (item 7, 7.10): under the search box (60 from the card's top, its right edge under the box's), at most the card's
+                 height − 72; the page is not dimmed; a click outside closes it (the transparent layer takes that click). -->
+            <Panel x:Name="ShelfFiltersLayer" ZIndex="12" IsVisible="{Binding Shelf.IsSearchFiltersOpen}">
+                <Border Background="Transparent" PointerPressed="OnShelfFiltersOutsidePressed" />
+                <views:SearchFiltersPanel x:Name="ShelfFilters" DataContext="{Binding Shelf.FiltersPanel}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+            </Panel>
+
+            <!-- The Archive sheet (item 6): over the whole card, sliding up from its bottom; the page above dims. -->
+            <views:ArchiveSheetView x:Name="ArchiveSheet" ZIndex="10" />
             </Panel>
         </Border>
+
+        <!-- The task editor popup (Tasks redesign item 5): centred over the page, which dims behind it; nothing under it moves. It replaces the
+             right-hand detail card: the columns use the full width. -->
+        <views:TaskEditorView x:Name="Editor" ZIndex="15" IsVisible="{Binding ShowsEditorOnTasks}" />
+
+        <!-- Move and label (Tasks redesign 8c, boards 21 / 31): centred over the card, which dims behind it; the selection stays (the select
+             bar shows under the dim) until it closes. The toast (above it) carries each Apply's Undo. -->
+        <Panel ZIndex="16" IsVisible="{Binding ShowsMoveAndLabel}">
+            <views:MoveAndLabelView x:Name="MoveAndLabelDialog" DataContext="{Binding MoveAndLabel}" />
+        </Panel>
+
+        <!-- The toast (spec 03 §F; 4c.63): 22 px from the card's left, its bottom 60 px above the card's bottom (above the 44 px bottom row). Only the toast takes clicks: the panel around it
+             has no background. -->
+        <Panel Grid.Column="0" HorizontalAlignment="Left" VerticalAlignment="Bottom" ZIndex="20" Margin="22,0,0,60">
+            <views:TaskToastView DataContext="{Binding Toasts}" />
+        </Panel>
+
+        <!-- The right-click menu of the Shelf's rows (Tasks redesign 8a, boards 19 / 20 / 30): over the whole page, not dimmed; a click outside
+             closes it. -->
+        <views:TaskContextMenuLayer x:Name="ContextMenuLayer" ZIndex="22" />
     </Grid>
 </UserControl>

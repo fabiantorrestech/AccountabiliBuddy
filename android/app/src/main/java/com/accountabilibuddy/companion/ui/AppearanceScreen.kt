@@ -24,7 +24,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
@@ -62,6 +61,7 @@ import com.accountabilibuddy.companion.ui.kit.AbSegmented
 import com.accountabilibuddy.companion.ui.kit.AbSheet
 import com.accountabilibuddy.companion.ui.kit.AbSubpageHeader
 import com.accountabilibuddy.companion.ui.kit.AbTonalButton
+import com.accountabilibuddy.companion.ui.kit.AbToggleRow
 import com.accountabilibuddy.companion.ui.theme.Ab
 import com.accountabilibuddy.companion.ui.theme.AbPalettes
 import com.accountabilibuddy.companion.ui.theme.AbShapes
@@ -96,12 +96,14 @@ fun AppearanceScreen(onBack: () -> Unit, anchor: String? = null) {
     val lightAt by UiPrefs.lightAt.collectAsState()
     val place by UiPrefs.place.collectAsState()
     val motion by UiPrefs.motion.collectAsState()
+    val stepScroll by UiPrefs.stepScroll.collectAsState()
     val barLook by UiPrefs.barLook.collectAsState()
     val plan = rememberDarkPlan(mode, darkAt, lightAt, place)
 
     var editingTime by remember { mutableStateOf<TimeField?>(null) }
     var pickingPlace by remember { mutableStateOf(false) }
     val todayLayout by UiPrefs.todayLayout.collectAsState()
+    val todaySessionLayout by UiPrefs.todaySessionLayout.collectAsState()
     var arrangingToday by remember { mutableStateOf(false) }
 
     // A search result scrolls to its card (the page is one scrolling column).
@@ -112,23 +114,37 @@ fun AppearanceScreen(onBack: () -> Unit, anchor: String? = null) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         AbSubpageHeader(crumb = "Settings", title = "Appearance", onBack = onBack)
 
         AbCard(Modifier.bringIntoViewRequester(cards.getValue(SettingsAnchors.THEME))) {
             AbSectionLabel("Theme")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemeName.entries.forEach { theme ->
-                    SwatchPreview(theme, selected = theme == themeName, onClick = { UiPrefs.setThemeName(context, theme) }, modifier = Modifier.weight(1f))
+            // Two to a row (four themes since E-Ink, AB-Improvements #29), so each swatch and name keeps the width it had.
+            ThemeName.entries.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { theme ->
+                        SwatchPreview(theme, selected = theme == themeName, onClick = { UiPrefs.setThemeName(context, theme) }, modifier = Modifier.weight(1f))
+                    }
+                }
+                // The names are their own row, aligned on their text baselines, since each theme's font has its own metrics.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { theme ->
+                        SwatchName(theme, selected = theme == themeName, onClick = { UiPrefs.setThemeName(context, theme) }, modifier = Modifier.weight(1f))
+                    }
                 }
             }
-            // The names are their own row, aligned on their text baselines, since each theme's font has its own metrics.
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ThemeName.entries.forEach { theme ->
-                    SwatchName(theme, selected = theme == themeName, onClick = { UiPrefs.setThemeName(context, theme) }, modifier = Modifier.weight(1f))
-                }
+            // E-Ink picked: the two settings that make an e-ink screen calm, offered in one tap until both are on.
+            if (themeName == ThemeName.EInk && (motion != MotionSpeed.Off || !stepScroll)) {
+                Text(
+                    "For an e-ink screen, also turn Animations Off and Step scrolling on (under Animations below): the screen then redraws once per change instead of on every frame.",
+                    style = Ab.type.small, color = Ab.colors.muted,
+                )
+                AbTonalButton("Use e-ink settings", onClick = {
+                    UiPrefs.setMotion(context, MotionSpeed.Off)
+                    UiPrefs.setStepScroll(context, true)
+                })
             }
         }
 
@@ -172,6 +188,15 @@ fun AppearanceScreen(onBack: () -> Unit, anchor: String? = null) {
         AbCard(Modifier.bringIntoViewRequester(cards.getValue(SettingsAnchors.ANIMATIONS))) {
             AbSectionLabel("Animations")
             AbSegmented(MotionSpeed.entries.map { it.label }, MotionSpeed.entries.indexOf(motion), { UiPrefs.setMotion(context, MotionSpeed.entries[it]) })
+            if (motion == MotionSpeed.Off) {
+                Text("Nothing moves: no fades, slides, spinners or growing bars.", style = Ab.type.small, color = Ab.colors.muted)
+            }
+            AbToggleRow(
+                "Step scrolling (e-ink)",
+                checked = stepScroll,
+                onCheckedChange = { UiPrefs.setStepScroll(context, it) },
+                subtitle = "Lists jump in steps as you drag instead of gliding, so an e-ink screen redraws less.",
+            )
             AbSectionLabel("Timeline look")
             AbSegmented(
                 listOf("Colour", "Grayscale", "E-ink"), BarLook.entries.indexOf(barLook),
@@ -193,16 +218,18 @@ fun AppearanceScreen(onBack: () -> Unit, anchor: String? = null) {
         AbCard(Modifier.bringIntoViewRequester(cards.getValue(SettingsAnchors.TODAY_LAYOUT))) {
             AbSectionLabel("Today layout")
             Text(
-                "Choose which cards show on Today, which wait in More today, which are hidden, and their order. " +
+                "Choose which cards show on Today, which wait as More today chips, which are hidden, and their order, " +
+                    "with one layout in a session and one outside. " +
                     "Guards and anything that can end a wait or a lock stay on Today. This phone only.",
                 style = Ab.type.small, color = Ab.colors.muted,
             )
-            AbTonalButton(if (todayLayout.isDefault) "Arrange Today" else "Arrange Today (changed)", onClick = { arrangingToday = true }, modifier = Modifier.fillMaxWidth())
+            val todayChanged = !todayLayout.isDefault || todaySessionLayout != null
+            AbTonalButton(if (todayChanged) "Arrange Today (changed)" else "Arrange Today", onClick = { arrangingToday = true }, modifier = Modifier.fillMaxWidth())
         }
     }
 
     if (arrangingToday) {
-        TodayLayoutSheet(todayLayout, onChange = { UiPrefs.setTodayLayout(context, it) }, onDismiss = { arrangingToday = false })
+        TodayLayoutSheet(onDismiss = { arrangingToday = false })
     }
 
     editingTime?.let { field ->
@@ -332,7 +359,7 @@ private fun PlaceSheet(onDismiss: () -> Unit, onPick: (AppearancePlace) -> Unit)
     DisposableEffect(Unit) { onDispose { index.release() } }
 
     AbSheet(onDismiss = onDismiss) {
-        Column(Modifier.imePadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.imePadding().abVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Place for sunset", style = Ab.type.section, color = Ab.colors.ink)
             Text(
                 "Used only on this phone to work out sunrise and sunset. It is kept sealed here, never synced or sent, and you can forget it any time.",

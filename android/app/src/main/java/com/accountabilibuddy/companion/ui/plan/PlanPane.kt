@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,7 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.accountabilibuddy.companion.ui.AbLazyColumn
+import com.accountabilibuddy.companion.ui.abVerticalScroll
 import com.accountabilibuddy.companion.ui.shell.LocalExpanded
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -42,13 +42,16 @@ import com.accountabilibuddy.companion.ui.theme.Ab
 fun PlanPane(model: PlanPaneModel, actions: PlanPaneActions, modifier: Modifier = Modifier) {
     var weekSheet by remember { mutableStateOf(false) }
     val header: @Composable () -> Unit = {
-        Column {
-            AbPageHeader("Plan") { PlanMenu(model, actions, onWeekSheet = { weekSheet = true }) }
-            Text(
-                model.title + (model.weekLabel?.let { " · $it" } ?: ""),
-                style = Ab.type.bodyMedium, color = Ab.colors.muted, modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
+        // The shared page header: the day and the week are its subtitle line, so "Plan" sits where every tab's title sits.
+        AbPageHeader(
+            "Plan",
+            subtitle = {
+                Text(
+                    model.title + (model.weekLabel?.let { " · $it" } ?: ""),
+                    style = Ab.type.small, color = Ab.colors.muted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            },
+        ) { PlanMenu(model, actions, onWeekSheet = { weekSheet = true }) }
     }
     val buttons: @Composable RowScope.() -> Unit = {
         AbTonalButton("Change a day", onClick = actions.onChangeDay, enabled = model.canEdit, modifier = Modifier.weight(1f))
@@ -62,12 +65,12 @@ fun PlanPane(model: PlanPaneModel, actions: PlanPaneActions, modifier: Modifier 
         Column(modifier.fillMaxSize()) {
             Box(Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp)) { header() }
             Row(Modifier.weight(1f).padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column(Modifier.weight(0.85f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(0.85f).abVerticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     WeekStrip(model.cells, onPick = actions.onPick, onShiftWeek = actions.onShiftWeek)
                     PlanDayDetails(model, actions)
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-                    if (model.timeline.rows.isEmpty()) emptyText() else PlanTimeline(model.timeline.rows)
+                Column(Modifier.weight(1f).abVerticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                    if (model.timeline.rows.isEmpty()) emptyText() else PlanTimeline(model.timeline.rows, onEvent = actions.onEvent)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -75,9 +78,9 @@ fun PlanPane(model: PlanPaneModel, actions: PlanPaneActions, modifier: Modifier 
             }
         }
     } else Column(modifier.fillMaxSize()) {
-        LazyColumn(
+        AbLazyColumn(
             Modifier.weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { header() }
@@ -86,7 +89,7 @@ fun PlanPane(model: PlanPaneModel, actions: PlanPaneActions, modifier: Modifier 
             if (model.timeline.rows.isEmpty()) {
                 item { emptyText() }
             } else {
-                item { PlanTimeline(model.timeline.rows) }
+                item { PlanTimeline(model.timeline.rows, onEvent = actions.onEvent) }
             }
         }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

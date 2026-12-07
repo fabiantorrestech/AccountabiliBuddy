@@ -25,7 +25,7 @@ public sealed partial class SessionTasksService
             return (AddToTodayResult.NothingToAdd, null);
         }
 
-        if (IsAtTaskLimit)
+        if (IsAtActionLimit)
         {
             if (overLimitReason is null)
             {
@@ -38,15 +38,45 @@ public sealed partial class SessionTasksService
             }
         }
 
+        // ADR 89: a task that moves under its own id keeps the hidden label and tags it holds in the task list (the list's item shows only the shown ones).
+        if (source.Id is Guid movingId && _taskStore is { IsActive: true } listed)
+        {
+            (string? keptCategory, string? keptColor, IReadOnlyList<string>? keptTags) = listed.WithHiddenOf(movingId, source.Category, source.CategoryColor, source.Labels);
+            source = source with { Category = keptCategory, CategoryColor = keptColor, Labels = keptTags };
+        }
+
         Guid? categoryId = source.Category is { } name && name.Trim().Length > 0
             ? await ResolveRemoteCategoryAsync(new SyncTaskRequest(Category: name, CategoryColor: source.CategoryColor))
             : null;
-        List<SessionSubtask> steps = source.Steps.Select(step => new SessionSubtask(Guid.NewGuid(), step.Title, null)).ToList();
+        // ADR 76: a task moved from another list of the task list keeps its id and its steps' ids (a bin change of the same task).
+        bool keepsId = source.Id is Guid && _taskStore is not null;
+        List<SessionSubtask> steps = source.Steps.Select(step => new SessionSubtask(keepsId ? step.Id : Guid.NewGuid(), step.Title, keepsId ? step.DoneAt : null)).ToList();
         var task = new SessionTask(
-            Guid.NewGuid(), title, null, steps, categoryId,
-            EstimateMinutes: SessionChecklist.CleanEstimate(source.EstimateMinutes), Note: SessionChecklist.CleanNote(source.Note));
-        await SetAsync(Current.AddTask(task));
-        return (AddToTodayResult.Added, task.Id);
+            keepsId ? source.Id!.Value : Guid.NewGuid(), title, null, steps, categoryId,
+            EstimateMinutes: SessionChecklist.CleanEstimate(source.EstimateMinutes), Note: SessionChecklist.CleanNote(source.Note),
+            Labels: TaskLabels.Clean(source.Labels));
+        if (keepsId)
+        {
+            await HoldIfLiveAsync(task.Id);
+        }
+
+        SessionChecklist added = Current.AddTask(task);
+        Guid addedId = added.Tasks.Count > Current.Tasks.Count ? added.Tasks[^1].Id : task.Id;
+        await SetAsync(added);
+        return (AddToTodayResult.Added, addedId);
+    }
+
+    // ADR 89: the copy made here is a new task, so the hidden label and tags the original holds in the task list go on it before the original is deleted
+    // (the list's item shows only the shown ones). Called before the delete: a deleted task is no longer found.
+    private TodaySource WithHiddenKept(Guid id, TodaySource source)
+    {
+        if (_taskStore is not { IsActive: true } listed)
+        {
+            return source;
+        }
+
+        (string? category, string? color, IReadOnlyList<string>? tags) = listed.WithHiddenOf(id, source.Category, source.CategoryColor, source.Labels);
+        return source with { Category = category, CategoryColor = color, Labels = tags };
     }
 
     /// <summary>
@@ -56,21 +86,59 @@ public sealed partial class SessionTasksService
     public async Task TakeFirstFromListAsync(ViewModels.PulledListKind kind, Guid id, string title)
     {
         TodaySource source = new(title, []);
+        // GS5 (Q1121): with the task list as the source the task keeps its id and it moves as a bin change of the same task (the checklist is
+        // mirrored into the task list), and a copy is held only while a session runs, as "Add to Today" does: a hold with no session would refuse Undo and
+        // let a stale copy win over later edits. A pick from a past session is a new task that takes its held copy's fields.
+        bool keepsId = false;
+        bool fromPastSession = false;
+        Func<Task>? leaveList = null; // The list's delete comes after the checklist took the task (its same-id move), as in "Add to Today".
         switch (kind)
         {
             case ViewModels.PulledListKind.Later when Later?.Items.FirstOrDefault(candidate => candidate.Id == id) is SyncLaterItem item:
-                source = new TodaySource(item.Title, OpenStepsOf(item.Subtasks), item.Category, item.CategoryColor, item.EstimateMinutes, item.Note);
-                await Later.DeleteAsync(id);
+                keepsId = _taskStore is not null;
+                source = WithHiddenKept(id, new TodaySource(item.Title, keepsId ? item.Subtasks ?? [] : OpenStepsOf(item.Subtasks), item.Category, item.CategoryColor, item.EstimateMinutes, item.Note, item.Labels));
+                if (keepsId)
+                {
+                    await HoldIfLiveAsync(id);
+                    leaveList = () => Later.DeleteAsync(id);
+                }
+                else
+                {
+                    await Later.DeleteAsync(id);
+                }
+
                 break;
             case ViewModels.PulledListKind.ComeBack when Comebacks?.Open.FirstOrDefault(candidate => candidate.Id == id) is Comeback comeback:
-                source = new TodaySource(comeback.Text, [], comeback.Category, comeback.CategoryColor);
-                await Comebacks.TickAsync(id);
+                keepsId = _taskStore is not null;
+                source = WithHiddenKept(id, new TodaySource(comeback.Text, [], comeback.Category, comeback.CategoryColor, Labels: comeback.Labels));
+                if (keepsId)
+                {
+                    await HoldIfLiveAsync(id);
+                    leaveList = () => Comebacks.DeleteAsync(id);
+                }
+                else
+                {
+                    await Comebacks.TickAsync(id);
+                }
+
                 break;
             case ViewModels.PulledListKind.AutoSaved when AutoSaved is not null:
-                await AutoSaved.RemoveAsync(id);
+                keepsId = _taskStore is not null && AutoSaved.Find(id) is not null;
+                source = WithHiddenKept(id, new TodaySource(title, [], Labels: AutoSaved.Find(id)?.Labels));
+                if (keepsId)
+                {
+                    await HoldIfLiveAsync(id);
+                    leaveList = () => AutoSaved.RemoveAsync(id);
+                }
+                else
+                {
+                    await AutoSaved.RemoveAsync(id);
+                }
+
                 break;
-            case ViewModels.PulledListKind.Unfinished or ViewModels.PulledListKind.DoneToday or ViewModels.PulledListKind.Archive when HistoryTaskOf(id) is SessionTask task:
+            case ViewModels.PulledListKind.Unfinished or ViewModels.PulledListKind.DoneToday or ViewModels.PulledListKind.Archive when PastTaskOf(id) is SessionTask task:
                 source = SourceOfTask(task);
+                fromPastSession = true;
                 if (!task.IsDone)
                 {
                     await RememberMovedAsync(id);
@@ -82,11 +150,22 @@ public sealed partial class SessionTasksService
         Guid? categoryId = source.Category is { } name && name.Trim().Length > 0
             ? await ResolveRemoteCategoryAsync(new SyncTaskRequest(Category: name, CategoryColor: source.CategoryColor))
             : null;
-        List<SessionSubtask> steps = source.Steps.Select(step => new SessionSubtask(Guid.NewGuid(), step.Title, null)).ToList();
+        List<SessionSubtask> steps = source.Steps.Select(step => new SessionSubtask(keepsId ? step.Id : Guid.NewGuid(), step.Title, keepsId ? step.DoneAt : null)).ToList();
         var first = new SessionTask(
-            Guid.NewGuid(), title.Trim(), null, steps, categoryId,
-            EstimateMinutes: SessionChecklist.CleanEstimate(source.EstimateMinutes), Note: SessionChecklist.CleanNote(source.Note));
+            keepsId ? id : Guid.NewGuid(), title.Trim(), null, steps, categoryId,
+            EstimateMinutes: SessionChecklist.CleanEstimate(source.EstimateMinutes), Note: SessionChecklist.CleanNote(source.Note),
+            Labels: TaskLabels.Clean(source.Labels));
         await SetAsync(Current with { Tasks = [first, .. Current.Tasks] });
+        if (fromPastSession)
+        {
+            // The new task takes the held copy's goal link, reminders and due date, as "Add to Today" does for a past task.
+            await CarryHeldAsync(id, first.Id);
+        }
+
+        if (leaveList is not null)
+        {
+            await leaveList();
+        }
     }
 
     /// <summary>"Add to Today" for a Later item: it joins today's list and leaves the Later list (its plan and due date go).</summary>
@@ -98,7 +177,10 @@ public sealed partial class SessionTasksService
             return (AddToTodayResult.NothingToAdd, null);
         }
 
-        var source = new TodaySource(item.Title, OpenStepsOf(item.Subtasks), item.Category, item.CategoryColor, item.EstimateMinutes, item.Note);
+        bool keepsId = _taskStore is not null;
+        var source = new TodaySource(
+            item.Title, keepsId ? item.Subtasks ?? [] : OpenStepsOf(item.Subtasks), item.Category, item.CategoryColor, item.EstimateMinutes, item.Note, item.Labels,
+            keepsId ? laterId : null);
         (AddToTodayResult Result, Guid? TaskId) added = await AddToTodayAsync(source, overLimitReason);
         if (added.Result == AddToTodayResult.Added)
         {
@@ -117,7 +199,8 @@ public sealed partial class SessionTasksService
             return (AddToTodayResult.NothingToAdd, null);
         }
 
-        (AddToTodayResult Result, Guid? TaskId) added = await AddToTodayAsync(new TodaySource(item.Title, []), overLimitReason);
+        (AddToTodayResult Result, Guid? TaskId) added = await AddToTodayAsync(
+            new TodaySource(item.Title, [], Labels: item.Labels, Id: _taskStore is not null ? autoSavedId : null), overLimitReason);
         if (added.Result == AddToTodayResult.Added)
         {
             await AutoSaved.RemoveAsync(autoSavedId);
@@ -135,10 +218,19 @@ public sealed partial class SessionTasksService
         }
 
         (AddToTodayResult Result, Guid? TaskId) added = await AddToTodayAsync(
-            new TodaySource(comeback.Text, [], comeback.Category, comeback.CategoryColor), overLimitReason);
+            new TodaySource(comeback.Text, [], comeback.Category, comeback.CategoryColor, Labels: comeback.Labels, Id: _taskStore is not null ? comebackId : null),
+            overLimitReason);
         if (added.Result == AddToTodayResult.Added)
         {
-            await Comebacks.TickAsync(comebackId);
+            // ADR 76: the task moved (same id), so the come-back goes rather than being ticked off.
+            if (_taskStore is not null)
+            {
+                await Comebacks.DeleteAsync(comebackId);
+            }
+            else
+            {
+                await Comebacks.TickAsync(comebackId);
+            }
         }
 
         return added;
@@ -151,7 +243,7 @@ public sealed partial class SessionTasksService
     /// </summary>
     public async Task<(AddToTodayResult Result, Guid? TaskId)> AddHistoryTaskToTodayAsync(Guid taskId, string? overLimitReason = null)
     {
-        if (HistoryTaskOf(taskId) is not SessionTask task)
+        if (PastTaskOf(taskId) is not SessionTask task)
         {
             return (AddToTodayResult.NothingToAdd, null);
         }
@@ -160,6 +252,11 @@ public sealed partial class SessionTasksService
         if (added.Result == AddToTodayResult.Added && !task.IsDone)
         {
             await RememberMovedAsync(taskId);
+        }
+
+        if (added.TaskId is Guid copyId)
+        {
+            await CarryHeldAsync(taskId, copyId);
         }
 
         return added;
@@ -171,7 +268,7 @@ public sealed partial class SessionTasksService
     /// </summary>
     public async Task<Guid?> MoveHistoryTaskToLaterAsync(Guid taskId)
     {
-        if (Later is null || HistoryTaskOf(taskId) is not SessionTask task)
+        if (Later is null || PastTaskOf(taskId) is not SessionTask task)
         {
             return null;
         }
@@ -183,14 +280,19 @@ public sealed partial class SessionTasksService
             await RememberMovedAsync(taskId);
         }
 
-        SyncLaterItem? item = await Later.AddAsync(source.Title, source.Steps, source.Category, source.CategoryColor, source.EstimateMinutes, source.Note, null);
+        SyncLaterItem? item = await Later.AddAsync(source.Title, source.Steps, source.Category, source.CategoryColor, source.EstimateMinutes, source.Note, null, labels: source.Labels);
+        if (item is not null)
+        {
+            await CarryHeldAsync(taskId, item.Id);
+        }
+
         return item?.Id;
     }
 
     /// <summary>A task of an ended session's record is parked as a come-back (its title, with " (+N steps)"). Unfinished ones are remembered as moved.</summary>
     public async Task<bool> ParkHistoryTaskAsync(Guid taskId)
     {
-        if (Comebacks is null || HistoryTaskOf(taskId) is not SessionTask task)
+        if (Comebacks is null || PastTaskOf(taskId) is not SessionTask task)
         {
             return false;
         }
@@ -201,7 +303,9 @@ public sealed partial class SessionTasksService
         }
 
         TodaySource source = SourceOfTask(task);
-        await Comebacks.AddAsync(ParkTextOf(task.Title, source.Steps.Count), source.Category, source.CategoryColor);
+        Guid copyId = Guid.NewGuid();
+        await Comebacks.AddAsync(ParkTextOf(task.Title, source.Steps.Count), source.Category, source.CategoryColor, source.Labels, id: copyId);
+        await CarryHeldAsync(taskId, copyId);
         return true;
     }
 
@@ -214,7 +318,16 @@ public sealed partial class SessionTasksService
             return false;
         }
 
-        await Comebacks.AddAsync(ParkTextOf(item.Title, OpenStepsOf(item.Subtasks).Count), item.Category, item.CategoryColor);
+        if (_taskStore is not null)
+        {
+            // ADR 76: the same task moves to To sort (id, number, steps and History stay), so its title stays as it is.
+            await Comebacks.AddAsync(item.Title, item.Category, item.CategoryColor, item.Labels, id: laterId);
+        }
+        else
+        {
+            await Comebacks.AddAsync(ParkTextOf(item.Title, OpenStepsOf(item.Subtasks).Count), item.Category, item.CategoryColor, item.Labels);
+        }
+
         await Later.DeleteAsync(laterId);
         return true;
     }
@@ -227,7 +340,8 @@ public sealed partial class SessionTasksService
             return null;
         }
 
-        SyncLaterItem? item = await Later.AddAsync(comeback.Text, null, comeback.Category, comeback.CategoryColor, null, null, null);
+        SyncLaterItem? item = await Later.AddAsync(
+            comeback.Text, null, comeback.Category, comeback.CategoryColor, null, null, null, labels: comeback.Labels, id: _taskStore is not null ? comebackId : null);
         await Comebacks.DeleteAsync(comebackId);
         return item?.Id;
     }
@@ -259,7 +373,7 @@ public sealed partial class SessionTasksService
                 laterId = await MoveHistoryTaskToLaterAsync(source.Value.Id);
                 break;
             case ViewModels.PulledListKind.AutoSaved when AutoSaved is not null:
-                laterId = (await Later.AddAsync(title, null, null, null, null, null, null, slot))?.Id;
+                laterId = (await Later.AddAsync(title, null, null, null, null, null, null, slot, id: _taskStore is not null ? source.Value.Id : null))?.Id;
                 await AutoSaved.RemoveAsync(source.Value.Id);
                 return laterId is not null;
             case null:
@@ -309,6 +423,19 @@ public sealed partial class SessionTasksService
             return;
         }
 
+        // ADR 72: a past task kept here as a local item is ticked here only.
+        if (Kept?.Find(id) is not null)
+        {
+            await Kept.ChangeAsync(id, task => task with { DoneAt = ticked ? task.DoneAt ?? _time.GetUtcNow() : null });
+            return;
+        }
+
+        // ADR 72: a past session's task ticked or unticked here (this PC's or another's) is settled the same way on every device.
+        if (PastSettled is not null && (IsOwnPastTask(id) || ForeignTaskOf?.Invoke(id) is not null))
+        {
+            await PastSettled.SetAsync(id, ticked ? SyncPastSettled.Done : SyncPastSettled.Open);
+        }
+
         await SetHistoryDoneAsync(id, ticked);
     }
 
@@ -340,7 +467,9 @@ public sealed partial class SessionTasksService
         }
 
         List<SessionSubtask> steps = (item.Subtasks ?? []).Select(step => step with { DoneAt = step.DoneAt ?? doneAt }).ToList();
-        var task = new SessionTask(item.Id, item.Title, doneAt, steps, null, item.Category, item.CategoryColor, item.EstimateMinutes, item.Note);
+        // ADR 89: the record keeps the hidden label and tags the item holds in the task list (the list's item shows only the shown ones).
+        TodaySource kept = WithHiddenKept(item.Id, new TodaySource(item.Title, [], item.Category, item.CategoryColor, Labels: item.Labels));
+        var task = new SessionTask(item.Id, item.Title, doneAt, steps, null, kept.Category, kept.CategoryColor, item.EstimateMinutes, item.Note, Labels: kept.Labels);
         int at = _history.FindIndex(checklist => checklist.OutsideSession && checklist.Tasks.Any(held => held.DoneAt is DateTimeOffset done && LocalDate(done) == LocalDate(doneAt)));
         _history = at >= 0
             ? _history.Select((checklist, index) => index == at ? checklist with { Tasks = [.. checklist.Tasks, task] } : checklist).ToList()
@@ -404,7 +533,8 @@ public sealed partial class SessionTasksService
 
         if (!await Later.ReopenAsync(taskId))
         {
-            await Later.AddAsync(task.Title, SourceOfTask(task).Steps, task.Category, task.CategoryColor, task.EstimateMinutes, task.Note, null);
+            TodaySource source = SourceOfTask(task);
+            await Later.AddAsync(task.Title, source.Steps, source.Category, source.CategoryColor, task.EstimateMinutes, task.Note, null);
         }
 
         await RemoveOutsideTaskAsync(taskId);
@@ -460,7 +590,8 @@ public sealed partial class SessionTasksService
     public Task SetHistoryCategoryAsync(Guid taskId, Guid? categoryId)
     {
         TaskCategory? category = _categories.FirstOrDefault(candidate => candidate.Id == categoryId);
-        return ChangeHistoryAsync(task => task.Id == taskId
+        // ADR 89: a record that shows No label because its label is hidden here keeps it when None is picked.
+        return ChangeHistoryAsync(task => task.Id == taskId && !(categoryId is null && IsHiddenCategory(task.CategoryId, task.Category))
             ? task with { CategoryId = category?.Id, Category = category?.Name, CategoryColor = category?.Color }
             : task);
     }
@@ -491,16 +622,39 @@ public sealed partial class SessionTasksService
         });
     }
 
+    // A checklist none of whose tasks changed stays the same object, so its sealed copy is reused (see Sealed).
     private Task ChangeHistoryAsync(Func<SessionTask, SessionTask> change)
     {
-        _history = _history.Select(checklist => checklist with { Tasks = checklist.Tasks.Select(change).ToList() }).ToList();
+        _history = _history.Select(checklist =>
+        {
+            List<SessionTask> tasks = checklist.Tasks.Select(change).ToList();
+            return tasks.Where((task, index) => !ReferenceEquals(task, checklist.Tasks[index])).Any() ? checklist with { Tasks = tasks } : checklist;
+        }).ToList();
         return SaveHistoryAsync();
+    }
+
+    // DPAPI-sealing 90 days of history on every change was the slow part of a tick: each checklist is sealed once and the sealed text
+    // kept with it while it stays the same object (records are never changed in place).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SessionChecklist, StoredHistory> _sealedHistory = new();
+
+    private StoredHistory Sealed(SessionChecklist checklist)
+    {
+        return _sealedHistory.GetValue(checklist, item => new StoredHistory(Seal(item)));
     }
 
     private async Task SaveHistoryAsync()
     {
-        await _store.SaveAsync(HistoryKey, _history.Select(item => new StoredHistory(Seal(item))).ToList());
-        Changed?.Invoke(this, EventArgs.Empty);
+        List<StoredHistory> sealedHistory;
+        using (TickDiag.Measure($"history seal ({_history.Count} checklists)"))
+        {
+            sealedHistory = _history.Select(Sealed).ToList();
+        }
+
+        await _store.SaveAsync(HistoryKey, sealedHistory);
+        using (TickDiag.Measure("history Changed handlers"))
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     // A record is kept 90 days: a session by its start, a "done outside a session" record by its last tick.
@@ -512,11 +666,19 @@ public sealed partial class SessionTasksService
     }
 
     // Remembered as moved on (to Today, Later or Come back to): it no longer shows under "Unfinished from past sessions".
+    // ADR 72: a shared record, so every device stops listing it and its PC's record follows. A past task kept here as a local
+    // item leaves this device only: it is local, so nothing goes out.
     private async Task RememberMovedAsync(Guid taskId)
     {
-        DateTimeOffset keptFrom = _time.GetUtcNow() - HistoryKept;
-        _movedToLater = [.. _movedToLater.Where(entry => entry.At >= keptFrom && entry.Id != taskId), new MovedEntry(taskId, _time.GetUtcNow())];
-        await _store.SaveAsync(MovedToLaterKey, _movedToLater);
+        if (Kept?.Find(taskId) is not null)
+        {
+            await Kept.RemoveAsync(taskId);
+        }
+        else if (PastSettled is not null)
+        {
+            await PastSettled.SetAsync(taskId, SyncPastSettled.Moved);
+        }
+
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -524,10 +686,26 @@ public sealed partial class SessionTasksService
 
     private TodaySource SourceOfTask(SessionTask task)
     {
-        TaskCategory? category = _categories.FirstOrDefault(candidate => candidate.Id == task.CategoryId);
+        // The record's own category, hidden or not: a copy keeps it (ADR 89).
+        (string? categoryName, string? categoryColor) = TaskCategoryDisplay.Resolve(_categories, task.CategoryId, task.Category, task.CategoryColor);
         // A done task comes back open: all its steps reopen; an open one brings its open steps.
         IReadOnlyList<SessionSubtask> steps = task.IsDone ? task.Subtasks : OpenStepsOf(task.Subtasks);
-        return new TodaySource(task.Title, steps, task.Category ?? category?.Name, task.CategoryColor ?? category?.Color, task.EstimateMinutes, task.Note);
+        return new TodaySource(task.Title, steps, categoryName, categoryColor, task.EstimateMinutes, task.Note, task.Labels);
+    }
+
+    // ADR 76: a copy made from an ended session's record takes its original's number, reminders and the like from the copy held
+    // since that session started (kept a day after it ended, and until its review is done); the copy is in the task list only
+    // outside a session (inside one it joined the running checklist).
+    private Task CarryHeldAsync(Guid originalId, Guid copyId)
+    {
+        return _taskStore is null ? Task.CompletedTask : _taskStore.CarryHeldAsync(originalId, copyId);
+    }
+
+    // A task joining a running session from a list: its copy in the task list is kept with the session's (ADR 76), before the list
+    // it leaves deletes it there, so it can come back whole.
+    private Task HoldIfLiveAsync(Guid taskId)
+    {
+        return _taskStore is not null && Current.SessionStart is not null && IsLive ? _taskStore.AlsoHoldAsync(taskId) : Task.CompletedTask;
     }
 
     private static IReadOnlyList<SessionSubtask> OpenStepsOf(IReadOnlyList<SessionSubtask>? steps)

@@ -252,28 +252,102 @@ public sealed class SessionEngine
     }
 
     /// <summary>
-    /// The user steps away (a break or an interruption): the countdown pauses until <see cref="Return"/>.
-    /// It never shortens a wait or ends the session.
+    /// The user steps away (a break or an interruption). With <paramref name="keepTimerRunning"/> (the setting's default, only for a
+    /// break or an interruption) the countdown keeps going, phases end on time and enforcement stays on (<see cref="SessionState.AwayTimerRuns"/>);
+    /// otherwise the countdown pauses until <see cref="Return"/>, which moves the phase on by the time away. A break (outside focus and
+    /// planning) never freezes, whatever the setting: its countdown keeps going and it ends on time, and when focus starts with the user
+    /// still away a pausing step away freezes the countdown from then (<see cref="SessionState.AwayPausesInFocus"/>). Either way it never
+    /// shortens a wait or unlocks anything, and the stretch is logged as stepped away.
     /// </summary>
     /// <returns>False with no session running or when already away.</returns>
-    public bool StepAway(AwayKind kind)
+    public bool StepAway(AwayKind kind, bool keepTimerRunning)
     {
         if (!State.IsActive || State.IsAway)
         {
             return false;
         }
 
-        SetState(State with { Away = kind, AwaySince = Now });
+        bool timerRuns = keepTimerRunning && kind is AwayKind.Break or AwayKind.Interrupted;
+        bool pausesInFocus = !timerRuns && !State.IsEnforcing;
+        SetState(State with { Away = kind, AwaySince = Now, AwayTimerRuns = timerRuns || pausesInFocus, AwayPausesInFocus = pausesInFocus });
         return true;
     }
 
     /// <summary>
-    /// The user starts a side task of <paramref name="length"/>: the countdown pauses like a step away, but enforcement keeps
-    /// running (<see cref="SessionState.PausesEnforcement"/>). The length only says when the user is asked if they are back:
-    /// nothing ends and nothing is shortened when it is up.
+    /// Lunch starts while the user is stepped away (or on a side task) with the timer running: that away ends here and lunch's begins
+    /// (the countdown pauses from now and enforcement holds as lunch always did), so lunch keeps its own rules whatever the step-away or
+    /// side-task setting, and the two are logged as two stretches (the first keeps its own kind, lunch's is a break).
+    /// </summary>
+    /// <returns>False when not away with the timer running.</returns>
+    public bool HoldAwayForLunch()
+    {
+        if (!State.AwayTimerRuns)
+        {
+            return false;
+        }
+
+        Return();
+        return StepAway(AwayKind.Break, keepTimerRunning: false);
+    }
+
+    /// <summary>
+    /// "When I step away" as the running session started (<see cref="SessionState.StepAwayAtStart"/>), kept with it and its checkpoint.
+    /// Set once per session; a session resumed after a restart keeps what it had.
+    /// </summary>
+    /// <returns>False with no session running or when it is set already.</returns>
+    public bool RememberStepAway(StepAwayTimer mode)
+    {
+        if (!State.IsActive || State.StepAwayAtStart is not null)
+        {
+            return false;
+        }
+
+        SetState(State with { StepAwayAtStart = mode });
+        return true;
+    }
+
+    /// <summary>
+    /// "When I start a side task" as the running session started (<see cref="SessionState.SideTaskAtStart"/>), kept with it and its
+    /// checkpoint. Set once per session; a session resumed after a restart keeps what it had.
+    /// </summary>
+    /// <returns>False with no session running or when it is set already.</returns>
+    public bool RememberSideTask(StepAwayTimer mode)
+    {
+        if (!State.IsActive || State.SideTaskAtStart is not null)
+        {
+            return false;
+        }
+
+        SetState(State with { SideTaskAtStart = mode });
+        return true;
+    }
+
+    /// <summary>
+    /// "Pause timer" (<see cref="AwayKind.Paused"/>): the countdown freezes until <see cref="Return"/> (Resume), which moves the phase's
+    /// end later by the time paused, while enforcement keeps running as in focus. Logged apart from stepping away. It never shortens a
+    /// wait, ends the session or unlocks anything.
+    /// </summary>
+    /// <returns>False with no session running, outside focus and planning (a break's countdown never freezes), or when already away or paused.</returns>
+    public bool PauseTimer()
+    {
+        if (!State.IsEnforcing)
+        {
+            return false;
+        }
+
+        return StepAway(AwayKind.Paused, keepTimerRunning: false);
+    }
+
+    /// <summary>
+    /// The user starts a side task of <paramref name="length"/>; enforcement keeps running either way (<see cref="SessionState.PausesEnforcement"/>).
+    /// With <paramref name="keepTimerRunning"/> (the setting's default, ADR 77) the countdown keeps going and phases end on time
+    /// (<see cref="SessionState.AwayTimerRuns"/>); otherwise it pauses until <see cref="Return"/>, which moves the phase on by the time
+    /// away. A break (outside focus and planning) never freezes, whatever the setting: its countdown keeps going and it ends on time, and
+    /// when focus starts with the side task still on, a pausing one freezes the countdown from then (<see cref="SessionState.AwayPausesInFocus"/>).
+    /// The length only says when the user is asked if they are back: nothing ends and nothing is shortened when it is up.
     /// </summary>
     /// <returns>False with no session running or when already away.</returns>
-    public bool StartSideTask(TimeSpan length)
+    public bool StartSideTask(TimeSpan length, bool keepTimerRunning)
     {
         if (length <= TimeSpan.Zero)
         {
@@ -286,7 +360,15 @@ public sealed class SessionEngine
         }
 
         DateTimeOffset now = Now;
-        SetState(State with { Away = AwayKind.SideTask, AwaySince = now, AwayEndsAt = now + length });
+        bool pausesInFocus = !keepTimerRunning && !State.IsEnforcing;
+        SetState(State with
+        {
+            Away = AwayKind.SideTask,
+            AwaySince = now,
+            AwayEndsAt = now + length,
+            AwayTimerRuns = keepTimerRunning || pausesInFocus,
+            AwayPausesInFocus = pausesInFocus,
+        });
         return true;
     }
 
@@ -316,7 +398,8 @@ public sealed class SessionEngine
     /// <returns>False when not away on a break or interruption, or nothing changed.</returns>
     public bool SetAwayAtDesk(bool atDesk)
     {
-        if (!State.IsAway || State.Away == AwayKind.SideTask || State.AwayAtDesk == atDesk)
+        // A side task, a paused timer and a step away with the timer running enforce as in focus already: nothing to hold or lift.
+        if (!State.IsAway || State.AwayTimerRuns || State.Away is AwayKind.SideTask or AwayKind.Paused || State.AwayAtDesk == atDesk)
         {
             return false;
         }
@@ -341,6 +424,13 @@ public sealed class SessionEngine
         if (away < TimeSpan.Zero)
         {
             away = TimeSpan.Zero;
+        }
+
+        if (State.AwayTimerRuns)
+        {
+            // The timer ran meanwhile: nothing moves.
+            SetState(State with { Away = null, AwaySince = null, AwayEndsAt = null, AwayAtDesk = false, SideTaskExtensions = 0, AwayTimerRuns = false, AwayPausesInFocus = false });
+            return away;
         }
 
         SetState(State with
@@ -369,6 +459,13 @@ public sealed class SessionEngine
             return false;
         }
 
+        // A side task in the break ends here as Return() would record it (the break's countdown ran meanwhile, so nothing moves), so
+        // History shows the side task and lunch as two stretches instead of one.
+        if (State.Away == AwayKind.SideTask)
+        {
+            Return();
+        }
+
         DateTimeOffset now = Now;
         SessionState before = State;
         SessionState next = NextPomodoroPhase(before, settings, now, _breakAfterLastCycle);
@@ -379,7 +476,7 @@ public sealed class SessionEngine
             return true;
         }
 
-        SetState(next with { Away = AwayKind.Break, AwaySince = now, AwayEndsAt = null, AwayAtDesk = false, SideTaskExtensions = 0 });
+        SetState(next with { Away = AwayKind.Break, AwaySince = now, AwayEndsAt = null, AwayAtDesk = false, SideTaskExtensions = 0, AwayTimerRuns = false, AwayPausesInFocus = false });
         return true;
     }
 
@@ -389,7 +486,7 @@ public sealed class SessionEngine
     /// </summary>
     public void MoveOnBy(TimeSpan gap)
     {
-        if (!State.IsActive || State.IsAway || gap <= TimeSpan.Zero)
+        if (!State.IsActive || State.CountdownFrozen || gap <= TimeSpan.Zero)
         {
             return;
         }
@@ -445,11 +542,14 @@ public sealed class SessionEngine
         return true;
     }
 
-    /// <summary>Advances phases that have run out. Nothing runs out while the user is away or planning.</summary>
+    /// <summary>
+    /// Advances phases that have run out. Nothing runs out while the countdown is frozen (away, except a step away with the timer
+    /// running) or planning.
+    /// </summary>
     public void Tick()
     {
         // Planning has no end of its own: it lasts until the user answers (Ready, a ticked task, Start on the card).
-        if (State.IsAway || State.IsPlanning)
+        if (State.CountdownFrozen || State.IsPlanning)
         {
             return;
         }
@@ -484,15 +584,29 @@ public sealed class SessionEngine
 
         SessionState state = State;
 
-        // Loop so that waking from sleep catches up through every phase that was missed.
+        // Loop so that waking from sleep catches up through every phase that was missed (until a countdown freezes).
         while (state.Mode == SessionMode.Pomodoro
+               && !state.CountdownFrozen
                && state.PhaseEndsAt is DateTimeOffset phaseEnd
                && now >= phaseEnd)
         {
-            state = NextPomodoroPhase(state, settings, phaseEnd, _breakAfterLastCycle);
+            state = FrozenIfAwayAtFocus(NextPomodoroPhase(state, settings, phaseEnd, _breakAfterLastCycle));
         }
 
         SetState(state);
+    }
+
+    // Focus starts while a step away or side task begun in the break is still on, and its setting pauses the timer: from here it is a
+    // paused one in focus, frozen from the focus's start (AwaySince moves there; the stretch stays logged from when the user stepped away),
+    // so Return gives the focus its full length.
+    private static SessionState FrozenIfAwayAtFocus(SessionState state)
+    {
+        if (state.Phase != SessionPhase.Focus || !state.AwayPausesInFocus || !state.IsAway || state.PhaseStartedAt is not DateTimeOffset start)
+        {
+            return state;
+        }
+
+        return state with { AwayTimerRuns = false, AwayPausesInFocus = false, AwaySince = start };
     }
 
     private static SessionState NextPomodoroPhase(

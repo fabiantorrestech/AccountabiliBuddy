@@ -109,6 +109,12 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
     /// <summary>The daily focus goal the first run asks for; null skips saving it.</summary>
     public GoalService? Goal { get; init; }
 
+    /// <summary>
+    /// Sets the daily goal through the goals' one rule (Q375: <see cref="Services.Goals.GoalsService.SetDailyGoalAsync"/>); returns what to
+    /// tell the user, or null when it applied. Set by the app; without it the goal is written as before.
+    /// </summary>
+    public Func<int, Task<string?>>? SetDailyGoal { get; init; }
+
     /// <summary>Work hours on this computer (ADR 28), offered with the Personal type; null hides the offer.</summary>
     public WorkHoursGuard? WorkHours { get; init; }
 
@@ -140,6 +146,9 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
     /// <summary>The quit safeguard's card, for its page (ADR 59).</summary>
     public QuitGuardViewModel? QuitGuard { get; init; }
+
+    /// <summary>"How AB helps" (ADR 68), for its page; its choice applies at once, with the same rules as Settings.</summary>
+    public GuidanceModeViewModel? Guidance { get; init; }
 
     /// <summary>Cold Turkey's blocks, for the keys page.</summary>
     public ColdTurkeyService? ColdTurkey { get; init; }
@@ -343,7 +352,8 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsWelcome), nameof(IsLinkFirst), nameof(IsRestore), nameof(IsComputerType), nameof(IsImport), nameof(IsUsage), nameof(IsReview), nameof(IsBrowsers),
-        nameof(IsBasics), nameof(IsWorkdays), nameof(IsColdTurkeyKeys), nameof(IsSpareKey), nameof(IsOwnRelay), nameof(IsDpAssistant), nameof(IsStartOfDay), nameof(IsTasks), nameof(IsPlanHelper), nameof(IsOverlayTaskbar), nameof(IsQuitSafeguard), nameof(IsShutdownRoutine), nameof(IsPanelCtrlAlt), nameof(IsCalendarRules), nameof(IsAppearance), nameof(IsGoal), nameof(IsDone), nameof(StepTitle), nameof(StepNumberText), nameof(NextText))]
+        nameof(IsBasics), nameof(IsWorkdays), nameof(IsColdTurkeyKeys), nameof(IsSpareKey), nameof(IsOwnRelay), nameof(IsDpAssistant), nameof(IsStartOfDay), nameof(IsTasks), nameof(IsPlanHelper), nameof(IsOverlayTaskbar), nameof(IsQuitSafeguard), nameof(IsShutdownRoutine), nameof(IsGuidance), nameof(IsPanelCtrlAlt), nameof(IsCalendarRules), nameof(IsAppearance), nameof(IsGoal), nameof(IsDone), nameof(StepTitle), nameof(StepNumberText), nameof(NextText),
+        nameof(IsTasksRedesign), nameof(IsTaskViewChooser), nameof(IsTaskRingDevices), nameof(IsTaskCalendarExport), nameof(IsGoalsIntro), nameof(IsTodayChoices), nameof(IsDeviceRoles), nameof(IsLabelCategories), nameof(IsNotesToSort))]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BackCommand))]
     public partial AssistantStep Step { get; set; }
 
@@ -364,6 +374,11 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         {
             _ = LoadBackupsAsync();
         }
+
+        OnTaskStepShown(value);
+        OnGoalsStepShown(value);
+        OnDeviceRolesStepShown(value);
+        OnLabelCategoriesStepShown(value);
     }
 
     /// <summary>Opening a removed device's backup and bringing its history in (ADR 55); null skips the Restore step.</summary>
@@ -618,6 +633,8 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
     public bool IsShutdownRoutine => Step == AssistantStep.ShutdownRoutine;
 
+    public bool IsGuidance => Step == AssistantStep.Guidance;
+
     public bool IsPanelCtrlAlt => Step == AssistantStep.PanelCtrlAlt;
 
     public bool IsCalendarRules => Step == AssistantStep.CalendarRules;
@@ -630,7 +647,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
     public string StepTitle => Step switch
     {
-        AssistantStep.Welcome => "Welcome to AccountabiliBuddy",
+        AssistantStep.Welcome => $"Welcome to {AppBrand.Name}",
         AssistantStep.LinkFirst => "Link to your other devices?",
         AssistantStep.Restore => "Restore from an older device",
         AssistantStep.ComputerType => "What kind of computer is this?",
@@ -640,7 +657,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.Browsers => "Browsers",
         AssistantStep.Basics => "Basics",
         AssistantStep.Workdays => "Your workdays",
-        AssistantStep.ColdTurkeyKeys => "Cold Turkey: let AccountabiliBuddy hold the keys",
+        AssistantStep.ColdTurkeyKeys => $"Cold Turkey: let {AppBrand.Name} hold the keys",
         AssistantStep.SpareKey => "Your spare key",
         AssistantStep.OwnRelay => "Own relay: sync through your own server",
         AssistantStep.DpAssistant => "Setup DP Assistant: your day plan, step by step",
@@ -650,9 +667,19 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.OverlayTaskbar => "The overlay moved onto the taskbar",
         AssistantStep.QuitSafeguard => "Quit safeguard",
         AssistantStep.ShutdownRoutine => "Shutdown routine",
+        AssistantStep.Guidance => "How should AB help?",
         AssistantStep.PanelCtrlAlt => "The Ctrl+Alt panel",
         AssistantStep.CalendarRules => "Calendar events can shape your guarded windows",
         AssistantStep.Appearance => "Appearance: three themes, light and dark on a schedule",
+        AssistantStep.TasksRedesign => "Tasks: one list with Today and the Shelf",
+        AssistantStep.TaskViewChooser => "Where should your Tasks view come from?",
+        AssistantStep.TaskRingDevices => "Which devices should ring for reminders?",
+        AssistantStep.TaskCalendarExport => "Task reminders in Google Calendar",
+        AssistantStep.GoalsIntro => "Goals: more than one, with a weekly review",
+        AssistantStep.TodayChoices => "Today: hide what you don't use",
+        AssistantStep.DeviceRoles => "What is each device?",
+        AssistantStep.LabelCategories => "Labels can have categories",
+        AssistantStep.NotesToSort => "Come-backs and session notes are now in To sort",
         AssistantStep.Goal => "How much focus a day?",
         _ => "All set",
     };
@@ -672,10 +699,12 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.Restore => HasRestored ? "Next" : "Not now",
         AssistantStep.Review => PlannedProfiles.Any(row => row.IsIncluded) ? "Import" : "Skip import",
         AssistantStep.Basics => "Next",
-        AssistantStep.Workdays when HasColdTurkey && _whatsNew is null => "Next",
+        AssistantStep.Workdays when (HasColdTurkey || LastStep() == AssistantStep.Guidance) && _whatsNew is null => "Next",
         AssistantStep.Workdays => "Finish",
         AssistantStep.ColdTurkeyKeys when Keys is { HasSpareKey: false } && ColdTurkeyRows.Any(row => row.IsUsed) => "Next",
+        AssistantStep.ColdTurkeyKeys when LastStep() == AssistantStep.Guidance => "Next",
         AssistantStep.ColdTurkeyKeys => "Finish",
+        AssistantStep.Guidance => IsLastPage(AssistantStep.Guidance) ? "Finish" : "Next",
         AssistantStep.SpareKey => "I wrote it down",
         AssistantStep.OwnRelay => "Finish",
         AssistantStep.DpAssistant => "Finish",
@@ -688,6 +717,11 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         AssistantStep.PanelCtrlAlt => "Finish",
         AssistantStep.CalendarRules => "Finish",
         AssistantStep.Appearance => "Finish",
+        AssistantStep.TasksRedesign or AssistantStep.TaskViewChooser or AssistantStep.TaskRingDevices or AssistantStep.TaskCalendarExport
+            or AssistantStep.GoalsIntro or AssistantStep.TodayChoices or AssistantStep.DeviceRoles
+            => IsLastPage(Step) ? "Finish" : "Next",
+        AssistantStep.LabelCategories => AnyCategoryTicked ? "Create" : "Not now",
+        AssistantStep.NotesToSort => "Got it",
         AssistantStep.Goal => "Finish",
         AssistantStep.Done => "Close",
         _ => "Next",
@@ -717,6 +751,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
         _coldTurkeyFiles?.Dispose();
         Backup.Dispose();
+        TaskExport?.Dispose();
     }
 
     [RelayCommand(CanExecute = nameof(CanGoNext))]
@@ -780,12 +815,23 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
                 break;
             case AssistantStep.Goal:
-                if (Goal is not null)
+                string? goalNote = null;
+                if (Goal is { HasChoice: false })
+                {
+                    // The very first choice (no daily goal chosen on this PC yet) isn't a loosening: it applies as chosen (NIT1).
+                    await Goal.SetAsync(GoalMinutes);
+                }
+                else if (SetDailyGoal is { } setDaily)
+                {
+                    // One rule (Q375): raising at once; lowering waits and never starts during a session.
+                    goalNote = await setDaily(GoalMinutes);
+                }
+                else if (Goal is not null)
                 {
                     await Goal.SetAsync(GoalMinutes);
                 }
 
-                Summary = $"Aiming for {GoalText(GoalMinutes)} of focus a day.";
+                Summary = goalNote is null ? $"Aiming for {GoalText(GoalMinutes)} of focus a day." : $"Aiming for {GoalText(GoalMinutes)} of focus a day. {goalNote}";
                 Step = AssistantStep.Done;
                 break;
             case AssistantStep.Import:
@@ -839,7 +885,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
                 }
                 else
                 {
-                    Step = AssistantStep.Done;
+                    Step = LastStep();
                 }
 
                 StatusMessage = Workdays.Message;
@@ -853,14 +899,14 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
                 }
                 else
                 {
-                    Step = AssistantStep.Done;
+                    Step = LastStep();
                 }
 
                 break;
             case AssistantStep.SpareKey:
                 if (Keys is not null && await Keys.ConfirmSpareKeyAsync(TypedSpareKey))
                 {
-                    Step = AssistantStep.Done;
+                    Step = LastStep();
                 }
                 else
                 {
@@ -875,6 +921,15 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
             case AssistantStep.PlanHelper:
             case AssistantStep.OverlayTaskbar:
             case AssistantStep.QuitSafeguard:
+            case AssistantStep.Guidance:
+                // ADR 68: answered with the mode shown counts as set up (a change was already applied by the card itself).
+                if (Guidance is not null)
+                {
+                    await Guidance.MarkAskedAsync();
+                }
+
+                GoToNextQuickStep();
+                break;
             case AssistantStep.ShutdownRoutine:
             case AssistantStep.PanelCtrlAlt:
             case AssistantStep.CalendarRules:
@@ -882,6 +937,35 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
                 break;
             case AssistantStep.Appearance:
                 Appearance?.ConfirmTheme();
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.TasksRedesign:
+            case AssistantStep.TaskViewChooser:
+            case AssistantStep.TaskRingDevices:
+            case AssistantStep.TaskCalendarExport:
+                if (await FinishTaskStepAsync())
+                {
+                    GoToNextQuickStep();
+                }
+
+                break;
+            case AssistantStep.GoalsIntro:
+                await FinishGoalsStepAsync();
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.TodayChoices:
+                await FinishTodayChoicesStepAsync();
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.DeviceRoles:
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.LabelCategories:
+                await FinishLabelCategoriesStepAsync();
+                GoToNextQuickStep();
+                break;
+            case AssistantStep.NotesToSort:
+                await FinishNotesToSortStepAsync();
                 GoToNextQuickStep();
                 break;
             default:
@@ -949,6 +1033,18 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
         List<AssistantStep> steps = VisibleSteps();
         int index = steps.IndexOf(Step);
         Step = index >= 0 && index + 1 < steps.Count ? steps[index + 1] : AssistantStep.Done;
+    }
+
+    // ADR 68: the full setup ends on the mode page; the migration assistant ends as before (its mode page, if any, came first).
+    private AssistantStep LastStep() =>
+        _whatsNew is null && !IsQuick && VisibleSteps().Contains(AssistantStep.Guidance) ? AssistantStep.Guidance : AssistantStep.Done;
+
+    // Only Done follows this page.
+    private bool IsLastPage(AssistantStep step)
+    {
+        List<AssistantStep> steps = VisibleSteps();
+        int index = steps.IndexOf(step);
+        return index < 0 || index + 1 >= steps.Count || steps[index + 1] == AssistantStep.Done;
     }
 
     private static string GoalText(int minutes)
@@ -1060,7 +1156,7 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
 
             OtherBlockersNote = others.Count == 0
                 ? null
-                : $"Also on this PC: {string.Join(", ", others.Select(other => other.Name))}. AccountabiliBuddy can't read "
+                : $"Also on this PC: {string.Join(", ", others.Select(other => other.Name))}. {AppBrand.Name} can't read "
                     + (others.Count == 1 ? "its lists" : "their lists") + "; copy them from there and paste them below.";
 
             await LoadSuggestionsAsync();
@@ -1392,12 +1488,18 @@ public sealed partial class SetupAssistantViewModel : ObservableObject, IDisposa
                 steps.Insert(steps.IndexOf(AssistantStep.ColdTurkeyKeys) + 1, AssistantStep.SpareKey);
             }
 
+            // The Tasks redesign's introduction leads to the view chooser.
+            if (steps.Contains(AssistantStep.TasksRedesign) && TaskViewChooser is not null && !steps.Contains(AssistantStep.TaskViewChooser))
+            {
+                steps.Insert(steps.IndexOf(AssistantStep.TasksRedesign) + 1, AssistantStep.TaskViewChooser);
+            }
+
             steps.Add(AssistantStep.Done);
             return steps;
         }
 
         return AssistantFlow.Steps(IsQuick, Identity is not null, Types is not null, HasUsage, _joined,
-            HasColdTurkey, NeedsSpareKeyPage, CanRestore).ToList();
+            HasColdTurkey, NeedsSpareKeyPage, CanRestore, TaskViewChooser is not null, OffersRingChoice).ToList();
     }
 
     // As NextAsync: the spare key page follows only when no key is written down yet and a block is ticked.

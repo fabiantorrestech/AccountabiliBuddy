@@ -35,6 +35,11 @@ public sealed partial class StatsViewModel : ObservableObject
     private readonly IActivityLog _log;
     private readonly Func<DateTimeOffset, DateTimeOffset, Task<IReadOnlyList<SessionRecord>>> _loadRecords;
     private readonly ReceivedDevicesService _received;
+
+    /// <summary>ADR 90: narrows the received devices to "the phones" (the main phone, or the phones with no role); null keeps every device. Set by the app.</summary>
+    public Func<IReadOnlyList<ReceivedDevice>, IReadOnlyList<ReceivedDevice>>? PhonesOf { get; init; }
+
+    private IReadOnlyList<ReceivedDevice> ThePhones(IReadOnlyList<ReceivedDevice> devices) => PhonesOf?.Invoke(devices) ?? devices;
     private readonly OmittedSessionsService _omitted;
     private readonly DeletedUsageService _deleted;
     private readonly DisplayNamesService _names;
@@ -247,6 +252,59 @@ public sealed partial class StatsViewModel : ObservableObject
     [ObservableProperty]
     public partial StatsDayPanel? Day { get; set; }
 
+    /// <summary>
+    /// One goal's history (round 2 R5.4: the Goals header's Stats with a goal shown), drawn over Stats' own views until its × or another
+    /// view chip; null when Stats shows its own views. Paused stretches are hatched there (change note §4a).
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsGoalHistory), nameof(ShowsViews))]
+    public partial StatsGoalHistoryViewModel? GoalHistory { get; set; }
+
+    public bool ShowsGoalHistory => GoalHistory is not null;
+
+    public bool ShowsViews => GoalHistory is null;
+
+    /// <summary>Month lines on Stats' heatmaps (HM1): the one device-local choice, kept in step with the goals store by the app.</summary>
+    [ObservableProperty]
+    public partial AccountabiliBuddy.App.Services.Goals.GoalMonthLines MonthLines { get; set; } = AccountabiliBuddy.App.Services.Goals.GoalMonthLines.Normal;
+
+    /// <summary>Saves a new month-lines choice (set by the app: the goals store's page settings).</summary>
+    public Func<AccountabiliBuddy.App.Services.Goals.GoalMonthLines, Task>? SetMonthLines { get; set; }
+
+    partial void OnMonthLinesChanged(AccountabiliBuddy.App.Services.Goals.GoalMonthLines value)
+    {
+        if (GoalHistory is { } history)
+        {
+            history.Heatmap.MonthLines = value;
+        }
+    }
+
+    /// <summary>The Options (tune) menu: Charts › Month lines.</summary>
+    public IReadOnlyList<TaskMenuEntry> OptionsMenu()
+    {
+        return PageOptionsMenus.Stats(MonthLines, lines => SetMonthLines?.Invoke(lines) ?? Task.CompletedTask);
+    }
+
+    /// <summary>Shows one goal's history over the views (the Goals page's Stats button).</summary>
+    public void ShowGoal(StatsGoalHistoryViewModel history)
+    {
+        history.Heatmap.MonthLines = MonthLines;
+        history.CloseRequested += (_, _) =>
+        {
+            if (ReferenceEquals(GoalHistory, history))
+            {
+                GoalHistory = null;
+            }
+        };
+        GoalHistory = history;
+    }
+
+    partial void OnViewChanged(StatsViewKind value)
+    {
+        // Picking one of Stats' own views leaves the goal's history.
+        GoalHistory = null;
+    }
+
     /// <summary>"Oct 26 – Nov 1", or the day for the Day range.</summary>
     [ObservableProperty]
     public partial string RangeText { get; set; } = string.Empty;
@@ -374,6 +432,9 @@ public sealed partial class StatsViewModel : ObservableObject
             _refreshSoon.Stop();
         }
     }
+
+    /// <summary>ADR 90: the roles in use changed, so "the phone" may be another device: read the page again (when shown).</summary>
+    public void RolesChanged() => RequestRefresh();
 
     // A change while the page is hidden is read when it is shown.
     private void RequestRefresh()
@@ -639,7 +700,7 @@ public sealed partial class StatsViewModel : ObservableObject
         }
 
         // The services are read here on the UI thread; the union, day sums and merging of 90 days run off it.
-        IReadOnlyList<SyncSession> others = ReceivedSessions.Closed(_received.Devices).ToList();
+        IReadOnlyList<SyncSession> others = ReceivedSessions.Closed(_received.Devices, now).ToList();
         HashSet<DateTimeOffset> omittedStarts = records.Where(record => _omitted.IsOmitted(record.StartedAt)).Select(record => record.StartedAt).ToHashSet();
         bool running = _isSessionRunning();
         // A session left out of the totals leaves its pickups out too.
@@ -648,8 +709,9 @@ public sealed partial class StatsViewModel : ObservableObject
             .Select(record => record.StartedAt).ToList();
         IReadOnlyList<SyncPickup> pickups = _phone.Between(from, now.AddDays(1))
             .Where(pickup => !leftOutStarts.Any(start => (start - pickup.SessionStart).Duration() <= PickupStartTolerance)).ToList();
-        IReadOnlyList<ReceivedSession> receivedSessions = ReceivedSessions.In(_received.Devices, from, now.AddDays(1));
-        SyncSmartBedtime? bedtime = PhoneBedtime.Of(_received.Active);
+        IReadOnlyList<ReceivedSession> receivedSessions = ReceivedSessions.In(_received.Devices, from, now.AddDays(1), now);
+        // ADR 90: the smart bedtime of "the phone" (the main phone, or every phone with no role), as the PC's sleep inputs read it.
+        SyncSmartBedtime? bedtime = PhoneBedtime.Of(ThePhones(_received.Active));
         bool phoneCounts = _phone.IsCounting;
         bool loggingOn = _privacy.Current.ActivityLogEnabled;
         TimeSpan goal = TimeSpan.FromMinutes(Math.Max(1, _goal.Current.DailyMinutes));

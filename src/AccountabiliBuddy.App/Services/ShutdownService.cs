@@ -1,4 +1,5 @@
 using System.Globalization;
+using Avalonia.Media;
 using AccountabiliBuddy.App.ViewModels;
 using AccountabiliBuddy.Core.Domain;
 using AccountabiliBuddy.Core.Engine;
@@ -15,7 +16,8 @@ namespace AccountabiliBuddy.App.Services;
 /// and brings it back once, 30 minutes later. A card left open closes by itself 6 hours after it opened or when the next work part
 /// starts, whichever is first; nothing on it is applied then, except a typed tomorrow's first task (kept under the Tasks page's
 /// "Auto-saved") and a written review. Each step writes its choices when "Next" is pressed. Finishing records the day; once the day's work
-/// is over (finishing in the middle of the workday changes nothing until then) and until the next work part (or 4:00 AM) Today says
+/// is over (a finish in the middle of the workday changes nothing until then, unless Start shutdown ended the work block early, ADR 65:
+/// the ended windows in <see cref="WorkEnded"/> move the day's work end to that moment) and until the next work part (or 4:00 AM) Today says
 /// "Work over for today" and the work-start nudges stay quiet, never during a work part. Nothing is ever locked, and bedtime and
 /// sleep are untouched. The card never opens during a session, and never reads or writes a session's PC-off stretches (ADR 60).
 /// Use from the UI thread only.
@@ -81,6 +83,9 @@ public sealed class ShutdownService : IDisposable
 
     /// <summary>The night before a date from the sleep settings, for a Budget day whose plan has no Sleep part. Set by the app.</summary>
     public Func<DateOnly, SleepTimes?>? NightFallback { get; set; }
+
+    /// <summary>Work ended early (ADR 65), cut out of the work windows: that time counts as not work. Set by the app; null = none.</summary>
+    public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
 
     /// <summary>The day plan the guards read: the stored plan with calendar events laid over it (ADR 58). Set by the app; null = the stored plan.</summary>
     public Func<DayPlan>? GuardedPlan { get; set; }
@@ -249,7 +254,7 @@ public sealed class ShutdownService : IDisposable
     }
 
     // The plan date a manual start wraps up: before 4:00 AM it is still the day that went on past midnight.
-    private static DateOnly PlanDateOf(DateTime now)
+    internal static DateOnly PlanDateOf(DateTime now)
     {
         return DateOnly.FromDateTime(now.Add(-NewDayAt));
     }
@@ -278,7 +283,7 @@ public sealed class ShutdownService : IDisposable
     private List<PlannedFocus> WorkStartingOn(DateOnly date, DateTime now)
     {
         DateTime start = date.ToDateTime(TimeOnly.MinValue);
-        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(start, start.AddDays(2)), now, FocusedOn, NightFallback)
+        return DayWorkWindows.WorkWindows(PlanInForce, new LocalWindow(start, start.AddDays(2)), now, FocusedOn, NightFallback, WorkEnded?.Invoke())
             .Where(part => DateOnly.FromDateTime(part.Window.Start) == date)
             .ToList();
     }
@@ -666,7 +671,7 @@ public sealed class ShutdownService : IDisposable
             .SelectMany(checklist => checklist.Tasks.Where(task => !task.IsDone && !_tasks.WasMoved(task.Id)))
             .DistinctBy(task => task.Title, StringComparer.Ordinal)
             .Where(task => !waiting.Contains(task.Title))
-            .Select(task => new ShutdownTaskRow(task.Title, ExistingCategory(task.CategoryId)))
+            .Select(task => new ShutdownTaskRow(task.Title, ExistingCategory(task.CategoryId), HiddenCategory(task.CategoryId), _tasks.HiddenTagsOf(task.Labels), task.Id))
             .ToList();
         return GroupByCategory(rows);
     }
@@ -694,6 +699,12 @@ public sealed class ShutdownService : IDisposable
         return _tasks.Categories.Any(category => category.Id == categoryId) ? categoryId : null;
     }
 
+    // ADR 89: a label this device doesn't show isn't offered, but the task carrying it keeps it.
+    private Guid? HiddenCategory(Guid? categoryId)
+    {
+        return categoryId is Guid id && _tasks.IsHiddenCategory(id, null) ? id : null;
+    }
+
     // Later items due within two weeks (or overdue), and tomorrow's and the next two weeks' events of the calendars that are shown.
     private (IReadOnlyList<ShutdownLaterRow>, IReadOnlyList<ShutdownAheadDay>) LookAheadFrom(DateOnly date)
     {
@@ -712,14 +723,10 @@ public sealed class ShutdownService : IDisposable
                 continue;
             }
 
-            List<string> lines = entries.Take(MaxEventsPerDay).Select(entry => EventLine(entry, day)).ToList();
-            if (entries.Count > MaxEventsPerDay)
-            {
-                lines.Add($"+{entries.Count - MaxEventsPerDay} more");
-            }
-
-            string heading = day.ToString("ddd, MMM d", CultureInfo.CurrentCulture);
-            days.Add(new ShutdownAheadDay(offset == 1 ? $"Tomorrow · {heading}" : heading, lines));
+            List<ShutdownAheadEvent> events = entries.Take(MaxEventsPerDay).Select(entry => EventCard(entry, day)).ToList();
+            string more = entries.Count > MaxEventsPerDay ? $"+{entries.Count - MaxEventsPerDay} more" : string.Empty;
+            days.Add(new ShutdownAheadDay(
+                day.ToString("ddd", CultureInfo.CurrentCulture), day.Day.ToString(CultureInfo.CurrentCulture), offset == 1, events, more));
         }
 
         return (later, days);
@@ -731,12 +738,26 @@ public sealed class ShutdownService : IDisposable
         return due < date ? $"overdue · {day}" : due == date ? "today" : due == date.AddDays(1) ? $"tomorrow · {day}" : day;
     }
 
-    private static string EventLine(CalendarEntry entry, DateOnly day)
+    private static ShutdownAheadEvent EventCard(CalendarEntry entry, DateOnly day)
     {
         CalendarEvent calendarEvent = entry.Event;
         bool allDay = calendarEvent.IsAllDay || calendarEvent.LocalStart.Date < day.ToDateTime(TimeOnly.MinValue);
-        string time = allDay ? "All day" : calendarEvent.LocalStart.ToString("h:mm tt", CultureInfo.InvariantCulture);
-        return $"{time} · {calendarEvent.Title}";
+        (IBrush background, IBrush foreground) = AgendaCardBrushes.For(entry.Calendar.Color);
+        return new ShutdownAheadEvent(calendarEvent.Title, allDay ? "All day" : TimeRange(calendarEvent.LocalStart, calendarEvent.LocalEnd), background, foreground, allDay);
+    }
+
+    // "9:00 – 9:30 AM" when both ends share AM/PM, "9:30 AM – 1:00 PM" otherwise; a bare start when there is no later end.
+    private static string TimeRange(DateTime start, DateTime end)
+    {
+        string from = start.ToString("h:mm tt", CultureInfo.InvariantCulture);
+        if (end <= start)
+        {
+            return from;
+        }
+
+        string to = end.ToString("h:mm tt", CultureInfo.InvariantCulture);
+        bool sameHalf = start.Date == end.Date && start.Hour / 12 == end.Hour / 12;
+        return sameHalf ? $"{start.ToString("h:mm", CultureInfo.InvariantCulture)} – {to}" : $"{from} – {to}";
     }
 
     // Up to three rows, each with tomorrow's day parts to put its task in (sleep left out); the first work part is the default.
@@ -871,7 +892,7 @@ public sealed class ShutdownService : IDisposable
     {
         foreach (ShutdownTaskRow row in card.Unfinished.Where(row => !row.IsDone))
         {
-            await _tasks.AddAsync(row.Title, null, ExistingCategory(row.CategoryId));
+            await _tasks.AddCarriedAsync(row.Title, ExistingCategory(row.CategoryId) ?? row.HiddenCategoryId, row.HiddenTags, row.TaskId);
         }
 
         HashSet<string> ticked = card.Unfinished.Where(row => row.IsDone).Select(row => row.Title).ToHashSet(StringComparer.Ordinal);

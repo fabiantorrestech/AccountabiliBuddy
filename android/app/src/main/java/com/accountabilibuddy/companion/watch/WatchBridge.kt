@@ -7,6 +7,7 @@ import android.os.SystemClock
 import com.accountabilibuddy.companion.data.CompanionStore
 import com.accountabilibuddy.companion.sync.PcFileControl
 import com.accountabilibuddy.companion.sync.ReceivedDevice
+import com.accountabilibuddy.companion.sync.arrivalOf
 import com.accountabilibuddy.shared.SnapshotBuilder
 import com.accountabilibuddy.shared.WatchLinkSettings
 import com.accountabilibuddy.shared.WatchNode
@@ -46,6 +47,8 @@ class WatchBridge(
     private val received: StateFlow<List<ReceivedDevice>> = MutableStateFlow(emptyList()),
     /** Every device held, removed ones included: today's focus total counts their sessions as history (ADR 54). */
     private val allReceived: StateFlow<List<ReceivedDevice>> = received,
+    /** Every device's counted sessions, this phone's own phone sessions among them (PS2b): what today's focus total reads. Device lists stay on [allReceived]. */
+    private val focusOf: (List<ReceivedDevice>) -> List<ReceivedDevice> = { it },
     /** Today's lunch for the watch's Lunch page, and what changes it (lunch started or changed, the length setting). */
     private val lunch: () -> com.accountabilibuddy.shared.WatchLunch? = { null },
     /** The plan the guards read (ADR 58): calendar events over the stored plan. */
@@ -70,6 +73,18 @@ class WatchBridge(
     // Task 18: the watches the Data Layer knows (with the app, near or not) and when the linked one was last heard.
     @Volatile private var knownWatchIds: Set<String> = emptySet()
     @Volatile private var lastHeard: Instant? = null
+
+    // Counted up to send the snapshot again whatever the dedupe thinks (see [resendNow]).
+    private val resendTrigger = MutableStateFlow(0)
+
+    /**
+     * Sends the snapshot again at once, even when this phone's own state did not change: used when the phone refuses something the watch asked
+     * for (a Discard against a setting that is off), so the watch's page returns to what the phone really has.
+     */
+    fun resendNow() {
+        lastSent = null
+        resendTrigger.value += 1
+    }
 
     /** Called after the watch is linked or unlinked here, so the PC's Devices tab learns it at once (Task 18). */
     var onLinkChanged: (() -> Unit)? = null
@@ -99,7 +114,8 @@ class WatchBridge(
                     delay(RESEND_MS)
                 }
             }
-            combine(store.state, links.settings, ticker, received, lunchChanges) { _, _, _, _, _ -> Unit }.collectLatest {
+            val lunchOrResend = combine(lunchChanges, resendTrigger) { changes, trigger -> changes to trigger }
+            combine(store.state, links.settings, ticker, received, lunchOrResend) { _, _, _, _, _ -> Unit }.collectLatest {
                 val snapshot = build() ?: return@collectLatest
                 val previous = lastSent
                 if (previous != null && sameContent(previous, snapshot)) {
@@ -110,7 +126,9 @@ class WatchBridge(
                 // while waiting replaces this one).
                 // Lunch started, changed or ended (on any device, or from the watch) goes at once too.
                 val startedOrEnded = previous == null || (previous.running == null) != (snapshot.running == null) ||
-                    previous.lunch?.start != snapshot.lunch?.start || previous.lunch?.end != snapshot.lunch?.end
+                    previous.lunch?.start != snapshot.lunch?.start || previous.lunch?.end != snapshot.lunch?.end ||
+                    previous.lunch?.discardAllowed != snapshot.lunch?.discardAllowed || previous.lunch?.countedMinutes != snapshot.lunch?.countedMinutes ||
+                    previous.lunch?.restMinutes != snapshot.lunch?.restMinutes
                 if (!startedOrEnded) {
                     delay((lastSentAt + MIN_GAP_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
                 }
@@ -230,11 +248,13 @@ class WatchBridge(
 
         val settings = links.settings.value
         val pcFiles = received.value.map { it.file.device.name to it.file }
-        val totals = allReceived.value.map { it.file.device.name to it.file }
+        val counted = focusOf(allReceived.value)
+        val totals = counted.map { it.file.device.name to it.file }
         return SnapshotBuilder.build(
             PhoneSnapshot.input(
                 store.state.value, linked = true, PcFileControl.target(received.value, pickedPc())?.file?.device?.name, Instant.now(),
                 ZoneId.systemDefault(), relayAllowed = settings.relayOn, received = pcFiles, totals = totals, plan = effectivePlan(store.state.value),
+                receivedAtOf = counted.arrivalOf(),
             ).copy(lunch = lunch()),
         )
     }

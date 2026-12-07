@@ -23,6 +23,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <!-- ADR 67: the finished-work tag, read only in reader mode while the work card or its set-up page asks for it; no intent filter. -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Holding the timeline notification pinned at the top (see PinnedTimelineService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -35,9 +38,14 @@
     <!-- Lets the sync worker read steps with the app closed, so the PC's ring moves through the day. Asked for together with the steps
          permission only when this Health Connect offers it; declined or not offered, steps are read only while the app is in front. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
-    <!-- Keeps LockMyPhone-Extended's "Accountabilibuddy" profile in sync with the essentials (ProfileSync). Granted only when
-         LockMyPhone-Extended, signed with the same key, was installed first. -->
+    <!-- LockMyPhone-Extended's companion contract (ProfileSync, the session hold, the Morning lock; its ADR 0008-0013). Declared
+         here too, with the same signature level, so either app can be installed first (its ADR 0012); both are signed with the same key. -->
+    <permission
+        android:name="com.fabiantorrestech.lockmyphone_extended.permission.MANAGE_PROFILES"
+        android:protectionLevel="signature" />
     <uses-permission android:name="com.fabiantorrestech.lockmyphone_extended.permission.MANAGE_PROFILES" />
+    <!-- ADR 74: installing LockMyPhone-Extended from the app (on a tap only); Android still asks the user to allow it. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Which app was in front, for today's phone use (granted by the user in Settings > Usage access). -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
@@ -103,6 +111,11 @@
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
             </intent-filter>
+            <!-- LockMyPhone-Extended's "Edit in Accountabilibuddy" (its ADR 0012): the essentials settings for its profile. -->
+            <intent-filter>
+                <action android:name="com.accountabilibuddy.companion.action.EDIT_ESSENTIALS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Device sync (ADR 22): the PC's link code (join) and its sync QR codes (sync), opened by the camera. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -136,13 +149,23 @@
                 android:resource="@xml/sync_paths" />
         </provider>
 
+        <!-- LockMyPhone-Extended's answer to the session hold (its ADR 0011); only it can send it (same signature). -->
+        <receiver
+            android:name=".essentials.LockResultReceiver"
+            android:exported="true"
+            android:permission="com.fabiantorrestech.lockmyphone_extended.permission.MANAGE_PROFILES">
+            <intent-filter>
+                <action android:name="com.fabiantorrestech.lockmyphone_extended.action.LOCK_RESULT" />
+            </intent-filter>
+        </receiver>
+
         <!-- Health Connect (Android 14+): why the app reads sleep and, when turned on, steps. -->
         <activity
             android:name=".nudge.NudgeActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
-            android:taskAffinity="com.accountabilibuddy.companion.nudge" />
+            android:taskAffinity="${applicationId}.nudge" />
 
         <!-- The essentials screen (LockMyPhone-Extended style, soft). -->
         <activity
@@ -151,7 +174,7 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:taskAffinity="com.accountabilibuddy.companion.essentials" />
+            android:taskAffinity="${applicationId}.essentials" />
 
         <!-- "Phones down": what an unlock lands on during a PC focus session with the placement guard on (phase 11b). -->
         <activity
@@ -160,7 +183,7 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:taskAffinity="com.accountabilibuddy.companion.phonedown" />
+            android:taskAffinity="${applicationId}.phonedown" />
 
         <!-- A bedtime reminder that rings (ADR 38), over the lock screen. -->
         <activity
@@ -170,9 +193,13 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:taskAffinity="com.accountabilibuddy.companion.bedtime" />
+            android:taskAffinity="${applicationId}.bedtime" />
 
         <receiver android:name=".notify.BedtimeReminderReceiver" android:exported="false" />
+        <!-- The night after a session on this phone: Snooze and Cancel of "Night routine starts in 5 minutes". -->
+        <receiver android:name=".essentials.NightHandoverReceiver" android:exported="false" />
+        <!-- Goal reminders' alarm and their notifications' actions (round 2 R6b3); no permission of its own. -->
+        <receiver android:name=".notify.GoalReminderReceiver" android:exported="false" />
 
         <!-- The phone's own timers and alarms: one that's up or rings, over the lock screen. -->
         <activity
@@ -182,7 +209,7 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:taskAffinity="com.accountabilibuddy.companion.timers" />
+            android:taskAffinity="${applicationId}.timers" />
         <!-- Their exact alarm, progress tick and notification buttons. -->
         <receiver android:name=".timers.TimerReceiver" android:exported="false" />
         <!-- ADR 37: the block guard's exact alarm (heads-up, re-enable times). -->
@@ -193,14 +220,14 @@
             android:name=".nudge.EmergencyActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.accountabilibuddy.companion.nudge" />
+            android:taskAffinity="${applicationId}.nudge" />
 
         <!-- "Need it for work" from the parked notice or Today: the work use chooser on its own (phone placement). -->
         <activity
             android:name=".placement.WorkUseActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.accountabilibuddy.companion.nudge" />
+            android:taskAffinity="${applicationId}.nudge" />
 
         <activity-alias
             android:name="ViewPermissionUsageActivity"
@@ -223,6 +250,16 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- ADR 66: the pinned notification's Cancel for a running wait, and the alarm that sends the phone's armed end. -->
+        <receiver
+            android:name=".notify.RunningWaitReceiver"
+            android:exported="false" />
+
+        <!-- ADR 85: the phone session's end alarm and armed-end alarm (set on the elapsed clock; set again at every app start). -->
+        <receiver
+            android:name=".session.PhoneSessionAlarmReceiver"
+            android:exported="false" />
 
         <!-- The next alarm changed (ADR 23): a broadcast Android still sends to apps' manifest receivers. -->
         <receiver

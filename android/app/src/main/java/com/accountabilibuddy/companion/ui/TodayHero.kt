@@ -25,14 +25,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.accountabilibuddy.companion.CompanionApp
 import com.accountabilibuddy.companion.engine.ClockFormat
 import com.accountabilibuddy.companion.engine.TodayInfo
 import com.accountabilibuddy.companion.sync.PcState
@@ -40,6 +46,7 @@ import com.accountabilibuddy.companion.ui.kit.AbPrimaryButton
 import com.accountabilibuddy.companion.ui.kit.AbTimerText
 import com.accountabilibuddy.companion.ui.kit.AbTonalButton
 import com.accountabilibuddy.companion.ui.theme.Ab
+import com.accountabilibuddy.shared.session.StartBlock
 import com.accountabilibuddy.shared.sync.SyncAction
 import kotlinx.coroutines.delay
 import java.time.Duration
@@ -53,12 +60,13 @@ import java.time.ZoneId
  */
 @Composable
 fun rememberTickingNow(): State<Instant> {
-    val now = remember { mutableStateOf(Instant.now()) }
+    val app = LocalContext.current.applicationContext as CompanionApp
+    val now = remember { mutableStateOf(displayNow(app)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                now.value = Instant.now()
+                now.value = displayNow(app)
                 delay(1000 - System.currentTimeMillis() % 1000)
             }
         }
@@ -66,26 +74,70 @@ fun rememberTickingNow(): State<Instant> {
     return now
 }
 
-/** Idle (board 5a): "Nothing running." in ink, what comes next in muted text, and the one way to start a session. */
+/**
+ * The time Today counts a session with. While the phone's OWN session runs it is the session's own clock (R12, PS3a): moving the phone's clock changes
+ * nothing on the card, the menu or the End sheet. Otherwise it is the phone's clock, as for a PC's session (its times are absolute).
+ */
+fun displayNow(app: CompanionApp): Instant =
+    if (app.phoneSession.realSessionRunning()) app.phoneSession.controller.now() else Instant.now()
+
+/**
+ * Idle (board 5a): "Nothing running." in ink, what comes next in muted text, and the one way to start a session. [compact] (the
+ * phone's round 2 Today, board Main) says both on one line; with [showStart] false the Start button is left to the thumb zone's
+ * action bar ([canStartHere] says when it shows), and only the lines that explain why Start isn't offered stay here.
+ */
 @Composable
-fun IdleHero(info: TodayInfo?, fallbackNext: String, pc: TodayPc, clock: ClockFormat, locked: Boolean, onStart: () -> Unit, onCancelWaiting: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // While the settings rest for a PC session this screen cannot see (its file is out of date), "Nothing running." would be untrue.
-        Text(if (locked) "Session running." else info?.headline ?: TodayInfo.NOTHING_RUNNING, style = Ab.type.title, color = Ab.colors.ink)
-        Text(if (locked) "Its PC has not synced for a while." else info?.next ?: fallbackNext, style = Ab.type.title, color = Ab.colors.muted)
+fun IdleHero(
+    info: TodayInfo?,
+    fallbackNext: String,
+    pc: TodayPc,
+    clock: ClockFormat,
+    locked: Boolean,
+    onStart: () -> Unit,
+    onCancelWaiting: () -> Unit,
+    compact: Boolean = false,
+    showStart: Boolean = true,
+    /** Why Start isn't offered (R1, B15, ADR 60), or null when it is (PS3a). */
+    block: StartBlock? = null,
+) {
+    // While the settings rest for a PC session this screen cannot see (its file is out of date), "Nothing running." would be untrue.
+    val headline = if (locked) "Session running." else info?.headline ?: TodayInfo.NOTHING_RUNNING
+    val next = if (locked) "Its PC has not synced for a while." else info?.next ?: fallbackNext
+    if (compact) {
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = Ab.colors.ink, fontWeight = FontWeight.SemiBold)) { append(headline) }
+                append(" ")
+                withStyle(SpanStyle(color = Ab.colors.muted)) { append(next) }
+            },
+            style = Ab.type.bodyMedium,
+        )
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(headline, style = Ab.type.title, color = Ab.colors.ink)
+            Text(next, style = Ab.type.title, color = Ab.colors.muted)
+        }
     }
-    Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val startHere = canStartHere(block)
+    if (startHere && !showStart) return
+    Column(Modifier.padding(top = if (compact) 8.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when {
-            !pc.hasPc -> MutedLine("Link a PC to start sessions from here.")
-            pc.updateNeeded != null -> MutedLine(pc.updateNeeded)
-            pc.waiting != null -> WaitingLine(pc, clock, onCancelWaiting)
-            // The settings rest for a PC session whose file is out of date (not the phone's own test session: a real session comes
-            // first, so Start stays).
-            locked -> MutedLine("Start comes back when the session ends or the PC syncs.")
-            else -> AbPrimaryButton("Start on ${pc.name}", onClick = onStart, modifier = Modifier.fillMaxWidth())
+            // B15: a start request waits for the PC's answer: its line and its Cancel; "On this phone" waits with it.
+            block is StartBlock.WaitingForPc && pc.waiting != null -> WaitingLine(pc, clock, onCancelWaiting)
+            // R1: a live session on another device; the thumb zone's bar says it too. The settings rest for a PC session whose file is out of date.
+            // (On the phone's Today the thumb zone's bar says it, so the line is left to the tablet's card.)
+            block is StartBlock.RunningElsewhere -> if (!compact) MutedLine(block.text)
+            block is StartBlock.SettingsRest || locked -> MutedLine("Start comes back when the session ends or the PC syncs.")
+            else -> AbPrimaryButton("Start", onClick = onStart, modifier = Modifier.fillMaxWidth())
         }
     }
 }
+
+/**
+ * True when a session can be started from this phone now (Start shows and opens the Start sheet, PS3a): nothing blocks it ([PhoneStartRules.block]). A phone with
+ * no PC can start on itself (R15), so a missing or too old PC no longer takes Start away.
+ */
+fun canStartHere(block: StartBlock?): Boolean = block == null
 
 /**
  * A running session (boards 5b, 6a): the timer at 72 sp, the task and when it ends. Only [SessionTimer] redraws each second.
@@ -154,15 +206,16 @@ fun PlanningHero(startedAt: Instant?, endsAt: Instant, profileName: String?) {
 // The timer is a display number: it keeps its size when the phone's font size is large (a 72 sp number at 1.3 would not fit), and
 // an hour or more (h:mm:ss) steps down so seven characters fit a narrow screen.
 @Composable
-private fun BigTimer(text: String, color: androidx.compose.ui.graphics.Color) {
+internal fun BigTimer(text: String, color: androidx.compose.ui.graphics.Color, size: androidx.compose.ui.unit.TextUnit = 72.sp, longSize: androidx.compose.ui.unit.TextUnit = 52.sp) {
     val density = LocalDensity.current
-    val style = if (text.length > 5) Ab.type.timer.copy(fontSize = 52.sp, lineHeight = 57.sp) else Ab.type.timer
+    val shown = if (text.length > 5) longSize else size
+    val style = Ab.type.timer.copy(fontSize = shown, lineHeight = shown * 1.1f)
     CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = minOf(density.fontScale, 1f))) {
         AbTimerText(text, style = style, color = color)
     }
 }
 
-private fun secondsLeft(now: Instant, end: Instant): Long = ((Duration.between(now, end).toMillis() + 999) / 1000).coerceAtLeast(0)
+internal fun secondsLeft(now: Instant, end: Instant): Long = ((Duration.between(now, end).toMillis() + 999) / 1000).coerceAtLeast(0)
 
 /** 18:42, or 1:18:42 from an hour. */
 internal fun clockText(totalSeconds: Long): String {

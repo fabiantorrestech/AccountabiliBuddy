@@ -50,6 +50,13 @@
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                         <TextBlock Classes="sTitle" Text="{Binding Name}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Classes="sHint" Text="{Binding DetailText}" />
+                                        <!-- ADR 90: a waiting role change. One line under the subtitle, so the row gets no new column. -->
+                                        <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasRoleStatus}">
+                                            <TextBlock Classes="sHint" Foreground="{DynamicResource Ab.InfoInk}" Text="{Binding RoleStatus}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                       Margin="0,0,8,0" AutomationProperties.LiveSetting="Polite" />
+                                            <Button Classes="quiet" Padding="6,2" MinHeight="0" Content="Cancel" Command="{Binding Roles.CancelCommand}"
+                                                    IsVisible="{Binding CanCancelRole}" AutomationProperties.Name="Cancel the role change" />
+                                        </WrapPanel>
                                     </StackPanel>
                                     <!-- The state in a dot and in words, never colour alone: Met = fresh, Sleep = stale. -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -61,6 +68,32 @@
                                             <mi:MaterialIcon Kind="DotsHorizontal" Width="18" Height="18" />
                                             <Button.Flyout>
                                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                    <!-- ADR 90: an Android device's role. The change waits for Google Drive, and for the looser-change delay when it moves "the phone". -->
+                                                    <MenuItem Header="Role" IsVisible="{Binding HasRoles}">
+                                                        <MenuItem.Icon>
+                                                            <mi:MaterialIcon Kind="CellphoneCog" Width="16" Height="16" />
+                                                        </MenuItem.Icon>
+                                                        <MenuItem Header="{Binding Roles.Main.Header}" Command="{Binding Roles.Main.Command}" IsEnabled="{Binding Roles.Main.IsEnabled}">
+                                                            <MenuItem.Icon>
+                                                                <mi:MaterialIcon Kind="Check" Width="16" Height="16" IsVisible="{Binding Roles.Main.IsCurrent}" />
+                                                            </MenuItem.Icon>
+                                                        </MenuItem>
+                                                        <MenuItem Header="{Binding Roles.Tablet.Header}" Command="{Binding Roles.Tablet.Command}" IsEnabled="{Binding Roles.Tablet.IsEnabled}">
+                                                            <MenuItem.Icon>
+                                                                <mi:MaterialIcon Kind="Check" Width="16" Height="16" IsVisible="{Binding Roles.Tablet.IsCurrent}" />
+                                                            </MenuItem.Icon>
+                                                        </MenuItem>
+                                                        <MenuItem Header="{Binding Roles.Other.Header}" Command="{Binding Roles.Other.Command}" IsEnabled="{Binding Roles.Other.IsEnabled}">
+                                                            <MenuItem.Icon>
+                                                                <mi:MaterialIcon Kind="Check" Width="16" Height="16" IsVisible="{Binding Roles.Other.IsCurrent}" />
+                                                            </MenuItem.Icon>
+                                                        </MenuItem>
+                                                        <MenuItem Header="Cancel the role change" Command="{Binding Roles.CancelCommand}" IsVisible="{Binding CanCancelRole}">
+                                                            <MenuItem.Icon>
+                                                                <mi:MaterialIcon Kind="Undo" Width="16" Height="16" />
+                                                            </MenuItem.Icon>
+                                                        </MenuItem>
+                                                    </MenuItem>
                                                     <MenuItem Header="{Binding RemoveHeader}" Command="{Binding RemoveCommand}" IsEnabled="{Binding RemoveEnabled}">
                                                         <MenuItem.Icon>
                                                             <mi:MaterialIcon Kind="LinkOff" Width="16" Height="16" />
@@ -221,12 +254,14 @@
                     <Border Classes="sRow">
                         <StackPanel Spacing="8">
                             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                                <TextBox Text="{Binding RelayUrlText}" PlaceholderText="Relay address, e.g. https://192.168.1.20:8743" IsEnabled="{Binding !RelayHost.HostOn}" />
+                                <TextBox Text="{Binding RelayUrlText}" PlaceholderText="Relay address" IsEnabled="{Binding !RelayHost.HostOn}" />
                                 <TextBox Grid.Column="1" Text="{Binding RelayPinText}" IsEnabled="{Binding !RelayHost.HostOn}"
-                                         PlaceholderText="Pin (empty if the relay has a normal certificate)" />
+                                         PlaceholderText="Pin (optional)" />
                             </Grid>
                             <TextBox Text="{Binding RelayAdmissionText}" IsEnabled="{Binding !RelayHost.HostOn}" MaxWidth="560" HorizontalAlignment="Left"
-                                     PlaceholderText="Admission key (from the relay; lets this PC start the group on it)" />
+                                     PlaceholderText="Admission key" />
+                            <TextBlock Classes="sHint" TextWrapping="Wrap"
+                                       Text="Address, for example https://192.168.1.20:8743. Pin: leave it empty if the relay has a normal certificate. Admission key: from the relay; it lets this PC start the group on it." />
                             <TextBlock Classes="sHint"
                                        Text="The admission key is printed by the relay with its address and pin. Joining with a link from a device that has it fills this in. Keep it private: whoever has it can start groups on your relay." />
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -257,8 +292,7 @@
                     <Border Classes="sRow" IsVisible="{Binding RelayHost, Converter={x:Static ObjectConverters.IsNotNull}}">
                         <StackPanel Spacing="8">
                             <TextBlock Text="Run a relay on this PC" Classes="sTitle" />
-                            <TextBlock Classes="sHint"
-                                       Text="No other computer needed: this PC runs the relay while AccountabiliBuddy runs, so your phone and tablet can sync through it on any network. Everything on it is sealed, and the connection is HTTPS pinned to its own certificate." />
+                            <TextBlock Classes="sHint"><Run Text="No other computer needed: this PC runs the relay while " /><Run Text="{DynamicResource Ab.BrandName}" /><Run Text=" runs, so your phone and tablet can sync through it on any network. Everything on it is sealed, and the connection is HTTPS pinned to its own certificate." /></TextBlock>
                             <Button Content="Run a relay on this PC…" Command="{Binding RelayHost.BeginTurnOnCommand}" HorizontalAlignment="Left" IsVisible="{Binding !RelayHost.HostOn}" />
 
                             <!-- Said before Windows' permission prompt. -->
@@ -433,14 +467,30 @@
                 </StackPanel>
             </Border>
 
-            <!-- The title bar's sync light (display only). -->
+            <!-- ADR 71: whether this PC shares its task lists with the other devices. -->
+            <TextBlock Classes="sGroup" Text="Task lists" />
+            <Border Classes="sPanel">
+                <Border Classes="sRow" BorderThickness="0">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Classes="sTitle" Text="Sync task lists with my other devices" />
+                            <TextBlock Classes="sHint" TextWrapping="Wrap"
+                                       Text="Tasks, Later, come-backs and task categories. Off: this PC keeps its own lists and doesn't take the others'; back up and import them in App &amp; data › Backup. Turned back on, the lists merge; anything deleted elsewhere meanwhile stays deleted." />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" Classes="sw" IsChecked="{Binding ShareTaskLists}" VerticalAlignment="Center"
+                                  AutomationProperties.Name="Sync task lists with my other devices" />
+                    </Grid>
+                </Border>
+            </Border>
+
+            <!-- The sync dot on the title-bar menu's button (display only; Tasks redesign 9). -->
             <TextBlock Classes="sGroup" Text="Sync light" />
             <Border Classes="sPanel">
                 <Border Classes="sRow" BorderThickness="0">
                     <StackPanel Spacing="10">
                         <StackPanel Spacing="2">
-                            <TextBlock Classes="sTitle" Text="Show the sync light in the title bar" />
-                            <TextBlock Classes="sHint" Text="The dot and device icons next to the sync button. The sync button itself always stays." />
+                            <TextBlock Classes="sTitle" Text="Show the sync dot in the title bar" />
+                            <TextBlock Classes="sHint" Text="The dot on the title bar's menu button. The menu's Sync now and device list always stay." />
                         </StackPanel>
                         <ListBox Classes="segmented" ItemsSource="{x:Static vm:DevicesViewModel.SyncLightNames}"
                                  SelectedIndex="{Binding SyncLightIndex}" AutomationProperties.Name="Sync light" />
@@ -503,6 +553,10 @@
             </Border>
             <TextBlock Classes="sHint" Margin="4,-4,0,0"
                        Text="A device shows 'no battery info' until it reports a level; its boxes unlock then. Nothing is sent anywhere for this." />
+
+            <!-- Troubleshoot sync (SYNC1b): always shown at the bottom, both modes; the "For testing" receipts switch lives inside it. -->
+            <views:SyncTroubleshootView DataContext="{Binding Troubleshoot}"
+                                        IsVisible="{Binding $self.DataContext, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
             <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="4,0,0,0"
                        IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />

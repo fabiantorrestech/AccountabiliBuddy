@@ -132,6 +132,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
                 });
                 _writeProblem = null;
                 wrote = true;
+                _coordinator.NoteSent(SyncDeviceCard.MethodFolder, file.Device.WrittenAt, 0);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
@@ -236,6 +237,9 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
             }
 
             bool unreadable = false;
+            int read = 0;
+            int unreadableCount = 0;
+            long started = Environment.TickCount64;
             SyncKey? passKey = _identity.Key;
             foreach (FileInfo file in files)
             {
@@ -247,7 +251,16 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
 
                 bool? bad = await ReadFileAsync(file);
                 unreadable |= bad == true;
+                read++;
+                unreadableCount += bad == true ? 1 : 0;
             }
+
+            _coordinator.NoteReadPass(SyncDeviceCard.MethodFolder, read, 0, unreadableCount, (int)(Environment.TickCount64 - started));
+            LastPass = (read, unreadableCount);
+
+            // This PC's own extra copies the folder's sync made (a "conflict" copy of its own file) are listed as stale (SYNC1b).
+            ReportOwnCopies(folder, ownName);
+            _coordinator.Unreadable?.Prune(SyncDeviceCard.MethodFolder, GetFolderNames(folder));
 
             // Forget files that are gone, so a removed bad file no longer counts.
             foreach (string gone in _seen.Keys.Where(path => files.All(file => !file.FullName.Equals(path, StringComparison.OrdinalIgnoreCase))).ToList())
@@ -301,6 +314,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
         if (file.Length > MaxFileBytes)
         {
             _seen[file.FullName] = new SeenFile(file.Length, file.LastWriteTimeUtc, Unreadable: true);
+            ReportTooBig(file.Name);
             return true;
         }
 
@@ -318,7 +332,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
         string? reason;
         try
         {
-            reason = await _coordinator.AcceptSealedAsync(bytes, SyncDeviceCard.MethodFolder);
+            reason = await _coordinator.AcceptSealedAsync(bytes, SyncDeviceCard.MethodFolder, file.Name);
         }
         catch (SqliteException)
         {
@@ -346,6 +360,115 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
         }
 
         return unreadable;
+    }
+
+    // A file over the limit is never read; the troubleshooting list says so, and whose it is when the name tells.
+    private void ReportTooBig(string name)
+    {
+        if (_coordinator.Unreadable is not { } list || _identity.Key is not SyncKey key)
+        {
+            return;
+        }
+
+        list.Report(SyncDeviceCard.MethodFolder, name, "tooBig", _coordinator.DeviceOfName(key, name), _coordinator.IsOwnStale(name));
+    }
+
+    // The folder's file names (the listing's names, for dropping entries of files that are gone).
+    private static IReadOnlySet<string> GetFolderNames(string folder)
+    {
+        try
+        {
+            return new DirectoryInfo(folder).GetFiles("*" + Extension).Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        {
+            return new HashSet<string>();
+        }
+    }
+
+    // "<own name without extension> (conflict ...).absync" and the like: this PC's own extra copies, listed so "Remove my stale file" can clear them.
+    private void ReportOwnCopies(string folder, string ownName)
+    {
+        if (_coordinator.Unreadable is not { } list)
+        {
+            return;
+        }
+
+        string stem = Path.GetFileNameWithoutExtension(ownName);
+        foreach (string name in GetFolderNames(folder).Where(name => IsConflictCopy(name) && name.StartsWith(stem, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Report(SyncDeviceCard.MethodFolder, name, SyncUnreadableFile.OwnCopy, _identity.DeviceId, ownStale: true);
+        }
+    }
+
+    /// <summary>
+    /// Removes one of this PC's own stale files from the folder (SYNC1b): an old group's file (<see cref="SyncCoordinator.IsOwnStale"/>) or an extra
+    /// copy of its current file. Never another device's file, never this PC's current one. True when it is gone.
+    /// </summary>
+    public async Task<SyncRemoveOutcome> RemoveOwnStaleAsync(string name)
+    {
+        if (!TryGetFolder(out string folder, out string ownName, out _) || string.Equals(name, ownName, StringComparison.OrdinalIgnoreCase)
+            || name != Path.GetFileName(name) || !name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase))
+        {
+            return SyncRemoveOutcome.Refused;
+        }
+
+        string stem = Path.GetFileNameWithoutExtension(ownName);
+        bool own = _coordinator.IsOwnStale(name) || (IsConflictCopy(name) && name.StartsWith(stem, StringComparison.OrdinalIgnoreCase));
+        if (!own)
+        {
+            return SyncRemoveOutcome.Refused;
+        }
+
+        try
+        {
+            string path = Path.Combine(folder, name);
+            bool existed = await Task.Run(() =>
+            {
+                if (!File.Exists(path))
+                {
+                    return false;
+                }
+
+                File.Delete(path);
+                return true;
+            });
+            _coordinator.Unreadable?.Clear(SyncDeviceCard.MethodFolder, name);
+            return existed ? SyncRemoveOutcome.Removed : SyncRemoveOutcome.AlreadyGone;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return SyncRemoveOutcome.Refused;
+        }
+    }
+
+    /// <summary>The files the last read pass looked at and how many of them could not be read (SYNC1b's result line).</summary>
+    public (int Files, int Problems) LastPass { get; private set; }
+
+    /// <summary>"Re-read everything" (SYNC1b): forgets what was read and reads every file in the folder again. Merging is idempotent.</summary>
+    public async Task<SyncRereadResult> RereadAllAsync()
+    {
+        if (!TryGetFolder(out _, out _, out _))
+        {
+            return SyncRereadResult.None(SyncDeviceCard.MethodFolder);
+        }
+
+        ForgetSeen();
+        LastPass = (0, 0);
+        await ReadNowAsync();
+        return new SyncRereadResult(SyncDeviceCard.MethodFolder, LastPass.Files, LastPass.Problems, 0, false);
+    }
+
+    /// <summary>
+    /// Makes the next read take every file again (SYNC1b "Re-read everything"/"Try again"): the "seen" marks go, so even an unchanged file is
+    /// read and merged once more. Merging is idempotent. <paramref name="name"/> limits it to one file.
+    /// </summary>
+    public void ForgetSeen(string? name = null)
+    {
+        foreach (string path in _seen.Keys.Where(path => name is null || string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            _seen.Remove(path);
+        }
     }
 
     /// <summary>A copy Autosync or Drive made in a clash ("&lt;id&gt; (conflict &lt;date&gt;).absync"): never a device's file, which is named <c>&lt;12 hex&gt;.absync</c>.</summary>
@@ -376,6 +499,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
     {
         StopWatching();
         _seen.Clear();
+        _coordinator.Unreadable?.ClearAll(SyncDeviceCard.MethodFolder);
         _otherGroupFiles.Clear();
         _groupFiles.Clear();
         _received.SetNewerLink(SyncDeviceCard.MethodFolder, false);
@@ -407,7 +531,7 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
             _watcher = null;
         }
 
-        _timer = new DispatcherTimer { Interval = IntervalOf(_settings.Current.Interval) };
+        _timer = new DispatcherTimer { Interval = ReadInterval };
         _timer.Tick += OnTick;
         _timer.Start();
         _ = WriteThenReadAsync();
@@ -434,6 +558,45 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
     {
         await WriteNowAsync();
         await ReadNowAsync();
+        await HistoryAsync();
+    }
+
+    /// <summary>The goal history pass over the sync folder (NG1: the same rules as Drive; set by the app).</summary>
+    public GoalHistorySync? GoalHistory { get; set; }
+
+    /// <summary>
+    /// A pass over the goal history files in the sync folder when one is due (<see cref="GoalHistorySync.RunEvery"/>); at once with
+    /// <paramref name="force"/>. A folder that can't be listed or written skips the pass (tried again at the next one), and is never shown
+    /// as a sync problem. Takes no folder lock: <see cref="GoalHistorySync"/> runs one pass at a time itself, and a history file is never a
+    /// sync file the reader or writer here touches.
+    /// </summary>
+    public async Task HistoryAsync(bool force = false)
+    {
+        GoalHistorySync? history = GoalHistory;
+        SyncSettings settings = _settings.Current;
+        if (history is null || _disposed || !settings.FolderOn || string.IsNullOrWhiteSpace(settings.FolderPath))
+        {
+            return;
+        }
+
+        bool inGroup = _identity.Key is not null;
+        try
+        {
+            var store = new FolderGoalHistoryStore(settings.FolderPath);
+            if (!inGroup)
+            {
+                // Left the group: the history files this PC put in the folder go (best effort).
+                await history.LeaveAsync(store, CancellationToken.None);
+                return;
+            }
+
+            await (force ? history.RunAsync(store, CancellationToken.None) : history.RunIfDueAsync(store, CancellationToken.None));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
+            or System.Security.SecurityException or System.Text.Json.JsonException or InvalidOperationException or SqliteException)
+        {
+            // Tried again at the next pass.
+        }
     }
 
     /// <summary>On the watcher's thread: another device's file arrived or changed.</summary>
@@ -451,7 +614,33 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
 
     private void OnTick(object? sender, EventArgs e)
     {
+        // A lunch started or came due since the last tick: the next one follows the new rate.
+        UpdateInterval();
         _ = WriteThenReadAsync();
+    }
+
+    /// <summary>True while a lunch runs here or in a received file, or one is due soon (<see cref="Core.Sync.LunchListening"/>): the folder is read every minute whatever the interval setting; set by the app.</summary>
+    public Func<bool>? LunchBusy { get; set; }
+
+    /// <summary>Follows the lunch state now (a lunch started or ended), not only at the next tick.</summary>
+    public void UpdateInterval()
+    {
+        TimeSpan interval = ReadInterval;
+        if (_timer is not null && _timer.Interval != interval)
+        {
+            _timer.Interval = interval;
+        }
+    }
+
+    /// <summary>How often the folder is read now: the interval setting, but at most a minute while a lunch runs or is due (every device listens fast then).</summary>
+    public TimeSpan ReadInterval
+    {
+        get
+        {
+            TimeSpan setting = IntervalOf(_settings.Current.Interval);
+            TimeSpan fast = TimeSpan.FromMinutes(1);
+            return LunchBusy?.Invoke() == true && setting > fast ? fast : setting;
+        }
     }
 
     private void OnSettingsChanged(object? sender, SyncSettings settings)
@@ -462,6 +651,8 @@ public sealed class SyncFolderService : IDisposable, IRekeyPublisher
     private void OnIdentityChanged(object? sender, EventArgs e)
     {
         Restart();
+        // Left the group (no key): the history files this PC put in the folder go (Restart does nothing without a key).
+        _ = HistoryAsync();
     }
 
     // The group got a new key (ADR 54): this PC's file and the removed devices' files of the old group leave the folder.

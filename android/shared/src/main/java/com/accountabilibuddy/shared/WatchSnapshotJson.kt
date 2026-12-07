@@ -19,6 +19,8 @@ object WatchSnapshotJson {
         snapshot.pcName?.let { put("pcName", it) }
         put("date", snapshot.date.toString())
         put("parts", buildJsonArray { snapshot.parts.forEach { add(FocusDayJson.writePart(it)) } })
+        // Optional (ADR 65): an older watch ignores it.
+        if (snapshot.endedParts.isNotEmpty()) put("endedParts", buildJsonArray { snapshot.endedParts.forEach { add(FocusDayJson.writePart(it)) } })
         put("sessions", buildJsonArray { snapshot.sessions.forEach { add(FocusDayJson.writeSession(it)) } })
         put("drift", buildJsonArray { snapshot.drift.forEach { add(FocusDayJson.writeWindow(it)) } })
         put("plannedMinutes", snapshot.plannedMinutes)
@@ -32,6 +34,11 @@ object WatchSnapshotJson {
                 put("lengthMinutes", lunch.lengthMinutes)
                 lunch.start?.let { put("start", it.toString()) }
                 lunch.end?.let { put("end", it.toString()) }
+                // ADR 88: only a "discard allowed" mark and the day's minutes, never anything else.
+                if (lunch.discardAllowed) put("discardAllowed", true)
+                lunch.allowanceMinutes?.let { put("allowanceMinutes", it) }
+                if (lunch.countedMinutes > 0) put("countedMinutes", lunch.countedMinutes)
+                lunch.restMinutes?.let { put("restMinutes", it) }
             })
         }
         if (snapshot.sources.isNotEmpty()) {
@@ -91,6 +98,8 @@ object WatchSnapshotJson {
             goalMinutes = json.int("goalMinutes")?.takeIf { it > 0 },
             // Snapshots from an older phone have no lunch: no Lunch page.
             lunch = (json["lunch"] as? JsonObject)?.let(::lunch),
+            // Snapshots from an older phone have none.
+            endedParts = json.objects("endedParts").mapNotNull(FocusDayJson::readPart),
         )
     }
 
@@ -100,6 +109,7 @@ object WatchSnapshotJson {
         return WatchLunch(
             json.bool("workday"), json.int("lengthMinutes") ?: 60,
             start.takeIf { end != null }, end.takeIf { start != null },
+            json.bool("discardAllowed"), json.int("allowanceMinutes"), json.int("countedMinutes") ?: 0, json.int("restMinutes"),
         )
     }
 

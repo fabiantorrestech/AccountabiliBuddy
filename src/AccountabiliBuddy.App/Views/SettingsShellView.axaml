@@ -9,8 +9,8 @@
              x:DataType="vm:MainWindowViewModel">
     <!-- Settings as a list on the left (280, 220 on a narrow window) and the chosen row's page on the right, in one page card (design 5q).
          Each page has a display title, a Muted summary and its actions on the right. SettingsView holds the pages of Your day, Sleep,
-         Focus sessions, Alerts & on-screen, Appearance and App & data; Guards, Devices & sync, Connections, Setup and About are pages
-         of their own. One Save for the pages in SettingsView, kept here so it stays in reach; leaving Settings with unsaved changes asks first. -->
+         Focus sessions, Alerts & on-screen, Appearance and App & data; Tasks, Guards, Devices & sync, Connections, Setup and About are
+         pages of their own. Pages are picked by their section (SettingsSectionIs), never by their place in the list. One Save for the pages in SettingsView, kept here so it stays in reach; leaving Settings with unsaved changes asks first. -->
     <UserControl.Resources>
         <!-- Quiet colour on Settings: ticked boxes, chosen radios and sliders read in ink, not the accent. -->
         <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{DynamicResource Ab.Surface2Color}" />
@@ -48,7 +48,7 @@
             <Setter Property="MinHeight" Value="44" />
             <Setter Property="CornerRadius" Value="14" />
             <Setter Property="Margin" Value="{Binding RowMargin}" />
-            <Setter Property="IsVisible" Value="{Binding IsListed}" />
+            <Setter Property="IsVisible" Value="{Binding IsShownInList}" />
             <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
             <Setter Property="FontSize" Value="15" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -143,17 +143,28 @@
                         <ListBox x:Name="RowList" Classes="settingsList" ItemsSource="{Binding Settings.Rows}"
                                  SelectedIndex="{Binding Settings.SelectedRowIndex}" SelectionMode="AlwaysSelected"
                                  ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                            <!-- 6 DIP between rows (the settings row rules, 08). -->
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="6" />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:SettingsRowViewModel">
                                     <!-- No column spacing: it would still be taken for the lock's empty column, and a long name ("Alerts & on-screen")
                                          clipped in the narrow rail. The gaps are margins that go with what they space. -->
+                                    <Panel>
+                                    <!-- The group's head ("Tabs", "Everywhere") sits in the room the row's top margin leaves; it takes no clicks. -->
+                                    <TextBlock Classes="muted" Text="{Binding GroupHead}" IsVisible="{Binding HasGroupHead}" FontSize="12" FontWeight="SemiBold"
+                                               Margin="0,-36,0,0" VerticalAlignment="Top" IsHitTestVisible="False" />
                                     <Grid ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="{Binding Name}"
-                                          search:SearchArea.SettingsGroup="{Binding Index}">
+                                          search:SearchArea.SettingsGroup="{Binding Section}">
                                         <mi:MaterialIcon Kind="{Binding Icon}" Width="18" Height="18" Foreground="{DynamicResource Ab.Muted}" />
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="12,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                         <mi:MaterialIcon Grid.Column="2" Kind="LockOutline" Width="16" Height="16" Margin="8,0,0,0" IsVisible="{Binding IsResting}"
                                                          Foreground="{DynamicResource Ab.Faint}" ToolTip.Tip="Resting while you focus" />
                                     </Grid>
+                                    </Panel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
@@ -170,7 +181,7 @@
                         <TextBlock Classes="muted" FontSize="14" TextWrapping="Wrap" Text="{Binding Settings.SelectedRow.Summary}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Bottom"
-                                IsVisible="{Binding Settings.Rows[5].IsSelected}">
+                                IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.DevicesAndSync}}">
                         <Button Classes="sRound" Command="{Binding Devices.ShowQrCodeCommand}" IsVisible="{Binding Devices.QrOn, FallbackValue=False}"
                                 ToolTip.Tip="Add a device: show today's QR codes" AutomationProperties.Name="Add a device">
                             <mi:MaterialIcon Kind="QrcodeScan" Width="22" Height="22" />
@@ -180,35 +191,9 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- One Save for the whole of Settings' pages; shown while there is something to save or to say. -->
-                <Border DockPanel.Dock="Top" Margin="0,0,16,10" Padding="14,8" CornerRadius="{DynamicResource Ab.PanelRadius}" Background="{DynamicResource Ab.Surface2}">
-                    <Border.IsVisible>
-                        <MultiBinding Converter="{x:Static BoolConverters.Or}">
-                            <Binding Path="Settings.HasUnsavedChanges" />
-                            <Binding Path="Settings.SaveStatus" Converter="{x:Static StringConverters.IsNotNullOrEmpty}" />
-                        </MultiBinding>
-                    </Border.IsVisible>
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <Ellipse Width="8" Height="8" Fill="{DynamicResource Ab.Waiting}" IsVisible="{Binding Settings.HasUnsavedChanges}" VerticalAlignment="Center" />
-                            <TextBlock Text="Unsaved changes" IsVisible="{Binding Settings.HasUnsavedChanges}" VerticalAlignment="Center" />
-                            <TextBlock Classes="muted" Text="{Binding Settings.SaveStatus}" TextWrapping="Wrap" VerticalAlignment="Center" MaxWidth="460"
-                                       IsVisible="{Binding !Settings.HasUnsavedChanges}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <Button Content="Revert" Command="{Binding Settings.RevertCommand}" IsEnabled="{Binding Settings.HasUnsavedChanges}" />
-                            <Button Classes="primary" Content="Save" Command="{Binding Settings.SaveCommand}" IsEnabled="{Binding Settings.HasUnsavedChanges}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
-                <!-- Why a save didn't go through stays visible while the changes are still unsaved. -->
-                <Border DockPanel.Dock="Top" Classes="sInfo" Margin="0,0,16,10" Padding="14,8">
-                    <Border.IsVisible>
-                        <MultiBinding Converter="{x:Static BoolConverters.And}">
-                            <Binding Path="Settings.HasUnsavedChanges" />
-                            <Binding Path="Settings.SaveStatus" Converter="{x:Static StringConverters.IsNotNullOrEmpty}" />
-                        </MultiBinding>
-                    </Border.IsVisible>
+                <!-- Settings save on change: this line only says what a save couldn't do or what it waits for (a mistake, a wait). -->
+                <Border DockPanel.Dock="Top" Classes="sInfo" Margin="0,0,16,10" Padding="14,8"
+                        IsVisible="{Binding Settings.SaveStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                     <TextBlock Text="{Binding Settings.SaveStatus}" TextWrapping="Wrap" />
                 </Border>
                 <!-- Guard settings are view-only while a session runs (as before); the banner shows on the pages that hold them. -->
@@ -227,7 +212,7 @@
                     <Panel Classes="previewHost">
                         <Panel.IsVisible>
                             <MultiBinding Converter="{x:Static BoolConverters.And}">
-                                <Binding Path="Settings.Rows[4].IsSelected" />
+                                <Binding Path="Settings.SelectedSection" Converter="{x:Static vm:SettingsSectionIs.Instance}" ConverterParameter="{x:Static vm:SettingsSection.AlertsAndOnScreen}" />
                                 <Binding Path="Settings.OverlayPage" Converter="{x:Static ObjectConverters.IsNotNull}" />
                             </MultiBinding>
                         </Panel.IsVisible>
@@ -240,7 +225,7 @@
                     </Panel>
 
                     <!-- Guards: the profiles (list and detail), then the rows around them: Unlocks, Cold Turkey and the block setup. -->
-                    <ScrollViewer IsVisible="{Binding Settings.Rows[3].IsSelected}" search:SearchArea.Name="Guards" search:SearchArea.SettingsGroup="3"
+                    <ScrollViewer IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Guards}}" search:SearchArea.Name="Guards" search:SearchArea.SettingsGroup="Guards"
                                   HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Spacing="12" Margin="0,0,16,24">
                             <views:ProfilesView DataContext="{Binding Profiles}" />
@@ -278,16 +263,39 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <Panel IsVisible="{Binding Settings.Rows[5].IsSelected}" search:SearchArea.Name="Devices &amp; sync" search:SearchArea.SettingsGroup="5">
+                    <!-- Today (round 2): the Today page's layout, a page of its own (there once the app sets it). -->
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Today}}" search:SearchArea.Name="Today" search:SearchArea.SettingsGroup="Today"
+                           search:SearchArea.Skip="{Binding Settings.TodayPage, Converter={x:Static ObjectConverters.IsNull}}">
+                        <Panel IsVisible="{Binding Settings.TodayPage, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <views:TodaySettingsView DataContext="{Binding Settings.TodayPage}" />
+                        </Panel>
+                    </Panel>
+
+                    <!-- Tasks (ADR 76): a page of its own, there only while the task list is the source (the row hides otherwise, and search leaves it out). -->
+                    <!-- Goals (round 2 R5.6): the weekly review, default reminders, charts, areas; there once the app sets it. -->
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Goals}}" search:SearchArea.Name="Goals" search:SearchArea.SettingsGroup="Goals"
+                           search:SearchArea.Skip="{Binding Settings.GoalsPage, Converter={x:Static ObjectConverters.IsNull}}">
+                        <Panel IsVisible="{Binding Settings.GoalsPage, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <views:GoalsSettingsView DataContext="{Binding Settings.GoalsPage}" />
+                        </Panel>
+                    </Panel>
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Tasks}}" search:SearchArea.Name="Tasks" search:SearchArea.SettingsGroup="Tasks"
+                           search:SearchArea.Skip="{Binding Settings.TasksPage, Converter={x:Static ObjectConverters.IsNull}}">
+                        <Panel IsVisible="{Binding Settings.TasksPage, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <views:TaskSettingsView DataContext="{Binding Settings.TasksPage}" />
+                        </Panel>
+                    </Panel>
+
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.DevicesAndSync}}" search:SearchArea.Name="Devices &amp; sync" search:SearchArea.SettingsGroup="DevicesAndSync">
                         <views:DevicesView DataContext="{Binding Devices}" />
                     </Panel>
 
-                    <Panel IsVisible="{Binding Settings.Rows[6].IsSelected}" search:SearchArea.Name="Connections" search:SearchArea.SettingsGroup="6">
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Connections}}" search:SearchArea.Name="Connections" search:SearchArea.SettingsGroup="Connections">
                         <views:IntegrationsView DataContext="{Binding Integrations}" />
                     </Panel>
 
                     <!-- Setup, with the day plan assistant (it used to sit in the top bar on the Day plan tab). -->
-                    <DockPanel IsVisible="{Binding Settings.Rows[9].IsSelected}" search:SearchArea.Name="Setup" search:SearchArea.SettingsGroup="9">
+                    <DockPanel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.Setup}}" search:SearchArea.Name="Setup" search:SearchArea.SettingsGroup="Setup">
                         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="12" Margin="0,0,16,12">
                             <Button Command="{Binding OpenDpAssistantCommand}" ToolTip.Tip="Set up your day plan step by step, with sensible defaults">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
@@ -300,7 +308,7 @@
                         <views:SetupView DataContext="{Binding Setup}" />
                     </DockPanel>
 
-                    <Panel IsVisible="{Binding Settings.Rows[10].IsSelected}" search:SearchArea.Name="About" search:SearchArea.SettingsGroup="10">
+                    <Panel IsVisible="{Binding Settings.SelectedSection, Converter={x:Static vm:SettingsSectionIs.Instance}, ConverterParameter={x:Static vm:SettingsSection.About}}" search:SearchArea.Name="About" search:SearchArea.SettingsGroup="About">
                         <views:AboutView DataContext="{Binding Settings.Updates}" />
                     </Panel>
                 </Grid>

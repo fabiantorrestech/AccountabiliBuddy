@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,7 +33,7 @@ fun WhatsNewScreen(onConnectCurbox: () -> Unit, onReenableTime: (Boolean, java.t
     val pending = remember { SetupFeatures.pending(context) }
     BackHandler { onClose() }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().abVerticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -58,6 +57,16 @@ fun WhatsNewScreen(onConnectCurbox: () -> Unit, onReenableTime: (Boolean, java.t
                 SetupFeatures.CALENDAR_EVENTS -> CalendarEventsSetupPage()
                 SetupFeatures.DAILY_STEPS -> DailyStepsSetupPage()
                 SetupFeatures.AUTOSYNC_NUDGE -> AutosyncSetupPage()
+                SetupFeatures.FINISHED_WORK_TAG -> FinishedWorkTagSetupPage()
+                SetupFeatures.GUIDANCE -> GuidanceSetupPage()
+                SetupFeatures.GOALS_REVIEW -> GoalsReviewSetupPage()
+                SetupFeatures.STEPS_IN_GOALS -> StepsInGoalsSetupPage()
+                SetupFeatures.TASKS_REDESIGN -> TasksRedesignSetupPage()
+                SetupFeatures.TASK_RING_DEVICES -> TaskRingDevicesSetupPage()
+                SetupFeatures.SCREEN_TIME_GOALS -> ScreenTimeSetupPage()
+                SetupFeatures.ESSENTIALS_LOCK -> EssentialsLockSetupPage()
+                SetupFeatures.PHONE_SESSIONS -> PhoneSessionSetupPage()
+                SetupFeatures.EINK_THEME -> EInkThemeSetupPage()
             }
         }
         Button(onClick = {

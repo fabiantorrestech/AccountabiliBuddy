@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.Alignment
 import com.accountabilibuddy.companion.today.TodayItem
 import com.accountabilibuddy.companion.ui.shell.LocalExpanded
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.runtime.Composable
@@ -25,6 +23,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Text
 import com.accountabilibuddy.companion.CompanionApp
+import androidx.compose.runtime.LaunchedEffect
+import com.accountabilibuddy.companion.ui.today.EndPhoneSessionSheet
+import com.accountabilibuddy.companion.ui.today.OwnSessionUi
+import com.accountabilibuddy.companion.ui.today.OwnSessionView
+import com.accountabilibuddy.companion.ui.today.StartSessionSheetHost
+import com.accountabilibuddy.companion.ui.today.rememberGroupLive
+import com.accountabilibuddy.companion.ui.today.rememberOwnStepAway
+import com.accountabilibuddy.companion.ui.today.rememberOwnTicker
+import com.accountabilibuddy.shared.session.PhoneStartRules
+import java.time.LocalDateTime
+import java.time.ZoneId
 import com.accountabilibuddy.companion.nudge.NudgeStore
 import com.accountabilibuddy.companion.placement.PlacementSession
 import com.accountabilibuddy.companion.today.TodayPlacement
@@ -49,13 +58,16 @@ import java.util.Locale
  * and in what order is the person's layout ([todayItem], [com.accountabilibuddy.companion.today.TodayLayout]); with none chosen it is the order Today always had.
  * No Scaffold and no fixed width: it fills the pane it is given (the phone's column now, the tablet's pinned 400 dp column later).
  * The buttons of a running session stay at the bottom of the pane; everything else scrolls. Only the timer redraws each second.
+ * On a phone (round 2, brief §4.1) the pane is [PhoneToday]: the same parts with the round 2 header, session card, This session,
+ * More today chips and the thumb zone; the tablet keeps the dashboard below until its own round 2 step.
  */
 @Composable
 fun TodayPane(
     state: CompanionState,
     model: DayBarModel,
     clock: ClockFormat,
-    pc: TodayPc,
+    /** The PC Today is about, from the files (ADR 42); the phone's own session, when one runs, takes its place below (PS3a). */
+    pcFiles: TodayPc,
     comebacks: OpenComebacks?,
     phoneUsage: PhoneUsage?,
     /** Set while a focus session runs on this phone's view of things; the banner says the settings rest. */
@@ -66,92 +78,129 @@ fun TodayPane(
     beeminder: BeeminderGoals?,
     /** The noise player, when a sound folder is set; null hides it. */
     noiseCard: (@Composable () -> Unit)?,
-    actions: TodayActions,
+    fileActions: TodayActions,
     /** The sync light and its refresh, at the end of the header line. */
     syncLight: @Composable () -> Unit,
     /** Quiet cards above the hero (the "New since your last version" card); empty when there is nothing to say. */
     banner: @Composable () -> Unit = {},
+    /** Every received device, removed devices' kept copies included, and the ones still in the group: Today's goals count from them, as the Goals tab does. */
+    allReceived: List<com.accountabilibuddy.companion.sync.ReceivedDevice> = emptyList(),
+    received: List<com.accountabilibuddy.companion.sync.ReceivedDevice> = emptyList(),
 ) {
     // A phone with no plan yet starts with the fold open: the import card is in it.
     var expanded by rememberSaveable { mutableStateOf(!state.hasImport) }
     val context = LocalContext.current
     val app = context.applicationContext as CompanionApp
-    val stepsState by app.steps.state.collectAsState()
+    // PS3a: the phone's own session (ADR 85) is read like a PC's: its record as the PC-shaped state the cards read, its own ticks and menu below.
+    val ownRecord by app.phoneSession.running.collectAsState()
+    val ownSession = ownRecord?.takeIf { it.isRunning && !it.isTest }
+    val pc = if (ownSession != null) OwnSessionView.todayPc(ownSession) else pcFiles
+    var starting by remember { mutableStateOf(false) }
+    var ending by remember { mutableStateOf(false) }
+    val actions = if (ownSession != null) fileActions.withEndEarly { ending = true } else fileActions
     val showWorkUse = remember(model, pc) { PlacementSession.current(app, Instant.now())?.takeUnless { it.onBreak } != null }
     val showDayOff = remember(model) { NudgeStore(context).load().dayOff == LocalDate.now() }
-    var starting by remember { mutableStateOf(false) }
     val session = pc.state?.takeIf { it.isActive }
-    val stepAway = if (session != null) rememberStepAway(pc, clock) else null
+    val stepAway = when {
+        ownSession != null -> rememberOwnStepAway(ownSession, clock, actions.onMessage)
+        session != null -> rememberStepAway(pc, clock)
+        else -> null
+    }
+    val ownUi = ownSession?.let { OwnSessionUi(it, rememberOwnTicker(it, actions.onMessage), actions.onMessage) { ending = true } }
+    // R1, R2, R3: a live session on another device blocks Start and says so; a quiet phone session lets Start back with its "last heard" line.
+    val group = rememberGroupLive(received)
+    val block = PhoneStartRules.block(
+        ownRunning = ownSession != null, live = group.live, now = group.now, waitingFor = pc.waiting?.let { pc.startName },
+        settingsRest = guardsLock != null && !guardsLock.test,
+    )
+    val staleLine = group.stale?.takeIf { group.live == null }?.let { stale -> PhoneStartRules.staleText(stale) { clock.time(LocalDateTime.ofInstant(it, ZoneId.systemDefault())) } }
+    LaunchedEffect(block != null) { if (block != null) starting = false }
     val hasTimer = rememberHasTimerOrAlarm()
     val chip = lunchChipKind(lunch)
-    val layout by UiPrefs.todayLayout.collectAsState()
+    val idleLayout by UiPrefs.todayLayout.collectAsState()
+    val moreTodayBar by UiPrefs.moreTodayBar.collectAsState()
+    val ownSessionLayout by UiPrefs.todaySessionLayout.collectAsState()
+    // Round 2: a session has its own layout once the person sets one (Settings › Today); until then the one layout serves both.
+    // Parts with a session default of their own (Today's goals, Next up, Deep work) take it there either way.
+    val layout = if (session != null) ownSessionLayout ?: idleLayout.copy(session = true) else idleLayout
     // A phone with no plan from the PC yet cannot say what is next (its default plan would read as a day off).
     val info = model.today?.let { if (session == null && !state.hasImport) it.copy(dateSuffix = null, next = "No plan on this phone yet.") else it }
 
     // The tablet draws the same parts as a dashboard ([WideToday]); with it the timeline runs across the top, wherever the layout put it
     // (a part the person hid stays hidden).
     val wide = LocalExpanded.current
+    val todayGoals by com.accountabilibuddy.companion.ui.today.rememberTodayGoals(allReceived, received, inSession = session != null)
     val dayBarOnTop = wide && layout.placementOf(TodayItem.DayBar) != TodayPlacement.Hidden
+    // The night waits 5 minutes after a session on this phone ended: its card rides with the banner of every Today head.
+    val shownBanner: @Composable () -> Unit = { banner(); NightHandoverCard() }
     val parts = TodayItemContext(
         inSession = session != null, state = state, model = model, info = info, clock = clock, pc = pc, comebacks = comebacks,
         phoneUsage = phoneUsage, hasTimer = hasTimer, lunchChip = chip, lunch = lunch, guardsLock = guardsLock, guardOn = guardOn,
-        beeminder = beeminder, noiseCard = noiseCard, stepsState = stepsState, actions = actions,
+        beeminder = beeminder, noiseCard = noiseCard, actions = actions,
         allTasksTicked = session != null && !session.isPlanning && pc.tasks != null && pc.tasks.tasks.isNotEmpty() && pc.tasks.tasks.all { it.isDone },
-        showWorkUse = showWorkUse, showDayOff = showDayOff,
+        showWorkUse = showWorkUse, showDayOff = showDayOff, goals = todayGoals,
     )
+    // TD1 on the tablet (Q700): the session card ("Time left and Start") and This session are parts the person can hide, here as on the phone.
+    val showCard = layout.placementOf(TodayItem.SessionCard) != TodayPlacement.Hidden
+    val showTasks = layout.placementOf(TodayItem.ThisSession) != TodayPlacement.Hidden
     val body: TodaySink.() -> Unit = {
         if (session == null) {
-            idleHead(info, model, pc, clock, guardsLock, syncLight, banner, actions, onStart = { starting = true })
+            idleHead(info, model, pc, clock, guardsLock, syncLight, shownBanner, actions, onStart = { starting = true }, showCard = showCard, block = block)
         } else {
-            sessionHead(model, clock, pc, session, stepAway?.text, actions, syncLight, banner)
+            sessionHead(model, clock, pc, session, stepAway?.text, actions, syncLight, shownBanner, showCard = showCard, showTasks = showTasks)
         }
         // The arrangeable parts (Settings › Appearance › Today layout): the person's order and places. With nothing chosen
         // this is how Today was always drawn. The head above, and the safety parts the layout can't hide, always show.
-        val above = layout.itemsAt(TodayPlacement.Above, parts.inSession).filter { !(dayBarOnTop && it == TodayItem.DayBar) }
+        val ordered = layout.orderFor(parts.inSession)
+        val above = ordered.filter { layout.placementWith(it, moreTodayBar) == TodayPlacement.Above && !(dayBarOnTop && it == TodayItem.DayBar) }
         above.forEach { part -> todayItem(part, parts) }
-        val folded = layout.itemsAt(TodayPlacement.Fold, parts.inSession).filter { !(dayBarOnTop && it == TodayItem.DayBar) }
+        val folded = ordered.filter { layout.placementWith(it, moreTodayBar) == TodayPlacement.Fold && !(dayBarOnTop && it == TodayItem.DayBar) }
         if (folded.isNotEmpty()) item(key = "more-toggle") { MoreTodayToggle(expanded, onToggle = { expanded = !expanded }) }
         if (expanded) folded.forEach { part -> todayItem(part, parts) }
         if (dayBarOnTop) todayItem(TodayItem.DayBar, parts)
     }
 
-    Column(Modifier.fillMaxSize()) {
-        if (wide) {
+    if (!wide) {
+        // Round 2 (brief §4.1): the phone's own Today, with the session card, This session, More today chips and the thumb zone.
+        PhoneToday(
+            state = state, model = model, clock = clock, pc = pc, info = info, parts = parts, layout = layout, guardsLock = guardsLock,
+            stepAway = stepAway, actions = actions, syncLight = syncLight, banner = shownBanner, onStart = { starting = true },
+            block = block, staleLine = staleLine, own = ownUi,
+        )
+    } else {
+        Column(Modifier.fillMaxSize()) {
             WideToday(TodayBlocks().apply(body).blocks, Modifier.weight(1f))
-        } else {
-            LazyColumn(
-                Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                asTodaySink().body()
+            if (session == null && !showCard && canStartHere(block)) {
+                // The card carried Start; hidden, Start is the bar at the foot, as wide as a phone's.
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    com.accountabilibuddy.companion.ui.today.StartActionBar(
+                        onStart = { starting = true },
+                        modifier = Modifier.widthIn(max = 560.dp).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                    )
+                }
             }
-        }
-        if (session != null) {
-            val actionsRow: @Composable (Modifier) -> Unit = { modifier ->
-                SessionActions(stepAway, canEndEarly = pc.updateNeeded == null && pc.waiting == null, onEndEarly = actions.onEndEarly, modifier = modifier)
-            }
-            if (wide) {
+            if (session != null) {
                 // Not full width: a centred row of the buttons, as wide as a phone.
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    actionsRow(Modifier.widthIn(max = 560.dp).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp))
+                    SessionActions(
+                        stepAway, canEndEarly = pc.updateNeeded == null && pc.waiting == null, onEndEarly = actions.onEndEarly,
+                        modifier = Modifier.widthIn(max = 560.dp).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                    )
                 }
-            } else {
-                actionsRow(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp))
             }
         }
     }
 
-    val pcState = pc.state
-    if (starting && pcState != null && pc.name != null) {
-        StartOnPcDialog(
-            pcState, pc.name,
-            onStart = { profileId, minutes, countUp ->
-                starting = false
-                actions.onStartOnPc(profileId, minutes, countUp)
-            },
-            onCancel = { starting = false },
+    // Start (PS3a): the sheet with "On <PC>" / "On this phone" (R16); only while R1 allows a start.
+    if (starting && block == null && ownSession == null) {
+        StartSessionSheetHost(
+            pc = pc, received = received, clock = clock, staleLine = staleLine,
+            onStartOnPc = actions.onStartOnPc, onMessage = actions.onMessage, onDismiss = { starting = false },
         )
+    }
+    // End (PS3a): the wait and the reason of AccountabiliBuddy, or End now (R8, R9).
+    if (ending && ownSession != null) {
+        EndPhoneSessionSheet(clock = clock, onMessage = actions.onMessage, onDismiss = { ending = false })
     }
 }
 
@@ -168,6 +217,8 @@ private fun TodaySink.idleHead(
     banner: @Composable () -> Unit,
     actions: TodayActions,
     onStart: () -> Unit,
+    showCard: Boolean = true,
+    block: com.accountabilibuddy.shared.session.StartBlock? = null,
 ) {
     item(key = "header") {
         Column {
@@ -175,10 +226,16 @@ private fun TodaySink.idleHead(
             banner()
         }
     }
-    item(key = "hero") {
-        Column(Modifier.fillMaxWidth()) {
-            IdleHero(info, model.statusText, pc, clock, locked = guardsLock != null && !guardsLock.test, onStart, actions.onCancelWaiting)
+    if (showCard) {
+        item(key = "hero") {
+            Column(Modifier.fillMaxWidth()) {
+                IdleHero(info, model.statusText, pc, clock, locked = guardsLock != null && !guardsLock.test, onStart, actions.onCancelWaiting, block = block)
+            }
         }
+    } else {
+        // Hidden: what the card carried that must stay readable (the phone's rule); Start is the bar at the foot.
+        if (pc.updateNeeded != null) item(key = "update-needed") { MutedLine(pc.updateNeeded) }
+        else if (pc.waiting != null) item(key = "waiting") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { WaitingLine(pc, clock, actions.onCancelWaiting) } }
     }
 }
 
@@ -192,6 +249,8 @@ private fun TodaySink.sessionHead(
     actions: TodayActions,
     syncLight: @Composable () -> Unit,
     banner: @Composable () -> Unit,
+    showCard: Boolean = true,
+    showTasks: Boolean = true,
 ) {
     val tasks = pc.tasks
     val shown = tasks?.let { SessionTaskItem.shown(it.tasks, it.currentId)?.first }
@@ -211,7 +270,7 @@ private fun TodaySink.sessionHead(
             banner()
         }
     }
-    item(key = "hero") {
+    if (showCard) item(key = "hero") {
         val planEnd = session.planningEndsAt?.toInstant()
         if (planning && planEnd != null) {
             PlanningHero(session.planningStartedAt?.toInstant(), planEnd, session.profileName)
@@ -230,5 +289,5 @@ private fun TodaySink.sessionHead(
         item(key = "pc-off-today") { MutedLine("PC off ${com.accountabilibuddy.shared.WatchText.duration(pc.offMinutesToday)} during sessions today (not counted)") }
     }
     if (pc.waiting != null) item(key = "waiting") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { WaitingLine(pc, clock, actions.onCancelWaiting) } }
-    if (!planning && !session.isBreak && tasks != null && tasks.tasks.isNotEmpty()) item(key = "steps") { StepsCard(tasks) }
+    if (showTasks && !planning && !session.isBreak && tasks != null && tasks.tasks.isNotEmpty()) item(key = "steps") { StepsCard(tasks) }
 }

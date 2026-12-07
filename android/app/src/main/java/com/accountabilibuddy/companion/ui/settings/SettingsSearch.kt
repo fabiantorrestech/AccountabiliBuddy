@@ -8,9 +8,11 @@ import com.accountabilibuddy.companion.ui.SettingsCategory.Appearance
 import com.accountabilibuddy.companion.ui.SettingsCategory.Connections
 import com.accountabilibuddy.companion.ui.SettingsCategory.Devices
 import com.accountabilibuddy.companion.ui.SettingsCategory.FocusSessions
+import com.accountabilibuddy.companion.ui.SettingsCategory.Goals
 import com.accountabilibuddy.companion.ui.SettingsCategory.Guards
 import com.accountabilibuddy.companion.ui.SettingsCategory.Setup
 import com.accountabilibuddy.companion.ui.SettingsCategory.Sleep
+import com.accountabilibuddy.companion.ui.SettingsCategory.Tasks
 import com.accountabilibuddy.companion.ui.SettingsCategory.YourDay
 import com.accountabilibuddy.companion.ui.settings.SettingsAnchors as A
 
@@ -27,6 +29,19 @@ object SettingsSearch {
         SearchEntry("Work hours and day types", YourDay, A.WORK_HOURS, listOf("work hours", "day types", "days off", "day parts", "plan", "workday")),
         SearchEntry("Calendar events in the day plan", YourDay, A.CALENDAR_EVENTS, listOf("calendar", "events", "meeting", "meetings", "keywords", "rules", "comms", "calendar permission")),
 
+        // Goals
+        SearchEntry("Weekly goals review", Goals, A.GOALS_REVIEW, listOf("review", "weekly", "snooze", "tidy-up", "tidy up", "day", "time")),
+        SearchEntry("Default goal reminders", Goals, A.GOALS_REMINDERS, listOf("reminders", "nudge", "skip when done", "behind", "pace")),
+        SearchEntry("Goal charts and areas", Goals, A.GOALS_CHARTS, listOf("week starts", "heatmap", "labels", "extra tiles", "streak", "total", "areas", "pausing")),
+
+        // Tasks (R7.4)
+        SearchEntry("Task reminders: ringing and snooze", Tasks, A.TASKS_REMINDERS, listOf("reminders", "rings on", "ring", "snooze", "devices", "alarm")),
+        SearchEntry("Labels", Tasks, A.TASKS_LABELS, listOf("label", "colour", "color", "opacity", "rings on per label", "delete label", "tasks")),
+        SearchEntry("Hide the Shelf during a session", Tasks, A.TASKS_SESSION, listOf("shelf", "session", "hide", "focus", "tasks")),
+        SearchEntry("Default view", Tasks, A.TASKS_NEW, listOf("view", "views", "tasks page", "opens with", "new tasks")),
+        SearchEntry("Rebuild the task list", Tasks, A.TASKS_RESET, listOf("reset", "repair", "unreadable", "can't open", "rebuild", "tasks")),
+        SearchEntry("Task reminders ring on", Alerts, A.TASK_REMINDERS, listOf("tasks", "rings on", "phones", "devices", "reminders", "ring")),
+
         // Sleep
         SearchEntry("Sleep times", Sleep, A.SLEEP_TIMES, listOf("sleep mode", "bedtime", "wake time", "weeknights", "weekend", "same every night", "night")),
         SearchEntry("Wake-up alarm", Sleep, A.WAKE_ALARM, listOf("alarm", "next alarm", "clock", "wake")),
@@ -41,6 +56,7 @@ object SettingsSearch {
         SearchEntry("Session length, breaks and Pomodoro", FocusSessions, A.SESSION_LENGTHS, listOf("length", "break", "breaks", "pomodoro", "set on the pc", "timer")),
 
         // Guards
+        SearchEntry("App mode (AccountabiliBuddy or ProductaBuddy)", AppAndData, A.GUIDANCE, listOf("productabuddy", "accountabilibuddy", "companion", "companion only", "mode", "guarding", "guards you", "quiet", "no nudges")),
         SearchEntry("Phone guard (AccountabiliBuddy on this phone)", Guards, A.PHONE_GUARD, listOf("master switch", "turn off", "pause", "wait", "guard", "paused", "on this phone", "keep it on")),
         SearchEntry("Phone down on unlock", Guards, A.PHONE_DOWN, listOf("unlock", "put it away", "need it for work", "emergency", "unlock friction", "pocket", "phone-free credit", "penalty", "penalties", "phone down")),
         SearchEntry("Essentials", Guards, A.ESSENTIALS, listOf("allowed apps", "focus essentials", "essentials screen", "app icons", "folders", "add an app", "hide", "parts")),
@@ -63,10 +79,12 @@ object SettingsSearch {
         SearchEntry("Shared folder", Devices, A.FOLDER, listOf("folder", "syncthing", "nextcloud", "autosync", "nas", "onedrive", "dropbox", "sync folder")),
         SearchEntry("Own relay", Devices, A.RELAY, listOf("relay", "server", "https", "pin", "certificate", "admission key", "sync")),
         SearchEntry("QR codes and sync files", Devices, A.BY_HAND, listOf("qr", "scan", "picture", "sync file", "absync", "share", "by hand")),
+        SearchEntry("Sync task lists with my other devices", Devices, A.TASK_LISTS_SYNC, listOf("task lists", "tasks", "later", "come-backs", "categories", "share", "sync")),
         SearchEntry("Show the sync light", Devices, A.SYNC_LIGHT, listOf("sync light", "light", "dot", "indicator", "only when something's wrong", "hide")),
         SearchEntry("PC this phone controls", Devices, A.PC_CONTROL, listOf("pc", "control", "start", "end early", "several pcs")),
         SearchEntry("Link this phone", Devices, A.LINK, listOf("link code", "join", "leave group", "add a device", "code")),
         SearchEntry("Restore from an older device", Devices, A.RESTORE, listOf("backup", "restore", "removed device", "history")),
+        SearchEntry("Troubleshoot sync", Devices, A.TROUBLESHOOT, listOf("troubleshoot", "sync problem", "not syncing", "re-read", "re-send", "send again", "confirm", "receipts", "conflict", "changed on both devices", "unreadable", "log", "diagnostics", "report", "for testing")),
         SearchEntry("Pixel Watch", Devices, A.WATCH, listOf("watch", "wear os", "link watch", "unlink", "data layer", "google's encrypted relay", "relay", "smartwatch")),
 
         // Connections
@@ -80,6 +98,7 @@ object SettingsSearch {
         SearchEntry("Light or dark", Appearance, A.LIGHT_DARK, listOf("dark", "light", "sunset", "system", "set time", "night mode", "place")),
         SearchEntry("Colour", Appearance, A.COLOUR, listOf("colour", "color", "quiet", "standard")),
         SearchEntry("Animations", Appearance, A.ANIMATIONS, listOf("animation", "motion", "speed", "fast", "slow")),
+        SearchEntry("Step scrolling", Appearance, A.ANIMATIONS, listOf("e-ink", "eink", "scroll", "step", "refresh", "glide")),
         SearchEntry("Timeline look", Appearance, A.TIMELINE_LOOK, listOf("timeline", "grayscale", "e-ink", "eink", "outlined", "widget")),
         SearchEntry("Today layout", Appearance, A.TODAY_LAYOUT, listOf("today", "arrange", "reorder", "order", "hide", "cards", "more today", "fold", "home", "steps card", "customize")),
 

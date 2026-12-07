@@ -29,6 +29,10 @@ namespace AccountabiliBuddy.App.ViewModels;
 public sealed partial class DayBarViewModel : ObservableObject, IDisposable
 {
     private static readonly TimeSpan RedrawInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>The menu on a calendar event of the Calendar row (ADR 64); set by the app on the bar where it can be used.</summary>
+    public CalendarEventMenu? EventMenu { get; set; }
+
     private static readonly TimeSpan HistoryReloadInterval = TimeSpan.FromMinutes(5);
 
     // Session events are written in the background; reading right after a start or end could miss them.
@@ -137,6 +141,9 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
 
     /// <summary>The night before a date from the sleep settings, for a Budget day whose plan has no Sleep part. Set by the app.</summary>
     public Func<DateOnly, SleepTimes?>? NightFallback { get; set; }
+
+    /// <summary>Work ended early (ADR 65): not work for the totals and the status, drawn lighter on the Plan row. Set by the app; null = none.</summary>
+    public Func<IReadOnlyList<LocalWindow>>? WorkEnded { get; set; }
 
     /// <summary>The day plan the guards read: the stored plan with calendar events laid over it (ADR 58). Set by the app; null = the stored plan.</summary>
     public Func<DayPlan>? GuardedPlan { get; set; }
@@ -393,17 +400,26 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
 
         DateTime now = LocalNow();
         (LocalWindow day, LocalWindow span) = CurrentDay();
-        IReadOnlyList<PlannedFocus> planned = DayWorkWindows.WorkWindows(PlanInForce, span, now, FocusedOn, NightFallback);
+        IReadOnlyList<LocalWindow> ended = WorkEnded?.Invoke() ?? [];
+        IReadOnlyList<PlannedFocus> planned = DayWorkWindows.WorkWindows(PlanInForce, span, now, FocusedOn, NightFallback, ended);
         // A lunch taken (flexible break, schema v8) isn't work: it comes out of the planned work it lies in.
-        TimelineItem? lunch = TakenLunch();
-        if (lunch is not null)
+        IReadOnlyList<TimelineItem> lunch = TakenLunches();
+        if (lunch.Count > 0)
         {
-            planned = planned.SelectMany(focus => DayTimeline.Subtract([focus.Window], [lunch.Window]).Select(window => focus with { Window = window })).ToList();
+            // Every piece of a split lunch (ADR 88) comes out of the work it lies in.
+            planned = planned.SelectMany(focus => DayTimeline.Subtract([focus.Window], lunch.Select(piece => piece.Window).ToList()).Select(window => focus with { Window = window })).ToList();
         }
 
         List<(LocalWindow Window, string Tip, Guid? ProfileId, bool Added, IReadOnlyList<LocalWindow> Away, IReadOnlyList<LocalWindow> Distracted)> actual = ActualSessions(now, span);
 
-        IEnumerable<LocalWindow> content = planned.Select(focus => focus.Window).Concat(actual.Select(item => item.Window));
+        // The ended stretch still shows (lighter), so the bar keeps room for it: the pieces of it that lie in work, not the whole window.
+        IReadOnlyList<LocalWindow> endedInWork = ended.Count == 0
+            ? []
+            : DayWorkWindows.WorkWindows(PlanInForce, span, now, FocusedOn, NightFallback)
+                .SelectMany(focus => ended.Select(window => DayTimeline.Clip(window, focus.Window)))
+                .OfType<LocalWindow>()
+                .ToList();
+        IEnumerable<LocalWindow> content = planned.Select(focus => focus.Window).Concat(actual.Select(item => item.Window)).Concat(endedInWork);
         if (_sleep.Current.Enabled)
         {
             // The calendar dates also hold tomorrow's early parts; only parts touching this waking day stretch it.
@@ -442,7 +458,8 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
             focused,
             unfocused,
             taskMarks.Concat(phoneFree).ToList(),
-            lunch is null ? null : [lunch]);
+            lunch.Count == 0 ? null : lunch,
+            ended);
 
         (List<DayBarSpan> night, List<DayBarSpan> missed) = SleepSpans(now, range);
         IReadOnlyList<TimelineRowChoice> rows = settings.RowsInOrder();
@@ -476,16 +493,23 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
     /// <summary>Today's lunch once started (flexible break, schema v8); set by the app.</summary>
     public Func<AccountabiliBuddy.Core.Sync.SyncLunch?>? Lunch { get; set; }
 
-    private TimelineItem? TakenLunch()
+    // Every piece of today's lunch that was taken (a split lunch has several, ADR 88); a discarded one is left out.
+    private IReadOnlyList<TimelineItem> TakenLunches()
     {
         if (Lunch?.Invoke() is not AccountabiliBuddy.Core.Sync.SyncLunch taken)
         {
-            return null;
+            return [];
         }
 
-        var window = new LocalWindow(ToLocal(taken.Start), ToLocal(taken.End));
-        string color = _configuration.Current.DayPlan.FlexibleBreakOn(DateOnly.FromDateTime(window.Start))?.Color ?? "#CA8A04";
-        return new TimelineItem(window, $"Lunch · {Times(window)}", color);
+        var items = new List<TimelineItem>();
+        foreach ((DateTimeOffset start, DateTimeOffset end) in LunchPieces.Of(taken))
+        {
+            var window = new LocalWindow(ToLocal(start), ToLocal(end));
+            string color = _configuration.Current.DayPlan.FlexibleBreakOn(DateOnly.FromDateTime(window.Start))?.Color ?? "#CA8A04";
+            items.Add(new TimelineItem(window, $"Lunch · {Times(window)}", color));
+        }
+
+        return items;
     }
 
     /// <summary>The starts of this PC's sessions the phone saw no pickup in (ADR 26); set by the app.</summary>
@@ -778,7 +802,7 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
                     ? calendarEvent.LocalEnd
                     : calendarEvent.LocalStart.AddMinutes(1));
                 string when = calendarEvent.IsAllDay ? "all day" : Times(window);
-                items.Add(new TimelineItem(window, $"{calendarEvent.Title} · {when}", entry.Calendar.Color, calendarEvent.IsAllDay));
+                items.Add(new TimelineItem(window, $"{calendarEvent.Title} · {when}", entry.Calendar.Color, calendarEvent.IsAllDay, calendarEvent));
             }
         }
 
@@ -813,7 +837,7 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
                 : until is null ? "On a break" : $"On a break until {until}";
         }
 
-        if (TakenLunch() is TimelineItem lunch && lunch.Window.Contains(now))
+        if (TakenLunches().FirstOrDefault(piece => piece.Window.Contains(now)) is TimelineItem lunch)
         {
             return $"Lunch until {lunch.Window.End:t}";
         }
@@ -939,7 +963,7 @@ public sealed partial class DayBarViewModel : ObservableObject, IDisposable
         TimeZoneInfo zone = _time.LocalTimeZone;
         DateTimeOffset from = new(span.Start, zone.GetUtcOffset(span.Start));
         DateTimeOffset to = new(span.End, zone.GetUtcOffset(span.End));
-        return ReceivedSessions.In(_received.Devices, from, to, _received.LabelOf)
+        return ReceivedSessions.In(_received.Devices, from, to, _time.GetUtcNow(), _received.LabelOf)
             .Select(session =>
             {
                 var window = new LocalWindow(ToLocal(session.Start), ToLocal(session.End));

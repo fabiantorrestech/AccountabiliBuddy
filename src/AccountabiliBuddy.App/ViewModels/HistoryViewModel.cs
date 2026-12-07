@@ -387,12 +387,25 @@ public sealed partial class HistoryViewModel : ObservableObject
 
     private SessionGapsService? _gaps;
 
+    // The day the page last refreshed on, to notice a new day while the app stayed open.
+    private DateTime? _refreshedOn;
+
     private IReadOnlyList<SessionRecord> WithGaps(IReadOnlyList<SessionRecord> records) => _gaps?.Apply(records) ?? records;
 
     [RelayCommand]
     private async Task RefreshAsync()
     {
         DateTimeOffset localNow = _timeProvider.GetLocalNow();
+        // A new day while the app stayed open (owner, AB-Improvements #22): a day view showing the old today moves to the new one;
+        // a day picked by hand stays. (Today and Week follow the clock by themselves.)
+        if (_refreshedOn is DateTime last && localNow.Date != last && Period == HistoryPeriod.Day && SelectedDay?.Date == last)
+        {
+            _refreshedOn = localNow.Date;
+            SelectedDay = localNow.Date;
+            return; // Refreshes from OnSelectedDayChanged.
+        }
+
+        _refreshedOn = localNow.Date;
         var startOfToday = new DateTimeOffset(localNow.Date, localNow.Offset);
         DateTime day = (SelectedDay ?? localNow.Date).Date;
         DateTimeOffset startOfDay = new(day, _timeProvider.LocalTimeZone.GetUtcOffset(day));
@@ -460,7 +473,7 @@ public sealed partial class HistoryViewModel : ObservableObject
         // The other devices' sessions (ADR 22) add the time no local session covered; "This PC" leaves them out.
         HasReceivedDevices = _received is { Devices.Count: > 0 };
         IReadOnlyList<ReceivedSession> received = ShowAllDevices && _received is not null
-            ? ReceivedSessions.In(_received.Devices, from, to, _received.LabelOf)
+            ? ReceivedSessions.In(_received.Devices, from, to, _timeProvider.GetUtcNow(), _received.LabelOf)
             : [];
         IEnumerable<TimeRange> counted = around
             .Where(record => record.Mode != SessionMode.Scheduled && !_omitted.IsOmitted(record.StartedAt))
@@ -567,6 +580,12 @@ public sealed partial class HistoryViewModel : ObservableObject
         if (record.AwayTimeOf(AwayKind.Interrupted) is { } interrupted && interrupted > TimeSpan.Zero)
         {
             outcome += $" · interrupted {FormatDuration(interrupted)}";
+        }
+
+        // "Pause timer" (ADR 76): logged apart from stepping away, never counted as focus.
+        if (record.PausedTime is { } paused && paused > TimeSpan.Zero)
+        {
+            outcome += $" · paused {FormatDuration(paused)}";
         }
 
         // The planning stage before the focus countdown: shown apart and never counted as focus.

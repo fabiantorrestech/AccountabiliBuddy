@@ -1,0 +1,310 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AccountabiliBuddy.App.ViewModels"
+             xmlns:mi="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+             x:Class="AccountabiliBuddy.App.Views.TitleBarNoiseView"
+             x:DataType="vm:NoisePlayerViewModel">
+    <!-- The noise control in the title bar (round 2, brief §3.2, §4.2; owner 2026-11-27): the sound's name, previous, next, the volume
+         popover and play/pause, in one pill between the session control and the title-bar menu. The pill fills its title-bar slot (a
+         fixed width from the window's width, TitleBarLayout), so a long name or "No sound files in the folder…" trims and never widens
+         it. The same NoisePlayerViewModel as Today's card and the on-screen window. -->
+    <UserControl.Styles>
+        <Style Selector="Border#NoisePill">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,0,3,0" />
+        </Style>
+        <!-- Previous, next and volume: 26 square, quiet, ink. -->
+        <Style Selector="Button.noiseIcon">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.noiseIcon /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.noiseIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <!-- ADR 92: the Devices button while the other devices' rows show. -->
+        <Style Selector="Button.noiseIcon.on /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <!-- The volume button while its popover is open. -->
+        <Style Selector="Button.noiseIcon.open /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+        </Style>
+        <!-- Repeat in the volume popover: quiet, Surface2 with ink while on. -->
+        <Style Selector="ToggleButton.noiseRepeat">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="ToggleButton.noiseRepeat /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="ToggleButton.noiseRepeat:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="ToggleButton.noiseRepeat:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRing}" />
+        </Style>
+        <Style Selector="Button.noiseIcon:disabled">
+            <Setter Property="Opacity" Value="0.4" />
+        </Style>
+        <!-- Play/pause: a filled accent circle at the right end of the pill. -->
+        <Style Selector="Button.noisePlay">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+        </Style>
+        <Style Selector="Button.noisePlay /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="Button.noisePlay:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.OnAccent}" />
+            <Setter Property="Opacity" Value="0.9" />
+        </Style>
+        <Style Selector="Button.noisePlay:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface2}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Faint}" />
+        </Style>
+        <Style Selector="Button.noiseIcon:focus-visible /template/ ContentPresenter#PART_ContentPresenter, Button.noisePlay:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource Ab.FocusRing}" />
+        </Style>
+
+        <!-- ADR 92: the volume popover's "Other devices" rows. A playing device's row is tinted with ▶ in the accent; a tap pauses or plays it. -->
+        <Style Selector="Button.noiseDeviceRow">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="MinHeight" Value="40" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.noiseDeviceRow /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.noiseDeviceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.RowHover}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Ink}" />
+        </Style>
+        <Style Selector="Button.noiseDeviceRow.playing /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+        </Style>
+        <Style Selector="Button.noiseDeviceRow mi|MaterialIcon.rowIcon">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="Button.noiseDeviceRow.playing mi|MaterialIcon.rowIcon">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+        </Style>
+        <Style Selector="TextBlock.noiseDeviceDetail">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Muted}" />
+        </Style>
+        <Style Selector="TextBlock.noiseDeviceDetail.note">
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Drift}" />
+        </Style>
+
+        <!-- The volume popover: 0–100 slider centred under the button, with the % chip (click or a digit to type). -->
+        <Style Selector="FlyoutPresenter.volumePopover">
+            <Setter Property="Background" Value="{DynamicResource Ab.Surface}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Ab.Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{DynamicResource Ab.PopoverRadius}" />
+            <Setter Property="Padding" Value="14,0,10,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+        <Style Selector="Button.volumeChip">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FontFamily" Value="{DynamicResource Ab.NumeralFont}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="Cursor" Value="IBeam" />
+        </Style>
+        <Style Selector="Button.volumeChip /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Ab.AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Accent}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox#VolumeBox">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="2,0" />
+            <Setter Property="FontFamily" Value="{DynamicResource Ab.NumeralFont}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.volumeEnd">
+            <Setter Property="FontFamily" Value="{DynamicResource Ab.NumeralFont}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Ab.Faint}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Styles>
+
+    <Border x:Name="NoisePill" VerticalAlignment="Center">
+        <!-- The name's column takes what the slot leaves (it trims); the buttons keep their size. -->
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
+            <mi:MaterialIcon Kind="MusicNote" Width="15" Height="15" Foreground="{DynamicResource Ab.Accent}" VerticalAlignment="Center" />
+            <!-- The name box (owner 2026-11-14, 2026-11-27): the slot's width less the buttons; a notice ("Locked to headphones · connect headphones") is drawn
+                 over it on a Canvas, which asks for no width, scrolls through the box once and gives the name back (code-behind). -->
+            <Panel x:Name="NameBox" Grid.Column="1" Margin="6,0,8,0" ClipToBounds="True" VerticalAlignment="Center" Background="Transparent">
+                <TextBlock x:Name="SoundName" Text="{Binding NameText}" ToolTip.Tip="{Binding NameText}" FontSize="12.5"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Ab.Ink}" VerticalAlignment="Center" />
+                <Canvas x:Name="NoticeCanvas" IsHitTestVisible="False">
+                    <TextBlock x:Name="NoticeText" Opacity="0" FontSize="12.5" Foreground="{DynamicResource Ab.Ink}"
+                               AutomationProperties.LiveSetting="Polite">
+                        <TextBlock.RenderTransform>
+                            <TranslateTransform />
+                        </TextBlock.RenderTransform>
+                    </TextBlock>
+                </Canvas>
+            </Panel>
+            <Button Grid.Column="2" Classes="noiseIcon" Command="{Binding PreviousCommand}" IsEnabled="{Binding HasFiles}"
+                    AutomationProperties.Name="Previous sound" ToolTip.Tip="Back to the start, or the previous file">
+                <mi:MaterialIcon Kind="SkipPrevious" Width="15" Height="15" />
+            </Button>
+            <Button Grid.Column="3" Classes="noiseIcon" Margin="2,0,0,0" Command="{Binding NextCommand}" IsEnabled="{Binding HasFiles}"
+                    AutomationProperties.Name="Next sound" ToolTip.Tip="Next file">
+                <mi:MaterialIcon Kind="SkipNext" Width="15" Height="15" />
+            </Button>
+            <Button x:Name="VolumeButton" Grid.Column="4" Classes="noiseIcon" Margin="2,0,0,0" AutomationProperties.Name="Noise volume" ToolTip.Tip="Noise volume (its own)">
+                <Button.Flyout>
+                    <Flyout Placement="Bottom" ShowMode="Standard" FlyoutPresenterClasses="volumePopover">
+                        <StackPanel>
+                        <Grid x:Name="VolumePanel" ColumnDefinitions="Auto,150,Auto,Auto" ColumnSpacing="10" Height="44">
+                            <Grid.Resources>
+                                <!-- The slider's filled part and knob: the accent, as on the board. -->
+                                <SolidColorBrush x:Key="SliderTrackValueFill" Color="{DynamicResource Ab.AccentColor}" />
+                                <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="{DynamicResource Ab.AccentColor}" />
+                                <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="{DynamicResource Ab.AccentColor}" />
+                                <SolidColorBrush x:Key="SliderThumbBackground" Color="{DynamicResource Ab.AccentColor}" />
+                                <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="{DynamicResource Ab.AccentColor}" />
+                                <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="{DynamicResource Ab.AccentColor}" />
+                            </Grid.Resources>
+                            <TextBlock Classes="volumeEnd" Text="0" />
+                            <!-- Click the track to jump; the keys are handled in the code-behind (arrows ±5, Shift ±1, Home/End, a digit types). -->
+                            <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Volume}" TickFrequency="1"
+                                    IsSnapToTickEnabled="True" VerticalAlignment="Center" AutomationProperties.Name="Noise volume" />
+                            <TextBlock Grid.Column="2" Classes="volumeEnd" Text="100" />
+                            <Panel Grid.Column="3" Width="46" Height="26" VerticalAlignment="Center">
+                                <Button x:Name="VolumeChip" Classes="volumeChip" Content="{Binding VolumeText}"
+                                        ToolTip.Tip="Click to type a volume" AutomationProperties.Name="Type a noise volume" />
+                                <TextBox x:Name="VolumeBox" IsVisible="False" MaxLength="3"
+                                         AutomationProperties.Name="Noise volume, type 0 to 100" />
+                            </Panel>
+                        </Grid>
+                        <!-- Round 2 (Q278): what only Today's noise card had, now that the card is gone: lock to headphones, repeat the
+                             folder, rename the sound (only how it's shown). Under the slider, so the slider stays where it was. -->
+                        <Border Height="1" Background="{DynamicResource Ab.Line}" Margin="-14,0,-10,0" />
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="4" Height="38" IsVisible="{Binding !IsRenaming}">
+                            <!-- ADR 92: the other devices' noise rows, hidden behind this button until it is pressed (remembered). -->
+                            <Button Grid.Column="2" Classes="noiseIcon" HorizontalAlignment="Right" Command="{Binding ToggleOtherDevicesCommand}"
+                                    IsVisible="{Binding HasOtherDevices}" Classes.on="{Binding ShowsOtherDevices}"
+                                    ToolTip.Tip="{Binding OtherDevicesTip}" AutomationProperties.Name="{Binding OtherDevicesTip}" VerticalAlignment="Center">
+                                <mi:MaterialIcon Kind="Devices" Width="15" Height="15" />
+                            </Button>
+                            <Button Classes="noiseIcon" Command="{Binding ToggleLockCommand}" IsEnabled="{Binding HasFiles}" ToolTip.Tip="{Binding LockTip}"
+                                    AutomationProperties.Name="{Binding LockTip}" VerticalAlignment="Center">
+                                <mi:MaterialIcon Kind="{Binding LockIcon}" Width="15" Height="15" />
+                            </Button>
+                            <ToggleButton Grid.Column="1" Classes="noiseRepeat" IsChecked="{Binding Repeat}" IsEnabled="{Binding HasFiles}" ToolTip.Tip="Repeat the folder"
+                                          AutomationProperties.Name="Repeat the folder" VerticalAlignment="Center">
+                                <mi:MaterialIcon Kind="Repeat" Width="15" Height="15" />
+                            </ToggleButton>
+                            <Button Grid.Column="3" Classes="noiseIcon" Width="NaN" Padding="8,0" Command="{Binding StartRenameCommand}" IsEnabled="{Binding HasFiles}"
+                                    ToolTip.Tip="Rename (only how it's shown here)" AutomationProperties.Name="Rename the sound" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <mi:MaterialIcon Kind="PencilOutline" Width="14" Height="14" VerticalAlignment="Center" />
+                                    <TextBlock Text="Rename" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4" Height="38" IsVisible="{Binding IsRenaming}">
+                            <TextBox Text="{Binding RenameText}" FontSize="12" MinHeight="26" Padding="6,2" VerticalAlignment="Center"
+                                     AutomationProperties.Name="The sound's name">
+                                <TextBox.KeyBindings>
+                                    <KeyBinding Gesture="Enter" Command="{Binding SaveRenameCommand}" />
+                                    <KeyBinding Gesture="Escape" Command="{Binding CancelRenameCommand}" />
+                                </TextBox.KeyBindings>
+                            </TextBox>
+                            <Button Grid.Column="1" Classes="noiseIcon" Command="{Binding SaveRenameCommand}" ToolTip.Tip="Save" AutomationProperties.Name="Save the name"
+                                    VerticalAlignment="Center">
+                                <mi:MaterialIcon Kind="Check" Width="15" Height="15" />
+                            </Button>
+                            <Button Grid.Column="2" Classes="noiseIcon" Command="{Binding CancelRenameCommand}" ToolTip.Tip="Cancel" AutomationProperties.Name="Cancel renaming"
+                                    VerticalAlignment="Center">
+                                <mi:MaterialIcon Kind="Close" Width="15" Height="15" />
+                            </Button>
+                        </Grid>
+                        <StackPanel IsVisible="{Binding OtherDevicesShown}" Spacing="2" Margin="0,0,0,8" MaxWidth="300" HorizontalAlignment="Left">
+                            <Border Height="1" Background="{DynamicResource Ab.Line}" Margin="-14,0,-10,6" />
+                            <TextBlock Text="Other devices" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Ab.Muted}" Margin="2,0,0,2" />
+                            <ItemsControl x:Name="OtherDevicesList" ItemsSource="{Binding OtherDevices}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:NoiseDeviceRowViewModel">
+                                        <Button Classes="noiseDeviceRow" Classes.playing="{Binding Playing}" Opacity="{Binding RowOpacity}"
+                                                Command="{Binding $parent[ItemsControl].((vm:NoisePlayerViewModel)DataContext).ToggleOtherDeviceCommand}"
+                                                CommandParameter="{Binding}" ToolTip.Tip="{Binding Tip}" AutomationProperties.Name="{Binding Tip}">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                                <mi:MaterialIcon Classes="rowIcon" Kind="{Binding Icon}" Width="16" Height="16" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Classes="noiseDeviceDetail" Classes.note="{Binding HasNote}" Text="{Binding Detail}" FontSize="11"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <mi:MaterialIcon Grid.Column="2" Kind="Sync" Width="13" Height="13" VerticalAlignment="Center"
+                                                                 Foreground="{DynamicResource Ab.Muted}" IsVisible="{Binding Sending}"
+                                                                 ToolTip.Tip="Waiting for that device" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+                <mi:MaterialIcon Kind="VolumeHigh" Width="15" Height="15" />
+            </Button>
+            <Button Grid.Column="5" Classes="noisePlay" Command="{Binding PlayPauseCommand}" IsEnabled="{Binding HasFiles}" Margin="4,0,0,0"
+                    AutomationProperties.Name="{Binding PlayTip}" ToolTip.Tip="{Binding PlayTip}">
+                <mi:MaterialIcon Kind="{Binding PlayIcon}" Width="14" Height="14" />
+            </Button>
+        </Grid>
+    </Border>
+</UserControl>

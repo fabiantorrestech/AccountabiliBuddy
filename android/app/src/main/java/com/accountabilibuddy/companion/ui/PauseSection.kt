@@ -4,9 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +66,9 @@ fun PauseSection(state: PauseState, now: Instant, clock: ClockFormat, actions: P
 @Composable
 private fun PauseSectionBody(state: PauseState, now: Instant, clock: ClockFormat, actions: PauseActions) {
     val zone = ZoneId.systemDefault()
-    val resting = LocalGuardsLock.current != null
+    // A session on this phone makes a "turn off" request wait in ProductaBuddy too, though that mode's guards lock leaves this page open (PS2c Q1207).
+    val ownSession by (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.accountabilibuddy.companion.CompanionApp).phoneSession.running.collectAsState()
+    val resting = LocalGuardsLock.current != null || ownSession?.let { it.isRunning && !it.isTest } == true
     // Shown as it is now, also once the wait ended before the next refresh applied it (not during a session: it waits).
     val status = PauseRules.status(PauseRules.advance(state, now, zone, sessionRunning = resting), now, zone)
     var choosing by remember { mutableStateOf(false) }
@@ -76,7 +78,7 @@ private fun PauseSectionBody(state: PauseState, now: Instant, clock: ClockFormat
         is PauseStatus.Paused -> status.until?.let { "Off until ${clock.time(LocalDateTime.ofInstant(it, zone))}" } ?: "Off until you turn it on"
     }
     AbCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp), verticalSpacing = 8.dp) {
-        IconTitle("AccountabiliBuddy on this phone", style = Ab.type.body, fontWeight = FontWeight.SemiBold)
+        IconTitle("${com.accountabilibuddy.companion.guidance.appBrandName()} on this phone", style = Ab.type.body, icon = SectionIcons.of("AccountabiliBuddy on this phone"), fontWeight = FontWeight.SemiBold)
         GuardsRestNote()
         // Off or waiting to be off is the waiting tone: it is a state to notice, not an error.
         Text(summary, style = Ab.type.section, color = if (status == PauseStatus.On) Ab.colors.ink else Ab.colors.waiting)
@@ -111,13 +113,13 @@ private fun TurnOffDialog(onDismiss: () -> Unit, onPlanOffDays: () -> Unit, onCo
     var time by remember { mutableStateOf(LocalTime.of(2, 0)) }
     var wait by remember { mutableIntStateOf(PauseRules.WAITS.first()) }
     AbDialog(
-        title = "Turn AccountabiliBuddy off?",
+        title = "Turn ${com.accountabilibuddy.companion.guidance.appBrandName()} off?",
         onDismiss = onDismiss,
         confirmText = "Start the wait",
         onConfirm = { onConfirm(length, wait, time) },
         dismissText = "Keep it on",
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.abVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             AbSectionLabel("For how long?")
             AbChoiceRow("The rest of today (back on at midnight)", length == PauseLength.RestOfDay) { length = PauseLength.RestOfDay }
             AbChoiceRow("Until a time tonight", length == PauseLength.UntilTime) { length = PauseLength.UntilTime }

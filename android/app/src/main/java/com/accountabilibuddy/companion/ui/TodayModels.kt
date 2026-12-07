@@ -26,6 +26,9 @@ class TodayPc(
     val offMinutesToday: Int = 0,
 ) {
     val hasPc: Boolean get() = name != null
+
+    /** The PC's name for Start ("Start on Work PC"); "your PC" when its file names none. */
+    val startName: String get() = name?.takeIf { it.isNotBlank() } ?: "your PC"
 }
 
 /** What the Today buttons do. The shell wires each to the existing action; the pane never decides anything itself. */
@@ -39,6 +42,19 @@ class TodayActions(
     val onOpenDevices: () -> Unit,
     val onOpenTasks: () -> Unit,
     val onAllowUsage: () -> Unit,
+    /** Settings › Alerts & on-screen, where the noise folder, headphones and schedules are (the Noise picker's links). */
+    val onOpenNoiseSettings: () -> Unit = {},
+    /** "Goals ›" on Today's goals: the Goals tab. */
+    val onOpenGoals: () -> Unit = {},
+    /** A row of Today's goals: that goal's page. */
+    val onOpenGoal: (UUID) -> Unit = {},
+    /** A short note for the user (a tick or a logged value the goals refused). */
+    val onMessage: (String) -> Unit = {},
+)
+
+/** The same buttons with End early… opening the End sheet of the phone's own session (PS3a): nothing is asked of a PC for a session on this phone. */
+fun TodayActions.withEndEarly(onEndEarly: () -> Unit): TodayActions = TodayActions(
+    onStartOnPc, onEndEarly, onCancelWaiting, onImport, onOpenDevices, onOpenTasks, onAllowUsage, onOpenNoiseSettings, onOpenGoals, onOpenGoal, onMessage,
 )
 
 /** Today's lunch: what the plan says, whether it was taken, and what the buttons do. */
@@ -51,6 +67,10 @@ class TodayLunch(
     val onStart: () -> Unit,
     val onBack: () -> Unit,
     val onAdjust: (longer: Boolean) -> Unit,
+    /** The ✕: asks "End lunch?" (Count it / Discard it / Keep going, ADR 88). */
+    val onAsk: () -> Unit = {},
+    /** "Start the rest": the next piece of today's lunch, for what is left of the day's allowance. */
+    val onStartRest: () -> Unit = {},
     /** The other active devices' latest files (watches and removed devices left out), for "On all your devices". */
     val peers: List<com.accountabilibuddy.shared.sync.LunchPeer> = emptyList(),
 )

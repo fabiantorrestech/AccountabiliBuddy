@@ -1,3 +1,4 @@
+using AccountabiliBuddy.App.Services;
 using Avalonia.Threading;
 using AccountabiliBuddy.App.DevTools;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -56,6 +57,43 @@ public sealed partial class MainWindowViewModel : ObservableObject
         settings.PropertyChanged += OnGuardLockChanged;
         _sessionActive = session.IsSessionActive;
         RefreshFocusMode();
+        // The title bar's mode badge (owner 2026-11-27): AB or PB after the app's name, which stays "AccountabiliBuddy" in both modes (ADR 68).
+        IsProductaBuddy = AppBrand.IsCompanion;
+        AppBrand.Changed += (_, _) => IsProductaBuddy = AppBrand.IsCompanion;
+    }
+
+    /// <summary>The app runs as ProductaBuddy (ADR 68): the title bar's mode badge says PB.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ModeBadgeText), nameof(ModeBadgeTip))]
+    public partial bool IsProductaBuddy { get; set; }
+
+    /// <summary>The title bar's mode badge: "AB" (AccountabiliBuddy mode) or "PB" (ProductaBuddy mode).</summary>
+    public string ModeBadgeText => IsProductaBuddy ? "PB" : "AB";
+
+    /// <summary>The badge's tooltip and accessible name: the mode's full name.</summary>
+    public string ModeBadgeTip => $"{(IsProductaBuddy ? AppBrand.CompanionName : AppBrand.ProductName)} mode";
+
+    private readonly ThemeToggleViewModel? _themeToggle;
+
+    /// <summary>The title bar shows the light/dark toggle.</summary>
+    public bool HasThemeToggle => ThemeToggle is not null;
+
+    /// <summary>The title bar shows the noise control (the same player as Today's card and the on-screen window).</summary>
+    public bool HasNoisePlayer => Session.NoisePlayer is not null;
+
+    /// <summary>The title bar's light/dark toggle (ADR 49; device-local, never synced); null hides it. Set by the app.</summary>
+    public ThemeToggleViewModel? ThemeToggle
+    {
+        get => _themeToggle;
+        init
+        {
+            _themeToggle = value;
+            if (value is not null)
+            {
+                // "Theme settings…" and After sunset without a place: Settings › Appearance (not a locked row; Settings keeps its own locks).
+                value.OpenThemeSettings = () => OpenSettings(SettingsSection.Appearance);
+            }
+        }
     }
 
     private bool _sessionActive;
@@ -109,17 +147,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public const int PlanTab = (int)MainTab.Plan;
     public const int StatsTab = (int)MainTab.Stats;
     public const int SettingsTab = (int)MainTab.Settings;
+    public const int GoalsTab = (int)MainTab.Goals;
 
     partial void OnSelectedTabChanged(int oldValue, int newValue)
     {
         Stats?.SetTabSelected(newValue == StatsTab);
+        Goals?.SetShown(newValue == GoalsTab);
 
         OnPropertyChanged(nameof(IsTodaySelected));
         OnPropertyChanged(nameof(IsTasksSelected));
         OnPropertyChanged(nameof(IsPlanSelected));
         OnPropertyChanged(nameof(IsStatsSelected));
+        OnPropertyChanged(nameof(IsGoalsRailSelected));
         OnPropertyChanged(nameof(IsSettingsSelected));
         OnPropertyChanged(nameof(IsActivitySelected));
+        OnPropertyChanged(nameof(IsGoalsSelected));
     }
 
     public bool IsTodaySelected => SelectedTab == (int)MainTab.Today;
@@ -130,9 +172,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public bool IsStatsSelected => SelectedTab == (int)MainTab.Stats;
 
+    /// <summary>The rail's Goals item: lit on Goals and on Stats, which has no rail item of its own (it opens from the Goals header).</summary>
+    public bool IsGoalsRailSelected => SelectedTab is (int)MainTab.Goals or (int)MainTab.Stats;
+
     public bool IsSettingsSelected => SelectedTab == (int)MainTab.Settings;
 
     public bool IsActivitySelected => SelectedTab == (int)MainTab.Activity;
+
+    public bool IsGoalsSelected => SelectedTab == (int)MainTab.Goals;
 
     /// <summary>A rail item was clicked.</summary>
     [RelayCommand]
@@ -145,7 +192,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public void OpenSettings(SettingsSection section)
     {
         SelectedTab = SettingsTab;
-        Settings.SelectedRowIndex = (int)section;
+        Settings.Select(section);
     }
 
     [RelayCommand]
@@ -193,13 +240,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public event EventHandler? HideRequested;
 
     /// <summary>
-    /// False (and the prompt opens) when leaving Settings would drop unsaved changes; the view then stays on Settings.
+    /// Settings save on change: leaving saves what is still waiting. False (and the prompt opens) only when the last save found a
+    /// mistake, which leaving would drop; the view then stays on Settings.
     /// </summary>
     /// <param name="to">The tab being opened, or null when the window is being closed.</param>
     public bool MayLeaveTab(int from, int? to)
     {
         if (from != SettingsTab || to == SettingsTab || !Settings.HasUnsavedChanges)
         {
+            return true;
+        }
+
+        if (!Settings.HasUnsavableChanges)
+        {
+            _ = Settings.FlushAsync();
             return true;
         }
 
@@ -284,6 +338,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// <summary>The Stats page (History's details are in its "Day details" fold); set by the app.</summary>
     public StatsViewModel? Stats { get; init; }
 
+    /// <summary>The Goals page (round 2 R5); set by the app once the goals are made. Null shows an empty page.</summary>
+    [ObservableProperty]
+    public partial GoalsViewModel? Goals { get; set; }
+
     /// <summary>
     /// The top-right refresh: syncs now by every method that's on, reads calendars again and reloads the day bar and
     /// History. Returns what to say ("Up to date · 4:05 PM" or what failed). Set by the app.
@@ -345,6 +403,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     /// <summary>The search box in the flyout under the title bar; null hides it.</summary>
     public SearchViewModel? Search { get; init; }
+
+    /// <summary>The title bar's session control (Start session, the ring timer, Away, Ended); null hides it. Set by the app.</summary>
+    public SessionControlViewModel? SessionControl { get; init; }
 
     private readonly DevicesViewModel? _devices;
 
@@ -430,7 +491,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             : size.TotalDays < 1 ? $"{(int)size.TotalHours} h {size.Minutes} min"
             : $"{(int)size.TotalDays} d {size.Hours} h";
         string direction = offset > TimeSpan.Zero ? "ahead" : "behind";
-        ClockNotice = $"The Windows clock was changed and is {amount} {direction}. AccountabiliBuddy keeps real time, "
+        ClockNotice = $"The Windows clock was changed and is {amount} {direction}. {AppBrand.Name} keeps real time, "
                       + "so sessions, waits and countdowns aren't affected. Setting the clock back clears this.";
     }
 }
