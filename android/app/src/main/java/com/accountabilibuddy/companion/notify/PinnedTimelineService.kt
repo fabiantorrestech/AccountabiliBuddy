@@ -145,7 +145,7 @@ class PinnedTimelineService : Service() {
                 true
             } catch (e: IllegalStateException) {
                 // ForegroundServiceStartNotAllowedException on Android 12+.
-                Log.i(TAG, "Not allowed to pin from here; posting unpinned", e)
+                Log.i(TAG, "Not allowed to pin from here; posting unpinned (${e.javaClass.simpleName})")
                 false
             }
 

@@ -95,7 +95,7 @@ class AutoBackup(private val app: CompanionApp) {
             }
             report(if (written == 0) "Nothing changed since the last backup" else "Backed up ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMM d, h:mm a", java.util.Locale.US))} ($why)")
         } catch (e: Exception) {
-            Log.w("AutoBackup", "backup failed", e)
+            Log.w("AutoBackup", "backup failed (${e.javaClass.simpleName})")
             report("Backup failed: ${e.message}")
         }
     }

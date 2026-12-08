@@ -390,7 +390,7 @@ class PlacementDetector(context: Context) {
                 runCatching {
                     app.driveSource.syncNow()
                     app.relaySource.syncNow()
-                }.onFailure { Log.w(TAG, "placement not synced", it) }
+                }.onFailure { Log.w(TAG, "placement not synced (${it.javaClass.simpleName})") }
             } finally {
                 done?.invoke()
             }

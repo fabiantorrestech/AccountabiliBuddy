@@ -48,7 +48,7 @@ class SampleSleepReceiver : BroadcastReceiver() {
                 client.insertRecords(listOf(record))
                 Log.i("SampleSleep", "inserted $start - $end")
             } catch (e: Exception) {
-                Log.e("SampleSleep", "failed", e)
+                Log.e("SampleSleep", "failed (${e.javaClass.simpleName})")
             } finally {
                 pending.finish()
             }
