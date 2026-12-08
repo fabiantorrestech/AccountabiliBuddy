@@ -51,7 +51,7 @@ internal static class GoalsReviewFixesChecks
         await msDaily.SetAsync(30);
         var msDailyReloaded = new GoalService(msDocs);
         msDailyReloaded.LoadBlocking();
-        string setupSource = File.ReadAllText(@"C:\Users\fblz\Documents\Developer\repos\AccountabiliBuddy-tasks-ui\src\AccountabiliBuddy.App\ViewModels\SetupAssistantViewModel.cs");
+        string setupSource = File.ReadAllText(RepoPaths.Root + "/src/AccountabiliBuddy.App/ViewModels/SetupAssistantViewModel.cs");
         int firstChoice = setupSource.IndexOf("if (Goal is { HasChoice: false })", StringComparison.Ordinal);
         int oneRule = setupSource.IndexOf("else if (SetDailyGoal is { } setDaily)", StringComparison.Ordinal);
         Check("r5ms/nit1: on a first run no daily goal is chosen yet (HasChoice off); the setup assistant then writes its choice directly (even a lower one), afterwards through the one rule",
@@ -127,7 +127,7 @@ internal static class GoalsReviewFixesChecks
             && refusedNote.Contains("during a session", StringComparison.Ordinal);
         string? raiseNote = await restore.RestoreGoal(JsonSerializer.SerializeToElement(new GoalSettings(150), SyncJson.Options));
         msEngine.EndSession();
-        string appSource = File.ReadAllText(@"C:\Users\fblz\Documents\Developer\repos\AccountabiliBuddy-tasks-ui\src\AccountabiliBuddy.App\App.axaml.cs");
+        string appSource = File.ReadAllText(RepoPaths.Root + "/src/AccountabiliBuddy.App/App.axaml.cs");
         Check("r5ms/s3: restoring a lower daily goal from a backup waits (and says so) outside a session, is refused during one; a higher one applies at once; the app wires it",
             waits && refused && raiseNote is null && msDaily.Current.DailyMinutes == 150
             && appSource.Contains("BackupAccess.Synced(sleepSettings, dayBarSettings, goal, guidance, minutes => SetDailyGoalAsync(goal, minutes))", StringComparison.Ordinal),

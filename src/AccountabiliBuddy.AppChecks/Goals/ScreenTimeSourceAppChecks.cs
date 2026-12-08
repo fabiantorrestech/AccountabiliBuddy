@@ -410,7 +410,7 @@ internal static class ScreenTimeSourceAppChecks
         }
 
         return dir is null
-            ? @"C:\Users\fblz\Documents\Developer\repos\AccountabiliBuddy-tasks-ui\src\AccountabiliBuddy.App"
+            ? RepoPaths.Root + "/src/AccountabiliBuddy.App"
             : Path.Combine(dir, "src", "AccountabiliBuddy.App");
     }
 }
