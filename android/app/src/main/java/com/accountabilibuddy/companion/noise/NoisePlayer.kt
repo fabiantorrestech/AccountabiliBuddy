@@ -427,7 +427,7 @@ class NoisePlayer(private val context: Context, private val store: NoiseSettings
             } catch (e: IllegalStateException) {
                 // Started from the background (headphones connected) where Android refuses it; the pinned timeline
                 // keeps the app, and so the sound, alive.
-                android.util.Log.w("NoisePlayer", "noise service not started", e)
+                android.util.Log.w("NoisePlayer", "noise service not started (${e.javaClass.simpleName})")
             }
         } else if (NoiseService.running) {
             context.startService(intent)

@@ -19,7 +19,7 @@ object LockMyPhoneLink {
         intent.setPackage(EssentialsLaunch.LOCK_MY_PHONE)
         val permission = LockMyPhoneTrust.PERMISSION.takeIf { LockMyPhoneTrust.holdsPermission(context) }
         return runCatching { context.sendBroadcast(intent, permission) }
-            .onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${intent.action})", it) }
+            .onFailure { Log.w(TAG, "LockMyPhone-Extended not reached (${intent.action}, ${it.javaClass.simpleName})") }
             .isSuccess
     }
 }

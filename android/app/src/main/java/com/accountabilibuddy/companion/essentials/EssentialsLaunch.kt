@@ -57,7 +57,7 @@ object EssentialsLaunch {
         val session = runningSessionStart(app, now) != null && !app.lunch.isOnLunch(now)
         // A session on another device wins over the night. ADR 68/75: ProductaBuddy keeps no night unless it was chosen.
         val night = if (nightSessionRunning(app, now) || !nightAllowed(app) || NightHandover.holds(app, now)) null else BedtimeNight.current(app, NightHandover.local(now))
-        Log.d(TAG, "unlock: session $session, night $night")
+        Log.d(TAG, "Essentials unlock evaluated")
         when {
             session && essentialsOnUnlock(app, now) -> showEssentials(context, now, fromUnlock = true)
             // The night: LockMyPhone-Extended's lock or the bedtime screen, never both (ADR 73).
@@ -136,7 +136,7 @@ object EssentialsLaunch {
         if (minutes <= 0) return
         val intent = Intent(LMP_START).setPackage(LMP_PACKAGE).putExtra("profile", profile).putExtra("duration_min", minutes.toInt())
         LockMyPhoneLink.send(context, intent)
-        Log.i(TAG, "bedtime: asked LockMyPhone-Extended for '$profile' until ${night.end}")
+        Log.i(TAG, "Bedtime lock requested from LockMyPhone Extended")
     }
 
     /** The night's lock is asked for again (the once-per-night guard is cleared): the night starts after a session handed it over ([NightHandover]). */
@@ -162,7 +162,7 @@ object EssentialsLaunch {
         // Rounded up, so a 1-minute test asked a moment after it started still gets its minute.
         endsAt?.let { end -> ceilMinutes(Duration.between(now, end)).takeIf { it > 0 }?.let { intent.putExtra("duration_min", it.toInt()) } }
         LockMyPhoneLink.send(context, intent)
-        Log.i(TAG, "hardcore: asked LockMyPhone-Extended for '$profile' until $endsAt")
+        Log.i(TAG, "Hardcore lock requested from LockMyPhone Extended")
     }
 
     /**
@@ -179,7 +179,7 @@ object EssentialsLaunch {
         if (LunchLockLift.liftingNow(context, now)) return true
         if (!sendSessionLock(context, profile, endsAt, now)) return false
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SESSION_LOCK_FOR, start.toString()).apply()
-        Log.i(TAG, "unlock in a session: asked LockMyPhone-Extended for '$profile' until $endsAt")
+        Log.i(TAG, "Session lock requested from LockMyPhone Extended")
         return true
     }
 
@@ -200,7 +200,7 @@ object EssentialsLaunch {
         LockMyPhoneLink.send(context, intent)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_TEST_LOCK_UNTIL, TrustedTime.now().plus(Duration.ofMinutes(minutes.toLong())).toEpochMilli()).apply()
-        Log.i(TAG, "test: asked LockMyPhone-Extended for '$profile' for $minutes min")
+        Log.i(TAG, "Test lock requested from LockMyPhone Extended")
     }
 
     /** True when LockMyPhone-Extended is installed and is the real one: signed with this app's key ([LockMyPhoneTrust]). */

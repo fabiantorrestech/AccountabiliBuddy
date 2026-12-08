@@ -79,7 +79,7 @@ public sealed class SyncLightSettingService
         catch (Exception ex)
         {
             // Not remembered this time (any failure, as the save is fire-and-forget); the light and the menu still follow the choice until the app closes.
-            System.Diagnostics.Debug.WriteLine($"syncLight not saved: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"syncLight not saved: {ex.GetType().Name}");
         }
     }
 }

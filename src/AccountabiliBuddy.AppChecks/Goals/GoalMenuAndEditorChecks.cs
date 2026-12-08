@@ -389,8 +389,7 @@ internal static class GoalMenuAndEditorChecks
         GS.GoalChangeResult raiseWithoutGoals = await notReady.SetDailyGoalAsync(100);
         Check("r5b1/q375: with this PC's goals not ready, a lowering is refused (it can't wait) and a raise still applies",
             lowerWithoutGoals == GS.GoalChangeResult.NotAvailable && raiseWithoutGoals == GS.GoalChangeResult.Applied && b1Daily.Current.DailyMinutes == 100);
-        string appRoot = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "Documents", "Developer", "repos", "AccountabiliBuddy-tasks-ui", "src", "AccountabiliBuddy.App");
-        appRoot = Directory.Exists(appRoot) ? appRoot : @"C:\Users\fblz\Documents\Developer\repos\AccountabiliBuddy-tasks-ui\src\AccountabiliBuddy.App";
+        string appRoot = RepoPaths.Root + "/src/AccountabiliBuddy.App";
         string ReadApp(string relative) => File.ReadAllText(Path.Combine(appRoot, relative));
         string appSource = ReadApp("App.axaml.cs");
         bool everyScreenRouted = new[] { "ViewModels/GoalCardViewModel.cs", "Services/StartOfDayAssistant.cs", "ViewModels/DpAssistantViewModel.cs", "ViewModels/SetupAssistantViewModel.cs" }

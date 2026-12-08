@@ -46,7 +46,7 @@
   RED first for every behaviour.
 - **New libraries** only at the versions above (approved 2026-10-21). `play-services-auth` is added only if Task 14 picks way A.
 - **Devices:** never install on the Pixel 7 (`29071FDH200AFV`) or the Pixel Watch without the user's OK in that session. Always use `adb -s`.
-- **Commits:** email `46858378+fabiantorrestech@users.noreply.github.com`. Trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and the `Claude-Session` line. Never commit `handoffContext/`.
+- **Commits:** use the configured project identity and contributor trailers. Keep the Claude-Session line. Keep handoffContext/ out of Git.
 
 ## Order and lanes (for a multi-agent run)
 
